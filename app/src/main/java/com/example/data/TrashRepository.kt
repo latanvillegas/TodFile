@@ -7,8 +7,10 @@ import com.example.core.fs.FileKind
 import com.example.core.fs.FileOpError
 import com.example.core.fs.FileOperationException
 import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.SafeMoveEngine
 import com.example.core.fs.SafePathGuard
 import com.example.core.fs.TrashEntry
+import com.example.core.fs.VerifiedMoveResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -16,22 +18,25 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
 
 /**
  * Private Recycle Bin stored inside filesDir/todfiles_trash (NEVER exposed via FileProvider).
+ * Uses SafeMoveEngine for full streaming SHA-256 verification before deleting sources,
+ * write-ahead index persistence, and last-good backup recovery so corrupted indexes or
+ * partial source deletions never silently destroy user data.
  */
 class TrashRepository(context: Context) {
 
     private val trashRoot = File(context.filesDir, "todfiles_trash")
     private val itemsDir = File(trashRoot, "items")
     private val indexFile = File(trashRoot, "index.json")
+    private val indexBackupFile = File(trashRoot, "index.json.lastgood")
     private val indexMutex = Mutex()
 
     private fun ensureDirs() {
@@ -43,197 +48,250 @@ class TrashRepository(context: Context) {
     suspend fun listEntries(): List<TrashEntry> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
             ensureDirs()
-            readIndex().filter { File(itemsDir, it.storedName).exists() }
+            readIndex(strictForMutation = false)
+                .filter { File(itemsDir, it.storedName).exists() }
                 .sortedByDescending { it.deletedAt }
         }
     }
 
     suspend fun moveToTrash(files: List<File>): Result<Int> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
-        runCatching {
-            ensureDirs()
-            val entries = readIndex().toMutableList()
-            var moved = 0
-            for (src in files) {
-                coroutineContext.ensureActive()
-                if (!src.exists()) continue
-                if (SafePathGuard.isRestrictedAndroidPath(src.path)) {
-                    throw FileOperationException(FileOpError.RestrictedPath)
-                }
-                val id = UUID.randomUUID().toString()
-                val storedName = "${id}_${src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
-                val dest = File(itemsDir, storedName)
-                val size = AtomicFileOps.computeRequiredBytes(src)
-                val movedOk = moveAtomically(src, dest, size) { coroutineContext.ensureActive() }
-                if (movedOk) {
-                    entries.add(
-                        TrashEntry(
-                            id = id,
-                            originalPath = src.absolutePath,
-                            name = src.name,
-                            isDirectory = dest.isDirectory,
-                            size = size,
-                            deletedAt = System.currentTimeMillis(),
-                            storedName = storedName,
-                            kind = FileTypeClassifier.classify(src.name, dest.isDirectory)
-                        )
+            runCatching {
+                ensureDirs()
+                val entries = readIndex(strictForMutation = true).toMutableList()
+                var moved = 0
+                for (src in files) {
+                    coroutineContext.ensureActive()
+                    if (!src.exists()) continue
+                    if (SafePathGuard.isRestrictedAndroidPath(src.path)) {
+                        throw FileOperationException(FileOpError.RestrictedPath)
+                    }
+                    if (SafePathGuard.isSymlink(src)) {
+                        throw FileOperationException(FileOpError.RestrictedPath)
+                    }
+                    val id = UUID.randomUUID().toString()
+                    val storedName = "${id}_${src.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
+                    val dest = SafePathGuard.resolveSafeChild(itemsDir, storedName).getOrThrow()
+                    val size = AtomicFileOps.computeRequiredBytes(src, failOnLimit = true)
+                    val deletedAt = System.currentTimeMillis()
+                    val srcName = src.name
+                    val originalPath = src.absolutePath
+
+                    // Write-ahead persistence: index the verified Trash copy BEFORE deleting source.
+                    var entryPersisted = false
+                    val moveResult = SafeMoveEngine.moveWithFullVerification(
+                        src = src,
+                        dest = dest,
+                        size = size,
+                        allowSameVolumeRename = true,
+                        requireFreshDest = true,
+                        checkActive = { coroutineContext.ensureActive() },
+                        onVerifiedBeforeDeleteSource = { committedDest, isDir ->
+                            entries.add(
+                                TrashEntry(
+                                    id = id,
+                                    originalPath = originalPath,
+                                    name = srcName,
+                                    isDirectory = isDir,
+                                    size = size,
+                                    deletedAt = deletedAt,
+                                    storedName = committedDest.name,
+                                    kind = FileTypeClassifier.classify(srcName, isDir)
+                                )
+                            )
+                            writeIndex(entries)
+                            entryPersisted = true
+                        }
                     )
-                    moved++
-                    writeIndex(entries)
+
+                    when (moveResult) {
+                        VerifiedMoveResult.FastRenamed,
+                        VerifiedMoveResult.CopiedVerifiedAndDeleted -> {
+                            moved++
+                        }
+                        is VerifiedMoveResult.CopiedVerifiedSourceDeleteFailed -> {
+                            // Verified copy is safely preserved and indexed in Trash; report incomplete delete.
+                            check(entryPersisted)
+                            throw FileOperationException(FileOpError.DeleteFailed)
+                        }
+                    }
                 }
+                if (files.isNotEmpty() && moved == 0) {
+                    throw FileOperationException(FileOpError.DeleteFailed)
+                }
+                moved
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }
-            if (files.isNotEmpty() && moved == 0) {
-                throw FileOperationException(FileOpError.DeleteFailed)
-            }
-            moved
-        }
         }
     }
 
     suspend fun restore(entry: TrashEntry): Result<File> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
-        runCatching {
-            ensureDirs()
-            val stored = File(itemsDir, entry.storedName)
-            if (!stored.exists()) throw FileOperationException(FileOpError.TrashItemMissing)
-            if (!SafePathGuard.isWithinBase(itemsDir, stored)) {
-                throw FileOperationException(FileOpError.RestrictedPath)
+            runCatching {
+                ensureDirs()
+                val currentEntries = readIndex(strictForMutation = true)
+                val stored = File(itemsDir, entry.storedName)
+                if (!stored.exists()) throw FileOperationException(FileOpError.TrashItemMissing)
+                if (!SafePathGuard.isWithinBase(itemsDir, stored)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
+                val original = File(entry.originalPath)
+                if (SafePathGuard.isRestrictedAndroidPath(original.path)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
+                val parent = original.parentFile ?: throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                }
+                val target = FileConflictResolver.uniqueSibling(original)
+                val size = AtomicFileOps.computeRequiredBytes(stored, failOnLimit = true)
+
+                val moveResult = SafeMoveEngine.moveWithFullVerification(
+                    src = stored,
+                    dest = target,
+                    size = size,
+                    allowSameVolumeRename = true,
+                    requireFreshDest = true,
+                    checkActive = { coroutineContext.ensureActive() }
+                )
+
+                when (moveResult) {
+                    VerifiedMoveResult.FastRenamed,
+                    VerifiedMoveResult.CopiedVerifiedAndDeleted -> {
+                        val updated = currentEntries.filterNot { it.id == entry.id }
+                        writeIndex(updated)
+                        target
+                    }
+                    is VerifiedMoveResult.CopiedVerifiedSourceDeleteFailed -> {
+                        // Preserve both the verified restored file and the Trash entry for safe follow-up.
+                        throw FileOperationException(FileOpError.DeleteFailed)
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }
-            val original = File(entry.originalPath)
-            if (SafePathGuard.isRestrictedAndroidPath(original.path)) {
-                throw FileOperationException(FileOpError.RestrictedPath)
-            }
-            val parent = original.parentFile ?: throw FileOperationException(FileOpError.DirectoryNotAccessible)
-            if (!parent.exists() && !parent.mkdirs()) {
-                throw FileOperationException(FileOpError.DirectoryNotAccessible)
-            }
-            val target = FileConflictResolver.uniqueSibling(original)
-            val size = AtomicFileOps.computeRequiredBytes(stored)
-            val ok = moveAtomically(stored, target, size) { coroutineContext.ensureActive() }
-            if (!ok) throw FileOperationException(FileOpError.IoFailure)
-            val updated = readIndex().filterNot { it.id == entry.id }
-            writeIndex(updated)
-            target
-        }
         }
     }
 
     suspend fun deletePermanently(entry: TrashEntry): Result<Unit> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
-        runCatching {
-            val stored = File(itemsDir, entry.storedName)
-            if (!SafePathGuard.isWithinBase(itemsDir, stored)) {
-                throw FileOperationException(FileOpError.RestrictedPath)
+            runCatching {
+                ensureDirs()
+                val currentEntries = readIndex(strictForMutation = true)
+                val stored = File(itemsDir, entry.storedName)
+                if (!SafePathGuard.isWithinBase(itemsDir, stored)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
+                if (stored.exists() && !AtomicFileOps.deleteTreeSafely(stored)) {
+                    throw FileOperationException(FileOpError.DeleteFailed)
+                }
+                val updated = currentEntries.filterNot { it.id == entry.id }
+                writeIndex(updated)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }
-            if (stored.exists()) {
-                val ok = if (stored.isDirectory && !SafePathGuard.isSymlink(stored)) stored.deleteRecursively() else stored.delete()
-                if (!ok) throw FileOperationException(FileOpError.DeleteFailed)
-            }
-            val updated = readIndex().filterNot { it.id == entry.id }
-            writeIndex(updated)
-        }
         }
     }
 
     suspend fun emptyTrash(): Result<Unit> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
-        runCatching {
-            if (itemsDir.exists()) itemsDir.deleteRecursively()
-            if (!itemsDir.exists() && !itemsDir.mkdirs()) {
-                throw FileOperationException(FileOpError.IoFailure)
-            }
-            writeIndex(emptyList())
-        }
-        }
-    }
+            runCatching {
+                ensureDirs()
+                val currentEntries = readIndex(strictForMutation = true)
+                val remainingEntries = mutableListOf<TrashEntry>()
+                var anyFailed = false
 
-    private fun moveAtomically(src: File, dest: File, size: Long, checkActive: () -> Unit): Boolean {
-        if (AtomicFileOps.isSameVolume(src, dest) && !dest.exists() && src.renameTo(dest)) return true
-        AtomicFileOps.checkFreeSpace(dest.parentFile ?: dest, size)
-        try {
-            copyRecursiveChecked(src, dest, mutableSetOf(), checkActive)
-            if (!AtomicFileOps.verifyCopiedTree(src, dest)) {
-                AtomicFileOps.deleteQuietly(dest)
-                throw FileOperationException(FileOpError.IoFailure)
-            }
-            val removed = if (src.isDirectory && !SafePathGuard.isSymlink(src)) {
-                src.deleteRecursively()
-            } else {
-                src.delete()
-            }
-            return removed
-        } catch (t: Throwable) {
-            // Preserve original source if moving to/from Trash failed mid-copy.
-            AtomicFileOps.deleteQuietly(dest)
-            throw t
-        }
-    }
+                for (entry in currentEntries) {
+                    coroutineContext.ensureActive()
+                    val stored = File(itemsDir, entry.storedName)
+                    if (!SafePathGuard.isWithinBase(itemsDir, stored)) {
+                        remainingEntries.add(entry)
+                        anyFailed = true
+                        continue
+                    }
+                    if (!stored.exists() || AtomicFileOps.deleteTreeSafely(stored)) {
+                        continue
+                    }
+                    remainingEntries.add(entry)
+                    anyFailed = true
+                }
 
-    private fun copyRecursiveChecked(
-        src: File,
-        dest: File,
-        visited: MutableSet<String>,
-        checkActive: () -> Unit
-    ) {
-        checkActive()
-        if (src.isDirectory) {
-            if (SafePathGuard.isSymlink(src)) return
-            val canonical = runCatching { src.canonicalPath }.getOrNull() ?: return
-            if (!visited.add(canonical)) return
-            if (!dest.exists() && !dest.mkdirs()) {
-                throw FileOperationException(FileOpError.DirectoryNotAccessible)
-            }
-            src.listFiles().orEmpty().forEach { child ->
-                copyRecursiveChecked(child, File(dest, child.name), visited, checkActive)
-            }
-        } else {
-            dest.parentFile?.let { if (!it.exists()) it.mkdirs() }
-            val temp = File(dest.parentFile, "${dest.name}.todfiles.tmp")
-            val buffer = ByteArray(16 * 1024)
-            try {
-                BufferedInputStream(FileInputStream(src), buffer.size).use { input ->
-                    BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            checkActive()
-                            output.write(buffer, 0, read)
+                // Clean any unindexed leftover files in itemsDir only if every indexed item succeeded.
+                if (!anyFailed && itemsDir.exists()) {
+                    itemsDir.listFiles().orEmpty().forEach { extra ->
+                        if (!AtomicFileOps.deleteTreeSafely(extra)) {
+                            anyFailed = true
                         }
-                        output.flush()
                     }
                 }
-                AtomicFileOps.replaceAtomically(temp, dest)
-            } catch (t: Throwable) {
-                AtomicFileOps.deleteQuietly(temp)
-                throw t
+
+                writeIndex(remainingEntries)
+                if (anyFailed) {
+                    throw FileOperationException(FileOpError.DeleteFailed)
+                }
+                if (!itemsDir.exists() && !itemsDir.mkdirs()) {
+                    throw FileOperationException(FileOpError.IoFailure)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
             }
         }
     }
 
-    private fun readIndex(): List<TrashEntry> {
-        if (!indexFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(indexFile.readText())
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val kind = runCatching { FileKind.valueOf(obj.getString("kind")) }
-                        .getOrDefault(FileKind.UNKNOWN)
-                    add(
-                        TrashEntry(
-                            id = obj.getString("id"),
-                            originalPath = obj.getString("originalPath"),
-                            name = obj.getString("name"),
-                            isDirectory = obj.getBoolean("isDirectory"),
-                            size = obj.getLong("size"),
-                            deletedAt = obj.getLong("deletedAt"),
-                            storedName = obj.getString("storedName"),
-                            kind = kind
-                        )
-                    )
+    private fun readIndex(strictForMutation: Boolean): List<TrashEntry> {
+        if (!indexFile.exists()) {
+            if (indexBackupFile.exists()) {
+                val recovered = parseIndexFile(indexBackupFile)
+                if (recovered != null) {
+                    runCatching { writeIndexBytes(indexFile, indexBackupFile.readBytes()) }
+                    return recovered
                 }
             }
-        }.getOrDefault(emptyList())
+            return emptyList()
+        }
+        val parsed = parseIndexFile(indexFile)
+        if (parsed != null) return parsed
+
+        // Preserve corrupted index for diagnostics rather than silently overwriting with [].
+        val corruptCopy = File(trashRoot, "index.json.corrupt.${System.currentTimeMillis()}")
+        runCatching { indexFile.renameTo(corruptCopy) }
+
+        if (indexBackupFile.exists()) {
+            val recovered = parseIndexFile(indexBackupFile)
+            if (recovered != null) {
+                runCatching { writeIndexBytes(indexFile, indexBackupFile.readBytes()) }
+                return recovered
+            }
+        }
+        if (strictForMutation) {
+            throw FileOperationException(FileOpError.IoFailure)
+        }
+        return emptyList()
     }
+
+    private fun parseIndexFile(file: File): List<TrashEntry>? = runCatching {
+        val arr = JSONArray(file.readText(Charsets.UTF_8))
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val kind = runCatching { FileKind.valueOf(obj.getString("kind")) }
+                    .getOrDefault(FileKind.UNKNOWN)
+                add(
+                    TrashEntry(
+                        id = obj.getString("id"),
+                        originalPath = obj.getString("originalPath"),
+                        name = obj.getString("name"),
+                        isDirectory = obj.getBoolean("isDirectory"),
+                        size = obj.getLong("size"),
+                        deletedAt = obj.getLong("deletedAt"),
+                        storedName = obj.getString("storedName"),
+                        kind = kind
+                    )
+                )
+            }
+        }
+    }.getOrNull()
 
     private fun writeIndex(entries: List<TrashEntry>) {
         val arr = JSONArray()
@@ -251,10 +309,20 @@ class TrashRepository(context: Context) {
                 }
             )
         }
-        val tmp = AtomicFileOps.tempFileFor(indexFile)
+        val bytes = arr.toString().toByteArray(Charsets.UTF_8)
+        writeIndexBytes(indexFile, bytes)
+        runCatching { writeIndexBytes(indexBackupFile, bytes) }
+    }
+
+    private fun writeIndexBytes(target: File, bytes: ByteArray) {
+        val tmp = AtomicFileOps.tempFileFor(target, uniqueNonce = true)
         try {
-            tmp.writeText(arr.toString(), Charsets.UTF_8)
-            AtomicFileOps.replaceAtomically(tmp, indexFile)
+            BufferedOutputStream(FileOutputStream(tmp)).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            AtomicFileOps.syncFile(tmp)
+            AtomicFileOps.replaceAtomically(tmp, target)
         } catch (t: Throwable) {
             AtomicFileOps.deleteQuietly(tmp)
             throw t

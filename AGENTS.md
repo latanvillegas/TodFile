@@ -1,99 +1,87 @@
-# AGENTS.md — TodFiles Native (`latanvillegas/todfiles`)
+# AGENTS.md — TodFiles (`latanvillegas/TodFile`)
 
-Instructions, architectural invariants, conventions, and engineering policies for any AI agent or developer continuing **TodFiles Native** from GitHub (`feature/native-app`).
+Instructions, architectural invariants, security guarantees, and engineering policies for any AI agent or developer continuing **TodFiles**.
 
-## 1. Repository Layout & Single Source of Truth
+## 1. Repository Layout & Preservation Mandate
 
-- **Primary active branch**: `feature/native-app`
-- **Native project root**: `todfiles-native/` (independent native Kotlin + Jetpack Compose implementation)
-- **Legacy reference directories** (`app/`, `apktool/`, `smali*/`, `ANALYSIS_3.8.6.md`): reverse-engineered reference material of File Manager + 3.8.6 kept strictly for analysis. **Never copy proprietary code or assets** into `todfiles-native/`.
-- **Do NOT touch** `main`, `dev`, tags, releases, or `.github/workflows/*.yml` unless explicitly authorized.
+- **Repository**: `latanvillegas/TodFile`
+- **Active branch policy (`DEV_FIRST`)**: Work exclusively on `dev`. Do **not** commit, push, tag, create releases, or modify `main` unless explicitly authorized. If an environment does not expose Git or the `dev` branch, preserve changes locally and report the limitation before syncing.
+- **Native Android root**: Project root (`/`), single Gradle module `:app`.
+- **Preservation mandate**: **ALWAYS preserve the existing native Kotlin + Jetpack Compose Android project.** Never rebuild, redesign, reimport, or convert TodFiles into a web application.
 
-### Native Module Boundaries (`todfiles-native/`)
+### Package Structure (`app/src/main/java/com/example/`)
 
-| Module | Responsibility | Allowed Dependencies |
-|---|---|---|
-| `:core-fs` | Pure file operations, path security (`SafePathGuard`), conflict resolution (`FileConflictResolver`), ZIP safety (`ZipUtils`), file classification (`FileTypeClassifier`), contextual back logic (`BackNavigationResolver`), queue transitions (`AudioQueueLogic`), column config (`DetailedColumnsConfig`), and JVM unit tests. | `androidx.core:core-ktx`, `kotlinx-coroutines-android`, JUnit (no Compose/UI, no `StorageManager` coupling). |
-| `:feature-browser` | Design System (`TodFilesTheme`, tokens), all Compose screens (Home, Browser, Apps, Category lists, Analysis, Trash, Settings, Image/Video/Audio viewers, Text editor), `BrowserViewModel`, `AppPreferences`, `MediaCategoryRepository`, `TrashRepository`, `StorageVolumesRepository`, `ApkMetadataLoader`, `AudioMetadataLoader`, `MediaThumbnailLoader`, `TodFilesAudioService`, and `TodFilesDocumentsProvider`. | `:core-fs`, Compose BOM, Material 3, Icons Extended, Activity Compose, Lifecycle ViewModel Compose, Coroutines. |
-| `:app` | Thin Android application shell (`MainActivity`), `AndroidManifest.xml`, `file_paths.xml`, adaptive launcher icon, R8/ProGuard rules, intent dispatch, dual-pane host, and `PredictiveBackHandler` top-level animation. | `:core-fs`, `:feature-browser`, AndroidX Core/Lifecycle/Activity/Compose. |
+| Package | Responsibility |
+|---|---|
+| `core.fs` | Pure JVM file engine: `SafePathGuard`, `SafeMoveEngine`, `AtomicFileOps`, `ActiveFileTracker`, `FileConflictResolver`, `FileTypeClassifier`, `ZipUtils`, `BackNavigationResolver`, `AudioQueueLogic`, `ImageTilingMath`, `MediaSourceGuard`, `PlaybackArbiter`. Unit tests live in `app/src/test/java/com/example/core/fs/`. |
+| `data` | Local repositories and adapters: `AppPreferences`, `ExternalUriResolver`, `FileOpErrorMapper`, `FileOperationsRepository`, `MediaCategoryRepository`, `MediaThumbnailLoader` (bounded `LruCache`), `StorageVolumesRepository`, `TrashRepository` (private Recycle Bin with write-ahead index & `index.json.lastgood` recovery). |
+| `media` | Offline Media3 helpers: `AudioControllerBridge`, `OfflineMediaFactory`, `PlaybackCoordinator`. |
+| `service` | Non-exported `TodFilesAudioService` (`MediaSessionService` backed by Media3 `ExoPlayer`). |
+| `ui` | Pure `#FFFFFF` Light / `#000000` AMOLED Dark Material 3 theme tokens, reusable components, Home/Browser/Category/Apps/Analysis/Trash/Settings screens, `HighResImagePage` (tiled `BitmapRegionDecoder` + `HorizontalPager`), `PdfViewerScreen` (`PdfRenderer`), `VideoPlayerScreen`, Archive viewer, and Text editor. |
+| `viewmodel` | `BrowserViewModel` (`StateFlow`-driven state management). |
 
 ## 2. Non-Negotiable Architecture, Privacy & Security Rules
 
-1. **100% Offline — NO `INTERNET` permission**: Never add `android.permission.INTERNET`, network clients (OkHttp/Retrofit/HttpURLConnection/WebView), Firebase, Crashlytics, Analytics, Ads, Billing, Premium, Cloud, Remote, or PC Access features.
+1. **100% Offline — NO `INTERNET` or `ACCESS_NETWORK_STATE`**:
+   - Never add `android.permission.INTERNET`, HTTP/network clients (OkHttp/Retrofit/HttpURLConnection/WebView), Firebase, Crashlytics, Analytics, Ads, Billing, Cloud, Remote, or PC Access features.
+   - Retain `tools:node="remove"` on `android.permission.ACCESS_NETWORK_STATE` to strip transitive declarations from Media3 AARs.
 2. **Design System & Pure AMOLED**:
-   - Light theme background/surface: `#FFFFFF`.
-   - Dark theme background/surface: `#000000` (pure AMOLED, zero tonal elevation tints, zero gray surfaces, crisp `1.dp` hairline borders).
-   - System theme: follow Android.
-   - Preserve vivid saturated category/file icon tokens (`TodFilesColors`) without altering real app icons, photos, thumbnails, or album art.
+   - Light background/surface: `#FFFFFF`.
+   - Dark background/surface: `#000000` (pure AMOLED, zero tonal elevation tints, zero gray surfaces, crisp `1.dp` hairline borders).
+   - System theme follows Android.
+   - Preserve vivid saturated category/file icon tokens without altering real app icons, photos, thumbnails, or album art.
    - No blur, acrylic, mica, or dynamic glass refraction.
 3. **Minimal, Justified Permissions**:
-   - Keep `MANAGE_EXTERNAL_STORAGE` (local file manager), `READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`), `QUERY_ALL_PACKAGES` (App Manager "All" tab, with specific `tools:ignore="QueryAllPackagesPermission"` and rationale comment), `REQUEST_INSTALL_PACKAGES` (local APK install via `FileProvider`), `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK` + `POST_NOTIFICATIONS` (audio playback only while active).
-   - Never add broad Lint suppressions to hide warnings or errors.
-4. **Path, Archive & SAF Security**:
-   - Route all file creation, rename, SAF, trash, and drop operations through `SafePathGuard` (blocks traversal `..`, prefix spoofing, invalid characters, escaping symlinks, and `Android/data` & `Android/obb`).
-   - Use atomic `.tmp` write + rename with cleanup on failure/cancellation for copies, downloads, and ZIP extraction.
-   - Keep `FileProvider` (`app/src/main/res/xml/file_paths.xml`) restricted to `<external-path>` and `<cache-path name="shared_cache" path="shared/" />`. Never expose internal `filesDir` or trash storage.
-   - Keep `android:allowBackup="false"`.
-   - Keep all `PendingIntent` instances `FLAG_IMMUTABLE`.
-   - Keep dynamic `BroadcastReceiver` registrations `ContextCompat.RECEIVER_NOT_EXPORTED`.
-5. **Energy & Resource Discipline**:
-   - Zero `WakeLock`, `WorkManager`, `JobScheduler`, `AlarmManager`, or persistent polling.
-   - `TodFilesAudioService` must stay `exported="false"`, `START_NOT_STICKY`, use `prepareAsync()` (never blocking main thread), detach foreground on pause, and call `stopSelf()` when the queue ends with repeat off or on stop.
-   - Keep image/APK/audio caches bounded in memory via `LruCache` and clear them on `onTrimMemory(TRIM_MEMORY_UI_HIDDEN+)`.
-   - Avoid duplicating bitmaps across caches (`AudioMetadataLoader` delegates artwork to `MediaThumbnailLoader`).
-6. **Build & Release Hygiene**:
-   - Maintain `minSdk = 29`, `compileSdk = 35`, `targetSdk = 35` until targetSdk 36 regressions are verified physically.
+   - `MANAGE_EXTERNAL_STORAGE` (local file manager), `READ_EXTERNAL_STORAGE` (`maxSdkVersion="32"`), `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="29"`), `QUERY_ALL_PACKAGES` (App Manager "All" tab with specific `tools:ignore="QueryAllPackagesPermission"` rationale), `REQUEST_INSTALL_PACKAGES` / `REQUEST_DELETE_PACKAGES` (local APK install/uninstall), `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK` + `POST_NOTIFICATIONS` (audio playback only while active), and `WAKE_LOCK` **strictly** for Media3 `C.WAKE_MODE_LOCAL` screen-off local audio playback.
+   - Video playback uses `WAKE_MODE_NONE`. Zero manual `WakeLock`, `WorkManager`, `JobScheduler`, `AlarmManager`, or persistent polling.
+4. **File, Archive, Trash & Path Integrity**:
+   - Route all file creation, rename, SAF/URI staging, copy/move, extract, and trash operations through `SafePathGuard`.
+   - All destructive copy+delete moves (`TrashRepository.moveToTrash`, `TrashRepository.restore`, `FileOperationsRepository.copyOrMoveSingle(move = true)`, and `replaceAtomically` fallback copy) **must** use `SafeMoveEngine` with full streaming SHA-256 verification (`copyFileWithSha256`, `verifyFileFullSha256`, `verifyCopiedTreeFull`), symlink rejection, fail-closed traversal/depth limits, and source snapshot concurrency checks.
+   - Never use sampled `AtomicFileOps.verifyCopiedTree()` as the sole guarantee before deleting originals.
+   - Never roll back a verified destination copy if source deletion fails partially or completely.
+   - Keep `TrashRepository` index persistence write-ahead with `index.json.lastgood` backup recovery and preserve corrupted indexes instead of silently overwriting with `[]`.
+   - Keep `FileProvider` (`app/src/main/res/xml/file_paths.xml`) restricted to `<external-path>` and `<cache-path name="shared_cache" path="shared/" />`. Never expose internal `filesDir` or `todfiles_trash`.
+   - Keep `android:allowBackup="false"`, `PendingIntent.FLAG_IMMUTABLE`, and `ContextCompat.RECEIVER_NOT_EXPORTED`.
+5. **Media3 & Resource Discipline**:
+   - `TodFilesAudioService` must stay `android:exported="false"`, use Media3 `ExoPlayer` + `MediaSessionService` with `OfflineMediaFactory` (local-only `DataSource`), validate `ControllerInfo` against own app and legitimate system controllers, release resources when destroyed/idle, and coordinate mutually exclusive audio/video playback via `PlaybackArbiter` and `PlaybackCoordinator`.
+   - Keep image/APK/audio caches bounded via `LruCache` and clear/trim them on `onTrimMemory`.
+6. **Build, Signing & Release Hygiene**:
+   - Preserve `minSdk = 29`, `targetSdk = 36`, `compileSdk = 37` (`android-37.0`), `applicationId = "com.aistudio.todfiles.kxtmvr"`, `versionCode = 1`, `versionName = "1.0.0"`.
+   - Use AGP 9.x built-in Kotlin (do **not** reintroduce the legacy `kotlin-android` plugin).
    - Keep `isMinifyEnabled = true` and `isShrinkResources = true` on `release`.
    - Never commit APKs, keystores (`.p12`, `.jks`, `.keystore`), `.pem`/`.key`, secrets, `build/`, `.gradle/`, `.kotlin/`, or `local.properties`.
-   - Never introduce Alpha/Beta dependencies in production without explicit approval.
-   - Keep `en` (`values/strings.xml`) and `es` (`values-es/strings.xml`) resource parity, using `<plurals>` for counted strings.
+   - `app/build.gradle.kts` supports optional AI Studio `debug.keystore` (never modify or delete it if present), standard Android debug signing when absent, and persistent CI Preview signing via `TODFILES_PREVIEW_*` GitHub Actions Secrets.
+   - Keep English (`values/strings.xml`) and Spanish (`values-es/strings.xml`) parity, `<plurals>`, and `formatted="false"` on literal `%` strings.
 
-## 3. Coding & Validation Conventions
+## 3. Validated Toolchain & Dependencies
 
-- **Modifier ordering**: In public `@Composable` functions, always place `modifier: Modifier = Modifier` as the **first optional parameter** (Compose API guidelines / Lint `ModifierParameter`).
-- **Primitive state**: Prefer `mutableIntStateOf`, `mutableLongStateOf`, and `mutableFloatStateOf` to avoid autoboxing.
-- **Predictive Back**: Use `PredictiveBackHandler` with cancellation recovery (`CancellationException`) and keep navigation decisions pure inside `BackNavigationResolver`.
-- **Pure logic in `:core-fs`**: When adding navigation, safety, conflict, queue, or layout rules, put pure Kotlin logic in `:core-fs` and add JUnit regression tests in `core-fs/src/test/`.
-- **No main-thread I/O**: Run directory sizing, content URI streaming, metadata loading, and file operations on `Dispatchers.IO`.
-- **CI Economy**:
-  - `.github/workflows/android-build.yml` and `.github/workflows/native-build.yml` are strictly `workflow_dispatch` (never auto-trigger on push).
-  - Batch changes and run one consolidated validation pass locally before proposing commit, push, or CI.
+- **JDK**: 21 (Temurin LTS; bytecode target JVM 17)
+- **Gradle Wrapper**: `9.9.4` (pinned with official `distributionSha256Sum`)
+- **AGP**: `9.5.3` (built-in Kotlin)
+- **Kotlin / Compose Compiler**: `2.5.0`
+- **Compose BOM**: `2026.09.00` (latest stable compatible with `compileSdk = 37`; `2026.11.01+` / `2026.12.00` require `compileSdk 37.1`)
+- **AndroidX Core KTX**: `1.20.0`
+- **Activity Compose**: `1.13.1`
+- **Lifecycle**: `2.11.1`
+- **Kotlinx Coroutines Android**: `1.11.0`
+- **DocumentFile**: `1.1.0`
+- **Media3**: `1.12.0-rc02` (aligned across `exoplayer`, `session`, `ui`; preserved pre-release exception)
+- **JUnit**: `4.13.2`
 
-## 4. Reproducible Commands (Standard Environment)
+## 4. CI Economy & Reproducible Commands
 
-Prerequisites: **JDK 17**, **Gradle 8.9**, **Android SDK Platform 35 & Build Tools 35.0.0**.
-
-```bash
-cd todfiles-native
-
-# Unit tests (pure JVM in :core-fs)
-gradle :core-fs:testDebugUnitTest --no-daemon
-
-# Lint (Debug & Release across all modules)
-gradle lintDebug lintRelease --no-daemon
-
-# Optimized Release build (R8 + shrinkResources)
-gradle :app:assembleRelease --no-daemon
-
-# Combined full validation pass
-gradle :core-fs:testDebugUnitTest lintDebug lintRelease :app:assembleRelease --no-daemon
-```
-
-16 KiB alignment and ephemeral RSA 3072 PKCS12 signing:
+- Only one workflow exists: `.github/workflows/todfiles-preview.yml`, strictly `workflow_dispatch`, SHA-pinned actions, minimal `contents: read` permissions, concurrency cancellation, no Build Scan, no optional telemetry, and separate artifact uploads with 7-day retention.
+- Batch changes and run one consolidated validation pass locally before proposing commits or CI runs.
 
 ```bash
-zipalign -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
-keytool -genkeypair -noprompt -keystore ephemeral.p12 -storetype PKCS12 \
-  -alias preview -keyalg RSA -keysize 3072 -validity 1 \
-  -storepass "$KS_PASS" -keypass "$KS_PASS" \
-  -dname "CN=TodFiles Native Preview,O=latanvillegas,C=US"
-apksigner sign --ks ephemeral.p12 --ks-type PKCS12 \
-  --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
-  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --out todfiles-native-preview-optimized-signed.apk aligned.apk
-rm -f ephemeral.p12 aligned.apk
-zipalign -c -P 16 4 todfiles-native-preview-optimized-signed.apk
-apksigner verify --print-certs todfiles-native-preview-optimized-signed.apk
+# Consolidated local validation (JVM tests + Lint + optimized Release check)
+./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --no-scan --console=plain
+
+# Dependency inspection
+./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon --no-scan --console=plain
+
+# Optimized Release build (uses TODFILES_PREVIEW_* env vars when signing in CI)
+./gradlew :app:assembleRelease --no-daemon --no-scan --console=plain
 ```
 
-See [todfiles-native/README.md](todfiles-native/README.md) for current validation status, dependency compatibility matrix, and pending tasks.
+See [README.md](README.md) for user-facing overview, security architecture, and limitations.

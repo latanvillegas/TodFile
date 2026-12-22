@@ -4,7 +4,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -123,7 +125,7 @@ private object PathLockPool {
     private class Entry(val lock: ReentrantLock = ReentrantLock(), var refs: Int = 0)
     private val entries = HashMap<String, Entry>()
 
-    inline fun <T> withLock(path: String, block: () -> T): T {
+    fun <T> withLock(path: String, block: () -> T): T {
         val key = runCatching { File(path).canonicalPath }.getOrDefault(path)
         val entry = synchronized(entries) {
             entries.getOrPut(key) { Entry() }.also { it.refs++ }
@@ -158,6 +160,9 @@ object AtomicFileOps {
     private const val FULL_HASH_MAX_BYTES = 4L * 1024L * 1024L // 4 MB full SHA-256 threshold
     private const val SAMPLE_CHUNK_BYTES = 64 * 1024 // 64 KB head/mid/tail sample for large files
 
+    const val DEFAULT_MAX_TREE_ENTRIES = 100_000
+    const val DEFAULT_MAX_TREE_DEPTH = 64
+
     fun tempFileFor(dest: File, uniqueNonce: Boolean = false): File {
         val parent = dest.parentFile ?: throw FileOperationException(FileOpError.InvalidName)
         val suffix = if (uniqueNonce) ".${System.nanoTime()}.todfiles.tmp" else ".todfiles.tmp"
@@ -169,6 +174,20 @@ object AtomicFileOps {
         runCatching {
             RandomAccessFile(file, "rw").use { raf ->
                 raf.fd.sync()
+            }
+        }
+    }
+
+    /**
+     * Best-effort fsync of the parent directory metadata after atomic renames/deletes on POSIX
+     * filesystems. Silently ignores filesystems that do not support directory channels.
+     */
+    fun syncParentDir(file: File) {
+        val parent = file.parentFile ?: return
+        if (!parent.isDirectory) return
+        runCatching {
+            FileChannel.open(parent.toPath(), StandardOpenOption.READ).use { ch ->
+                ch.force(true)
             }
         }
     }
@@ -229,6 +248,7 @@ object AtomicFileOps {
                         }
 
                         if (temp.renameTo(dest)) {
+                            syncParentDir(dest)
                             if (keepBackup && backup != null && backup.exists()) {
                                 return@withActive backup
                             }
@@ -241,23 +261,29 @@ object AtomicFileOps {
                             throw FileOperationException(FileOpError.IoFailure)
                         }
 
-                        // Fallback copy when rename across mount points/filesystems isn't possible.
+                        // Fallback copy when rename across mount points/filesystems isn't possible:
+                        // always verify full streaming SHA-256 before removing temp.
                         if (temp.isDirectory) {
-                            if (!temp.copyRecursively(dest, overwrite = false)) {
-                                throw IOException("Fallback directory copy failed")
-                            }
-                            if (!verifyCopiedTree(temp, dest)) {
+                            val records = mutableListOf<VerifiedCopyRecord>()
+                            SafeMoveEngine.copyTreeWithVerification(
+                                src = temp,
+                                dest = dest,
+                                computeAndVerifyFullSha256 = true,
+                                verifiedRecords = records
+                            )
+                            if (!verifyCopiedTreeFull(temp, dest, records)) {
                                 deleteQuietly(dest)
-                                throw IOException("Copied directory verification failed")
+                                throw FileOperationException(FileOpError.IoFailure)
                             }
-                            deleteQuietly(temp)
+                            syncParentDir(dest)
+                            deleteTreeSafely(temp)
                         } else {
-                            temp.copyTo(dest, overwrite = false)
-                            if (!dest.exists() || dest.length() != temp.length()) {
+                            val (_, expectedSha) = copyFileWithSha256(temp, dest)
+                            if (!verifyFileFullSha256(dest, expectedSha)) {
                                 deleteQuietly(dest)
-                                throw IOException("Copied size mismatch")
+                                throw FileOperationException(FileOpError.IoFailure)
                             }
-                            syncFile(dest)
+                            syncParentDir(dest)
                             deleteQuietly(temp)
                         }
                         if (keepBackup && backup != null && backup.exists()) {
@@ -318,6 +344,13 @@ object AtomicFileOps {
         bufferSize: Int = 32 * 1024,
         checkActive: () -> Unit = {}
     ): Pair<FileSnapshot, ByteArray> {
+        checkActive()
+        if (!src.exists() || !src.isFile) {
+            throw FileOperationException(FileOpError.NotFound)
+        }
+        if (SafePathGuard.isSymlink(src)) {
+            throw FileOperationException(FileOpError.RestrictedPath)
+        }
         val before = FileSnapshot(src.length(), src.lastModified())
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(bufferSize)
@@ -377,19 +410,37 @@ object AtomicFileOps {
         src: File,
         dest: File,
         records: List<VerifiedCopyRecord>,
-        checkActive: () -> Unit = {}
+        checkActive: () -> Unit = {},
+        maxEntries: Int = DEFAULT_MAX_TREE_ENTRIES,
+        maxDepth: Int = DEFAULT_MAX_TREE_DEPTH,
+        expectedDirRelativePaths: Set<String>? = null
     ): Boolean {
         if (!src.exists() || !dest.exists()) return false
         if (src.isDirectory != dest.isDirectory) return false
+        if (SafePathGuard.isSymlink(src) || SafePathGuard.isSymlink(dest)) return false
+
+        if (!src.isDirectory) {
+            if (records.size != 1) return false
+            val only = records.first()
+            val srcCanon = runCatching { src.canonicalPath }.getOrNull() ?: return false
+            val destCanon = runCatching { dest.canonicalPath }.getOrNull() ?: return false
+            val recSrcCanon = runCatching { only.source.canonicalPath }.getOrNull() ?: return false
+            val recDestCanon = runCatching { only.dest.canonicalPath }.getOrNull() ?: return false
+            if (srcCanon != recSrcCanon || destCanon != recDestCanon) return false
+        }
+
         for (record in records) {
             checkActive()
-            if (!record.source.exists() || !record.source.isFile) return false
+            if (!record.source.exists() || !record.source.isFile || SafePathGuard.isSymlink(record.source)) {
+                return false
+            }
             if (record.source.length() != record.snapshot.size ||
                 record.source.lastModified() != record.snapshot.lastModified
             ) {
                 return false
             }
             if (!record.dest.exists() || !record.dest.isFile ||
+                SafePathGuard.isSymlink(record.dest) ||
                 record.dest.length() != record.snapshot.size
             ) {
                 return false
@@ -402,21 +453,42 @@ object AtomicFileOps {
             val expectedSrcPaths = records.mapTo(mutableSetOf()) {
                 runCatching { it.source.canonicalPath }.getOrDefault(it.source.absolutePath)
             }
+            val srcRootCanon = runCatching { src.canonicalPath }.getOrNull() ?: return false
             val visited = mutableSetOf<String>()
-            val stack = ArrayDeque<File>()
-            stack.add(src)
+            val stack = ArrayDeque<Pair<File, Int>>()
+            var seen = 0
+            stack.add(src to 0)
             while (stack.isNotEmpty()) {
                 checkActive()
-                val cur = stack.removeFirst()
+                val (cur, depth) = stack.removeFirst()
+                if (depth > maxDepth) return false
                 val canonical = runCatching { cur.canonicalPath }.getOrNull() ?: return false
                 if (!visited.add(canonical)) continue
+                val srcRootPrefix = if (srcRootCanon.endsWith(File.separator)) srcRootCanon else srcRootCanon + File.separator
+                if (canonical != srcRootCanon && !canonical.startsWith(srcRootPrefix)) return false
+                val relDir = if (canonical == srcRootCanon) "" else canonical.removePrefix(srcRootPrefix)
+                if (relDir.isNotEmpty()) {
+                    val destDir = File(dest, relDir)
+                    if (!destDir.exists() || !destDir.isDirectory || SafePathGuard.isSymlink(destDir)) {
+                        return false
+                    }
+                    if (expectedDirRelativePaths != null && relDir !in expectedDirRelativePaths) {
+                        return false
+                    }
+                }
                 val children = cur.listFiles() ?: return false
                 for (c in children) {
+                    checkActive()
+                    seen++
+                    if (seen > maxEntries) return false
+                    if (SafePathGuard.isSymlink(c)) return false
                     if (c.isDirectory) {
-                        if (!SafePathGuard.isSymlink(c)) stack.addLast(c)
+                        stack.addLast(c to (depth + 1))
                     } else if (c.isFile) {
-                        val cCanon = runCatching { c.canonicalPath }.getOrDefault(c.absolutePath)
+                        val cCanon = runCatching { c.canonicalPath }.getOrNull() ?: return false
                         if (cCanon !in expectedSrcPaths) return false
+                    } else {
+                        return false
                     }
                 }
             }
@@ -428,13 +500,14 @@ object AtomicFileOps {
      * Non-destructive tree integrity check (must NOT be used as the sole guarantee before
      * deleting original files in destructive moves — use [verifyCopiedTreeFull] instead).
      * - Checks existence, file/directory type, and exact byte length for every entry.
+     * - Fails closed (returns false) if traversal exceeds [maxEntries].
      * - When [adaptiveContentCheck] is enabled, computes full SHA-256 for files <= 4 MB and
      *   a fast 3-point 64 KB sampled digest (head/mid/tail) for larger files.
      */
     fun verifyCopiedTree(
         src: File,
         dest: File,
-        maxEntries: Int = 100_000,
+        maxEntries: Int = DEFAULT_MAX_TREE_ENTRIES,
         adaptiveContentCheck: Boolean = true
     ): Boolean {
         if (!src.exists() || !dest.exists()) return false
@@ -448,13 +521,14 @@ object AtomicFileOps {
         val visited = mutableSetOf<String>()
         val stack = ArrayDeque<Pair<File, File>>()
         stack.add(src to dest)
-        while (stack.isNotEmpty() && seen < maxEntries) {
+        while (stack.isNotEmpty()) {
             val (curSrc, curDest) = stack.removeFirst()
             val canonical = runCatching { curSrc.canonicalPath }.getOrNull() ?: return false
             if (!visited.add(canonical)) continue
             val children = curSrc.listFiles() ?: return false
             for (c in children) {
                 seen++
+                if (seen > maxEntries) return false
                 val targetChild = File(curDest, c.name)
                 if (c.isDirectory) {
                     if (SafePathGuard.isSymlink(c)) continue
@@ -601,7 +675,11 @@ object AtomicFileOps {
         else (usable - safetyReserveBytes).coerceAtLeast(16L * 1024L * 1024L)
     }
 
-    fun computeRequiredBytes(file: File, maxEntries: Int = 100_000): Long {
+    fun computeRequiredBytes(
+        file: File,
+        maxEntries: Int = DEFAULT_MAX_TREE_ENTRIES,
+        failOnLimit: Boolean = false
+    ): Long {
         if (!file.exists()) return 0L
         if (!file.isDirectory) return file.length().coerceAtLeast(0L)
         var total = 0L
@@ -609,13 +687,23 @@ object AtomicFileOps {
         val visited = mutableSetOf<String>()
         val stack = ArrayDeque<File>()
         stack.add(file)
-        while (stack.isNotEmpty() && seen < maxEntries) {
+        while (stack.isNotEmpty()) {
             val cur = stack.removeFirst()
-            val canonical = runCatching { cur.canonicalPath }.getOrNull() ?: continue
+            val canonical = runCatching { cur.canonicalPath }.getOrNull() ?: run {
+                if (failOnLimit) throw FileOperationException(FileOpError.IoFailure)
+                continue
+            }
             if (!visited.add(canonical)) continue
-            val children = cur.listFiles() ?: continue
+            val children = cur.listFiles() ?: run {
+                if (failOnLimit) throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                continue
+            }
             for (c in children) {
                 seen++
+                if (seen > maxEntries) {
+                    if (failOnLimit) throw FileOperationException(FileOpError.IoFailure)
+                    return total
+                }
                 if (c.isDirectory && !SafePathGuard.isSymlink(c)) {
                     stack.addLast(c)
                 } else if (c.isFile) {
@@ -627,10 +715,31 @@ object AtomicFileOps {
         return total
     }
 
+    /**
+     * Deletes a file or directory bottom-up without following symlinked directories.
+     * Returns true only when [file] no longer exists after deletion.
+     */
+    fun deleteTreeSafely(file: File): Boolean {
+        if (!file.exists() && !SafePathGuard.isSymlink(file)) return true
+        return runCatching {
+            if (!file.isDirectory || SafePathGuard.isSymlink(file)) {
+                val ok = file.delete()
+                ok && !file.exists()
+            } else {
+                val children = file.listFiles() ?: return@runCatching false
+                var allOk = true
+                for (child in children) {
+                    if (!deleteTreeSafely(child)) allOk = false
+                }
+                val selfDeleted = allOk && file.delete()
+                selfDeleted && !file.exists()
+            }
+        }.getOrDefault(false)
+    }
+
     fun deleteQuietly(file: File) {
         runCatching {
-            if (file.isDirectory && !SafePathGuard.isSymlink(file)) file.deleteRecursively()
-            else file.delete()
+            deleteTreeSafely(file)
         }
     }
 }

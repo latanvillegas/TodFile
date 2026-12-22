@@ -17,12 +17,36 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val aiStudioKeystore = file("${rootDir}/debug.keystore")
+    val ciPreviewKeystorePath = System.getenv("TODFILES_PREVIEW_KEYSTORE_PATH")
+    val ciPreviewStorePassword = System.getenv("TODFILES_PREVIEW_STORE_PASSWORD")
+    val ciPreviewKeyAlias = System.getenv("TODFILES_PREVIEW_KEY_ALIAS")
+    val ciPreviewKeyPassword = System.getenv("TODFILES_PREVIEW_KEY_PASSWORD")
+    val hasCiPreviewSigning = !ciPreviewKeystorePath.isNullOrBlank() &&
+        file(ciPreviewKeystorePath).exists() &&
+        !ciPreviewStorePassword.isNullOrBlank() &&
+        !ciPreviewKeyAlias.isNullOrBlank() &&
+        !ciPreviewKeyPassword.isNullOrBlank()
+
     signingConfigs {
-        getByName("debug") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (aiStudioKeystore.exists()) {
+            getByName("debug") {
+                storeFile = aiStudioKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+        if (hasCiPreviewSigning) {
+            create("previewCi") {
+                storeFile = file(ciPreviewKeystorePath!!)
+                storePassword = ciPreviewStorePassword
+                keyAlias = ciPreviewKeyAlias
+                keyPassword = ciPreviewKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
@@ -34,10 +58,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasCiPreviewSigning -> signingConfigs.getByName("previewCi")
+                aiStudioKeystore.exists() -> signingConfigs.getByName("debug")
+                else -> null
+            }
         }
         debug {
-            signingConfig = signingConfigs.getByName("debug")
+            if (aiStudioKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -71,6 +101,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.runtime)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)

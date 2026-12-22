@@ -17,9 +17,11 @@ import com.example.core.fs.FileOpError
 import com.example.core.fs.FileOperationException
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.FolderSizeItem
+import com.example.core.fs.SafeMoveEngine
 import com.example.core.fs.SafePathGuard
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
+import com.example.core.fs.VerifiedMoveResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -151,7 +153,7 @@ class FileOperationsRepository(private val context: Context) {
                 if (SafePathGuard.isRestrictedAndroidPath(f.path)) {
                     throw FileOperationException(FileOpError.RestrictedPath)
                 }
-                val ok = if (f.isDirectory && !SafePathGuard.isSymlink(f)) f.deleteRecursively() else f.delete()
+                val ok = AtomicFileOps.deleteTreeSafely(f)
                 if (ok) count++
             }
             if (files.isNotEmpty() && count == 0) {
@@ -187,193 +189,50 @@ class FileOperationsRepository(private val context: Context) {
                 throw FileOperationException(FileOpError.TypeMismatch)
             }
 
-            val sameVolume = AtomicFileOps.isSameVolume(src, destDir)
-            if (move && sameVolume && !target.exists() && src.renameTo(target)) {
-                return@runCatching target
-            }
+            val needed = AtomicFileOps.computeRequiredBytes(src, failOnLimit = true)
 
-            if (!move || target.exists() || !sameVolume) {
-                val needed = AtomicFileOps.computeRequiredBytes(src)
-                AtomicFileOps.checkFreeSpace(destDir, needed)
-            }
-
-            val visited = mutableSetOf<String>()
-            val verifiedRecords = mutableListOf<AtomicFileOps.VerifiedCopyRecord>()
-            val createdFiles = mutableListOf<File>()
-            val createdDirs = mutableListOf<File>()
-            val overwrittenBackups = mutableListOf<Pair<File, File>>()
-            try {
-                copyRecursivelyAtomic(
+            if (move) {
+                val moveResult = SafeMoveEngine.moveWithFullVerification(
                     src = src,
                     dest = target,
-                    visitedDirs = visited,
-                    computeAndVerifyFullSha256 = move,
-                    verifiedRecords = verifiedRecords,
-                    createdFiles = createdFiles,
-                    createdDirs = createdDirs,
-                    overwrittenBackups = overwrittenBackups
-                ) { coroutineContext.ensureActive() }
-                if (move) {
-                    // For directory moves, ensure no new files appeared in source concurrently and
-                    // re-check source snapshots + destination hashes before deleting originals.
-                    if (src.isDirectory) {
-                        val expectedSrcPaths = verifiedRecords.mapTo(mutableSetOf()) {
-                            runCatching { it.source.canonicalPath }.getOrDefault(it.source.absolutePath)
-                        }
-                        val scanVisited = mutableSetOf<String>()
-                        val scanStack = ArrayDeque<File>()
-                        scanStack.add(src)
-                        while (scanStack.isNotEmpty()) {
-                            coroutineContext.ensureActive()
-                            val cur = scanStack.removeFirst()
-                            val cPath = runCatching { cur.canonicalPath }.getOrNull()
-                                ?: throw FileOperationException(FileOpError.IoFailure)
-                            if (!scanVisited.add(cPath)) continue
-                            val children = cur.listFiles()
-                                ?: throw FileOperationException(FileOpError.IoFailure)
-                            for (c in children) {
-                                if (c.isDirectory) {
-                                    if (!SafePathGuard.isSymlink(c)) scanStack.addLast(c)
-                                } else if (c.isFile) {
-                                    val key = runCatching { c.canonicalPath }.getOrDefault(c.absolutePath)
-                                    if (key !in expectedSrcPaths) {
-                                        throw FileOperationException(FileOpError.IoFailure)
-                                    }
-                                }
-                            }
-                        }
+                    size = needed,
+                    allowSameVolumeRename = !target.exists(),
+                    requireFreshDest = false,
+                    checkActive = { coroutineContext.ensureActive() }
+                )
+                when (moveResult) {
+                    VerifiedMoveResult.FastRenamed,
+                    VerifiedMoveResult.CopiedVerifiedAndDeleted -> target
+                    is VerifiedMoveResult.CopiedVerifiedSourceDeleteFailed -> {
+                        // Verified destination copy is intentionally preserved; report source removal error.
+                        throw FileOperationException(FileOpError.DeleteFailed)
                     }
-                    for (record in verifiedRecords) {
-                        coroutineContext.ensureActive()
-                        if (!record.source.exists() ||
-                            record.source.length() != record.snapshot.size ||
-                            record.source.lastModified() != record.snapshot.lastModified
-                        ) {
-                            throw FileOperationException(FileOpError.IoFailure)
-                        }
-                    }
+                }
+            } else {
+                AtomicFileOps.checkFreeSpace(destDir, needed)
+                val visited = mutableSetOf<String>()
+                val createdFiles = mutableListOf<File>()
+                val createdDirs = mutableListOf<File>()
+                val overwrittenBackups = mutableListOf<Pair<File, File>>()
+                try {
+                    SafeMoveEngine.copyTreeWithVerification(
+                        src = src,
+                        dest = target,
+                        computeAndVerifyFullSha256 = false,
+                        visitedDirs = visited,
+                        createdFiles = createdFiles,
+                        createdDirs = createdDirs,
+                        overwrittenBackups = overwrittenBackups
+                    ) { coroutineContext.ensureActive() }
                     overwrittenBackups.forEach { (_, bak) -> AtomicFileOps.deleteQuietly(bak) }
-                    val deleted = if (src.isDirectory && !SafePathGuard.isSymlink(src)) {
-                        src.deleteRecursively()
-                    } else {
-                        src.delete()
-                    }
-                    if (!deleted) {
-                        throw FileOperationException(FileOpError.PermissionDenied)
-                    }
-                } else {
-                    overwrittenBackups.forEach { (_, bak) -> AtomicFileOps.deleteQuietly(bak) }
+                    target
+                } catch (t: Throwable) {
+                    SafeMoveEngine.rollbackDestination(createdFiles, overwrittenBackups, createdDirs)
+                    throw t
                 }
-                target
-            } catch (t: Throwable) {
-                createdFiles.asReversed().forEach { AtomicFileOps.deleteQuietly(it) }
-                overwrittenBackups.asReversed().forEach { (orig, bak) ->
-                    AtomicFileOps.restoreFromBackup(bak, orig)
-                }
-                createdDirs.asReversed().forEach { dir ->
-                    if (dir.isDirectory && dir.list().isNullOrEmpty()) {
-                        AtomicFileOps.deleteQuietly(dir)
-                    }
-                }
-                throw t
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
-        }
-    }
-
-    private fun copyRecursivelyAtomic(
-        src: File,
-        dest: File,
-        visitedDirs: MutableSet<String>,
-        computeAndVerifyFullSha256: Boolean = false,
-        verifiedRecords: MutableList<AtomicFileOps.VerifiedCopyRecord>? = null,
-        createdFiles: MutableList<File>? = null,
-        createdDirs: MutableList<File>? = null,
-        overwrittenBackups: MutableList<Pair<File, File>>? = null,
-        checkActive: () -> Unit
-    ) {
-        checkActive()
-        if (SafePathGuard.isRestrictedAndroidPath(src.path) || SafePathGuard.isRestrictedAndroidPath(dest.path)) {
-            throw FileOperationException(FileOpError.RestrictedPath)
-        }
-        if (src.isDirectory) {
-            if (SafePathGuard.isSymlink(src)) return
-            val srcCanonical = runCatching { src.canonicalPath }.getOrNull() ?: return
-            if (!visitedDirs.add(srcCanonical)) return
-            if (!dest.exists()) {
-                createdDirs?.add(dest)
-                if (!dest.mkdirs() && !dest.isDirectory) {
-                    throw FileOperationException(FileOpError.DirectoryNotAccessible)
-                }
-            }
-            src.listFiles().orEmpty().forEach { child ->
-                copyRecursivelyAtomic(
-                    src = child,
-                    dest = File(dest, child.name),
-                    visitedDirs = visitedDirs,
-                    computeAndVerifyFullSha256 = computeAndVerifyFullSha256,
-                    verifiedRecords = verifiedRecords,
-                    createdFiles = createdFiles,
-                    createdDirs = createdDirs,
-                    overwrittenBackups = overwrittenBackups,
-                    checkActive = checkActive
-                )
-            }
-        } else {
-            dest.parentFile?.let { parent ->
-                if (!parent.exists()) {
-                    createdDirs?.add(parent)
-                    if (!parent.mkdirs() && !parent.isDirectory) {
-                        throw FileOperationException(FileOpError.DirectoryNotAccessible)
-                    }
-                }
-            }
-            val existedBefore = dest.exists()
-            val temp = AtomicFileOps.tempFileFor(dest)
-            val bufferSize = 32 * 1024
-            try {
-                if (computeAndVerifyFullSha256) {
-                    val (snapshot, srcSha256) = AtomicFileOps.copyFileWithSha256(
-                        src = src,
-                        destTemp = temp,
-                        bufferSize = bufferSize,
-                        checkActive = checkActive
-                    )
-                    // Verify full SHA-256 of the destination temp BEFORE swapping over dest.
-                    if (!AtomicFileOps.verifyFileFullSha256(temp, srcSha256, checkActive)) {
-                        throw FileOperationException(FileOpError.IoFailure)
-                    }
-                    val backup = AtomicFileOps.replaceAtomically(temp, dest, keepBackup = existedBefore)
-                    if (backup != null) {
-                        overwrittenBackups?.add(dest to backup)
-                    } else if (!existedBefore) {
-                        createdFiles?.add(dest)
-                    }
-                    verifiedRecords?.add(AtomicFileOps.VerifiedCopyRecord(src, dest, snapshot, srcSha256))
-                } else {
-                    val buffer = ByteArray(bufferSize)
-                    BufferedInputStream(FileInputStream(src), buffer.size).use { input ->
-                        BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                checkActive()
-                                output.write(buffer, 0, read)
-                            }
-                            output.flush()
-                        }
-                    }
-                    val backup = AtomicFileOps.replaceAtomically(temp, dest, keepBackup = existedBefore)
-                    if (backup != null) {
-                        overwrittenBackups?.add(dest to backup)
-                    } else if (!existedBefore) {
-                        createdFiles?.add(dest)
-                    }
-                }
-            } catch (t: Throwable) {
-                AtomicFileOps.deleteQuietly(temp)
-                throw t
-            }
         }
     }
 
@@ -570,7 +429,11 @@ class FileOperationsRepository(private val context: Context) {
             AtomicFileOps.checkFreeSpace(backupDir, src.length())
             val safeLabel = app.label.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val dest = FileConflictResolver.uniqueSibling(File(backupDir, "${safeLabel}_${app.versionName}.apk"))
-            copyRecursivelyAtomic(src, dest, mutableSetOf()) { coroutineContext.ensureActive() }
+            SafeMoveEngine.copyTreeWithVerification(
+                src = src,
+                dest = dest,
+                computeAndVerifyFullSha256 = false
+            ) { coroutineContext.ensureActive() }
             dest
         }
     }
