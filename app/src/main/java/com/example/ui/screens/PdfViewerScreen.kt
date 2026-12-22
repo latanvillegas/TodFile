@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -16,19 +17,28 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -90,7 +100,11 @@ fun PdfViewerScreen(
     path: String,
     onBack: () -> Unit,
     onOpenExternal: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialPage: Int = 0,
+    bookmarks: List<Int> = emptyList(),
+    onSavePage: (Int) -> Unit = {},
+    onToggleBookmark: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
@@ -104,11 +118,15 @@ fun PdfViewerScreen(
     }
 
     var pageCount by remember(path) { mutableIntStateOf(0) }
-    var currentPage by rememberSaveable(path) { mutableIntStateOf(0) }
+    var currentPage by rememberSaveable(path) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
     var pageBitmap by remember(path, currentPage) { mutableStateOf<Bitmap?>(null) }
     var isOpening by remember(path) { mutableStateOf(true) }
     var errorResId by remember(path) { mutableStateOf<Int?>(null) }
     var showJumpDialog by remember { mutableStateOf(false) }
+    var showThumbs by remember { mutableStateOf(false) }
+    var showSearchDialog by remember { mutableStateOf(false) }
+    var searchResults by remember(path) { mutableStateOf<List<Int>>(emptyList()) }
+    var searchMessage by remember(path) { mutableStateOf<String?>(null) }
 
     var scale by remember(path, currentPage) { mutableFloatStateOf(1f) }
     var offsetX by remember(path, currentPage) { mutableFloatStateOf(0f) }
@@ -130,6 +148,11 @@ fun PdfViewerScreen(
             override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount / 1024
         }
     }
+    val thumbCache = remember(path) {
+        object : LruCache<Int, Bitmap>(2 * 1024) {
+            override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount / 1024
+        }
+    }
     var rendererHolder by remember(path) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
 
     DisposableEffect(path) {
@@ -139,6 +162,7 @@ fun PdfViewerScreen(
             val holder = rendererHolder
             rendererHolder = null
             pageCache.evictAll()
+            thumbCache.evictAll()
             if (holder != null) {
                 // Serialize native close against any in-flight render on IO without blocking UI thread.
                 CoroutineScope(Dispatchers.IO).launch {
@@ -196,6 +220,7 @@ fun PdfViewerScreen(
     LaunchedEffect(rendererHolder, currentPage, pageCount) {
         val holder = rendererHolder ?: return@LaunchedEffect
         if (pageCount <= 0 || currentPage !in 0 until pageCount) return@LaunchedEffect
+        onSavePage(currentPage)
         pageCache.get(currentPage)?.let {
             pageBitmap = it
             return@LaunchedEffect
@@ -324,8 +349,100 @@ fun PdfViewerScreen(
                     )
                 }
             }
+            if (pageCount > 0 && errorResId == null) {
+                val isMarked = currentPage in bookmarks
+                IconButton(onClick = { onToggleBookmark(currentPage) }) {
+                    Icon(
+                        imageVector = if (isMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        contentDescription = stringResource(R.string.reader_bookmark_toggle),
+                        tint = if (isMarked) com.example.ui.theme.TodFilesColors.FolderAmber else Color.White
+                    )
+                }
+                IconButton(onClick = { showThumbs = !showThumbs }) {
+                    Icon(
+                        imageVector = Icons.Filled.GridView,
+                        contentDescription = stringResource(R.string.pdf_thumbnails_toggle),
+                        tint = if (showThumbs) com.example.ui.theme.TodFilesColors.SettingsTeal else Color.White
+                    )
+                }
+                IconButton(onClick = { showSearchDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = stringResource(R.string.action_search),
+                        tint = Color.White
+                    )
+                }
+            }
             IconButton(onClick = { onOpenExternal(path) }) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+            }
+        }
+
+        if (showThumbs && pageCount > 1 && errorResId == null) {
+            val holder = rendererHolder
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 78.dp)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.84f))
+            ) {
+                items((0 until pageCount).toList(), key = { it }) { pageIdx ->
+                    var thumb by remember(holder, pageIdx) { mutableStateOf(thumbCache.get(pageIdx)) }
+                    LaunchedEffect(holder, pageIdx) {
+                        if (thumb == null && holder != null) {
+                            val bmp = withContext(Dispatchers.IO) {
+                                renderMutex.withLock {
+                                    runCatching {
+                                        holder.second.openPage(pageIdx).use { p ->
+                                            val w = 96
+                                            val h = ((p.height.toFloat() / p.width.coerceAtLeast(1)) * w).toInt().coerceIn(64, 150)
+                                            Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { out ->
+                                                out.eraseColor(AndroidColor.WHITE)
+                                                p.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            }
+                                        }
+                                    }.getOrNull()
+                                }
+                            }
+                            if (bmp != null) {
+                                thumbCache.put(pageIdx, bmp)
+                                thumb = bmp
+                            }
+                        }
+                    }
+                    val selected = pageIdx == currentPage
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) com.example.ui.theme.TodFilesColors.SettingsTeal else Color.White.copy(alpha = 0.25f),
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable { currentPage = pageIdx }
+                            .padding(3.dp)
+                    ) {
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb!!.asImageBitmap(),
+                                contentDescription = "${pageIdx + 1}",
+                                modifier = Modifier.width(52.dp).height(70.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Box(modifier = Modifier.width(52.dp).height(70.dp).background(Color.DarkGray))
+                        }
+                        Text(
+                            text = if (pageIdx in bookmarks) "★ ${pageIdx + 1}" else "${pageIdx + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
             }
         }
 
@@ -397,6 +514,95 @@ fun PdfViewerScreen(
             dismissButton = {
                 TextButton(onClick = { showJumpDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showSearchDialog) {
+        var query by remember { mutableStateOf("") }
+        val api35Supported = Build.VERSION.SDK_INT >= 35
+        AlertDialog(
+            onDismissRequest = { showSearchDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_search)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!api35Supported) {
+                        Text(
+                            text = stringResource(R.string.pdf_search_api35_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.mutedText
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.pdf_search_hint)) }
+                        )
+                        searchMessage?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+                        }
+                        if (searchResults.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(searchResults) { pg ->
+                                    TextButton(onClick = {
+                                        currentPage = pg
+                                        showSearchDialog = false
+                                    }) {
+                                        Text("${pg + 1}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (api35Supported) {
+                    TextButton(
+                        enabled = query.isNotBlank() && rendererHolder != null,
+                        onClick = {
+                            val holder = rendererHolder ?: return@TextButton
+                            val needle = query.trim()
+                            CoroutineScope(Dispatchers.IO).launch {
+                                val matches = renderMutex.withLock {
+                                    buildList {
+                                        for (i in 0 until pageCount) {
+                                            val hit = runCatching {
+                                                holder.second.openPage(i).use { p ->
+                                                    val method = p.javaClass.getMethod("searchText", String::class.java)
+                                                    val res = method.invoke(p, needle) as? List<*>
+                                                    !res.isNullOrEmpty()
+                                                }
+                                            }.getOrDefault(false)
+                                            if (hit) add(i)
+                                        }
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    searchResults = matches
+                                    searchMessage = if (matches.isEmpty()) {
+                                        context.getString(R.string.pdf_search_no_results)
+                                    } else {
+                                        context.resources.getQuantityString(R.plurals.pdf_search_matches, matches.size, matches.size)
+                                    }
+                                }
+                            }
+                        }
+                    ) { Text(stringResource(R.string.action_search)) }
+                } else {
+                    TextButton(onClick = { showSearchDialog = false }) {
+                        Text(stringResource(R.string.action_close))
+                    }
+                }
+            },
+            dismissButton = {
+                if (api35Supported) {
+                    TextButton(onClick = { showSearchDialog = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 }
             }
         )

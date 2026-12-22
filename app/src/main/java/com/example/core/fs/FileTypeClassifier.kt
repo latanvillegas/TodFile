@@ -22,7 +22,11 @@ enum class FileKind {
 
 object FileTypeClassifier {
 
-    private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "svg", "ico", "raw", "dng")
+    private val IMAGE_EXTS = setOf(
+        "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp",
+        "png", "gif", "webp", "bmp", "heic", "heif", "avif",
+        "svg", "ico", "tif", "tiff", "raw", "dng"
+    )
     private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv", "wmv", "m4v", "ts")
     private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma", "amr", "mid")
     private val PDF_EXTS = setOf("pdf")
@@ -33,7 +37,7 @@ object FileTypeClassifier {
         "c", "cpp", "h", "hpp", "rs", "go", "sh", "bash", "sql", "csv", "properties", "gradle"
     )
     private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar")
-    private val APK_EXTS = setOf("apk", "apks", "xapk", "apkm")
+    private val APK_EXTS = setOf("apk", "apks", "xapk", "apkm", "aab")
 
     fun extensionOf(name: String): String {
         val idx = name.lastIndexOf('.')
@@ -60,7 +64,7 @@ object FileTypeClassifier {
 
     fun mimeTypeFor(name: String): String {
         return when (extensionOf(name)) {
-            "jpg", "jpeg" -> "image/jpeg"
+            "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp" -> "image/jpeg"
             "png" -> "image/png"
             "gif" -> "image/gif"
             "webp" -> "image/webp"
@@ -68,6 +72,9 @@ object FileTypeClassifier {
             "svg" -> "image/svg+xml"
             "heic", "heif" -> "image/heif"
             "avif" -> "image/avif"
+            "tif", "tiff" -> "image/tiff"
+            "ico" -> "image/x-icon"
+            "dng" -> "image/x-adobe-dng"
             "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "webm" -> "video/webm"
@@ -86,6 +93,7 @@ object FileTypeClassifier {
             "tar" -> "application/x-tar"
             "gz", "tgz" -> "application/gzip"
             "apk" -> "application/vnd.android.package-archive"
+            "apks", "xapk", "apkm", "aab" -> "application/zip"
             "json" -> "application/json"
             "xml" -> "text/xml"
             "html", "htm" -> "text/html"
@@ -103,8 +111,10 @@ object FileTypeClassifier {
 
     fun isZipReadable(name: String): Boolean {
         val ext = extensionOf(name)
-        return ext == "zip" || ext == "jar" || ext == "apk"
+        return ext == "zip" || ext == "jar" || ext == "apk" || ext == "apks" || ext == "xapk" || ext == "apkm" || ext == "aab"
     }
+
+    fun isPackageFile(name: String): Boolean = extensionOf(name) in APK_EXTS
 
     fun isTextEditable(name: String): Boolean {
         return classify(name, false) == FileKind.TEXT

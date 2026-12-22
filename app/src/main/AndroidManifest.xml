@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Normal install-time permission required by Android AudioEffect / DynamicsProcessing / Equalizer
+         attached strictly to the app's own player audioSessionId (never global session 0). -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Verified safe to strip ACCESS_NETWORK_STATE from Media3 AARs: LocalOnlyDataSource blocks
          network I/O and NetworkTypeObserver catches SecurityException/RuntimeException.
          WAKE_LOCK is retained for C.WAKE_MODE_LOCAL in TodFilesAudioService (screen-off audio). -->
@@ -88,6 +91,10 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".service.PackageInstallReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

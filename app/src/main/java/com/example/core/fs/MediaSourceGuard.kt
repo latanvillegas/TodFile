@@ -7,7 +7,8 @@ import java.util.Locale
 enum class VideoAspectMode {
     FIT,
     FILL,
-    ZOOM
+    ZOOM,
+    ORIGINAL
 }
 
 enum class MediaErrorCategory {

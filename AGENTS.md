@@ -13,11 +13,11 @@ Instructions, architectural invariants, security guarantees, and engineering pol
 
 | Package | Responsibility |
 |---|---|
-| `core.fs` | Pure JVM file engine: `SafePathGuard`, `SafeMoveEngine`, `TrashIndexIntegrity`, `AtomicFileOps`, `ActiveFileTracker`, `FileConflictResolver`, `FileTypeClassifier`, `ZipUtils`, `BackNavigationResolver`, `AudioQueueLogic`, `ImageTilingMath`, `MediaSourceGuard`, `PlaybackArbiter`. Unit tests live in `app/src/test/java/com/example/core/fs/`. |
-| `data` | Local repositories and adapters: `AppPreferences`, `ExternalUriResolver`, `FileOpErrorMapper`, `FileOperationsRepository`, `MediaCategoryRepository`, `MediaThumbnailLoader` (bounded `LruCache`), `StorageVolumesRepository`, `TrashRepository` (private Recycle Bin with revisioned SHA-256 envelope & `index.json.lastgood` recovery). |
+| `core.fs` | Pure JVM file engine: `SafePathGuard`, `SafeMoveEngine`, `TrashIndexIntegrity`, `AtomicFileOps`, `ActiveFileTracker`, `FileConflictResolver`, `FileTypeClassifier`, `ImageFormatSniffer`, `DisplayLayoutModels`, `ZipUtils`, `BackNavigationResolver`, `AudioQueueLogic`, `ImageTilingMath`, `MediaSourceGuard`, `PlaybackArbiter`. Unit tests live in `app/src/test/java/com/example/core/fs/`. |
+| `data` | Local repositories and adapters: `AppPreferences` (global & per-folder `DisplaySettings`), `ExternalUriResolver` (MIME normalization & magic-byte sniffing), `FileOpErrorMapper`, `FileOperationsRepository`, `MediaCategoryRepository`, `MediaThumbnailLoader` (bounded `LruCache`, EXIF, `ImageDecoder` fallback, `file://`/`content://`), `StorageVolumesRepository`, `TrashRepository` (private Recycle Bin with revisioned SHA-256 envelope & `index.json.lastgood` recovery). |
 | `media` | Offline Media3 helpers: `AudioControllerBridge`, `OfflineMediaFactory`, `PlaybackCoordinator`. |
 | `service` | Non-exported `TodFilesAudioService` (`MediaSessionService` backed by Media3 `ExoPlayer`). |
-| `ui` | Pure `#FFFFFF` Light / `#000000` AMOLED Dark Material 3 theme tokens, reusable components, Home/Browser/Category/Apps/Analysis/Trash/Settings screens, `HighResImagePage` (tiled `BitmapRegionDecoder` + `HorizontalPager`), `PdfViewerScreen` (`PdfRenderer`), `VideoPlayerScreen`, Archive viewer, and Text editor. |
+| `ui` | Pure `#FFFFFF` Light / `#000000` AMOLED Dark Material 3 theme tokens, reusable components (`DisplayCustomizationDialog` for 6 modes & size customization), Home/Browser/Category/Apps/Analysis/Trash/Settings screens, `HighResImagePage` (magic-byte sniffing, `BitmapFactory`/`ImageDecoder`/OOM/buffer fallbacks, gated tiled `BitmapRegionDecoder` + `HorizontalPager`), `PdfViewerScreen` (`PdfRenderer`), `VideoPlayerScreen`, Archive viewer, and Text editor. |
 | `viewmodel` | `BrowserViewModel` (`StateFlow`-driven state management). |
 
 ## 2. Non-Negotiable Architecture, Privacy & Security Rules

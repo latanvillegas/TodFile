@@ -11,45 +11,90 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.core.fs.AnalysisProgressState
 import com.example.core.fs.AnalysisReport
 import com.example.core.fs.AppEntry
 import com.example.core.fs.AppScreen
 import com.example.core.fs.BackAction
 import com.example.core.fs.BackNavigationResolver
+import com.example.core.fs.BatchOperationSummary
+import com.example.core.fs.BatchRenamePlanner
+import com.example.core.fs.BatchRenameSpec
 import com.example.core.fs.CategorySummary
 import com.example.core.fs.ClipboardOp
 import com.example.core.fs.ClipboardState
 import com.example.core.fs.ConflictAction
+import com.example.core.fs.DisplayLayoutMath
+import com.example.core.fs.DisplaySettings
+import com.example.core.fs.FileGroupMode
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileKind
 import com.example.core.fs.FileOpError
 import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.ImageFormatSniffer
 import com.example.core.fs.MediaCategory
+import com.example.core.fs.PackageInspectionSummary
 import com.example.core.fs.SafePathGuard
+import com.example.core.fs.SearchFilter
+import com.example.core.fs.SearchProgressState
+import com.example.core.fs.SearchScope
+import com.example.core.fs.SelectionHelper
+import com.example.core.fs.AudioDspRuntimeStatus
+import com.example.core.fs.SleepTimerMode
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
 import com.example.core.fs.StorageVolumeInfo
 import com.example.core.fs.TrashEntry
 import com.example.core.fs.ViewMode
+import com.example.core.fs.ArchiveFormat
+import com.example.core.fs.ArchiveFormatSniffer
+import com.example.core.fs.ArchivePasswordRequiredException
+import com.example.core.fs.ArchiveWrongPasswordException
+import com.example.core.fs.ChecksumAlgorithm
+import com.example.core.fs.ChecksumFileEntry
+import com.example.core.fs.ChecksumResult
+import com.example.core.fs.ExtendedArchiveUtils
+import com.example.core.fs.ExtendedTarCompression
+import com.example.core.fs.FileSnapshot
+import com.example.core.fs.LineEnding
+import com.example.core.fs.LocalPlaylist
+import com.example.core.fs.MetadataEntry
+import com.example.core.fs.TarContainer
+import com.example.core.fs.TarUtils
+import com.example.core.fs.TextDocumentLoadResult
+import com.example.core.fs.TextEncodingOption
+import com.example.core.fs.ZipCompressionLevel
 import com.example.core.fs.ZipEntryItem
 import com.example.core.fs.ZipUtils
 import com.example.data.AppPreferences
 import com.example.data.ExternalUriResolver
+import com.example.data.FileAssociationKey
 import com.example.data.FileOpErrorMapper
+import com.example.data.FileOpenMode
 import com.example.data.FileOperationsRepository
 import com.example.data.MediaCategoryRepository
 import com.example.data.MediaThumbnailLoader
+import com.example.data.PackageInspectorRepository
+import com.example.data.SafOperationsRepository
+import com.example.data.SplitPackageInstaller
 import com.example.data.StorageVolumesRepository
+import com.example.data.TechnicalToolsRepository
+import com.example.data.TempFileManager
 import com.example.data.TrashRepository
 import com.example.data.UserPrefs
 import com.example.media.AudioControllerBridge
 import com.example.service.AudioPlaybackState
+import com.example.service.InstallSessionState
+import com.example.service.PackageInstallReceiver
+import com.example.ui.components.ArchiveOutputFormat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -64,6 +109,28 @@ data class PendingConflict(
     val firstError: FileOpError? = null
 )
 
+enum class ArchivePasswordAction {
+    LIST,
+    EXTRACT,
+    OPEN_ENTRY
+}
+
+data class ArchivePasswordPrompt(
+    val archivePath: String,
+    val archiveName: String,
+    val action: ArchivePasswordAction,
+    val destinationDir: File? = null,
+    val selectedPaths: Set<String> = emptySet(),
+    val conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
+    val entryName: String? = null,
+    val isWrongPassword: Boolean = false
+)
+
+data class PendingOpenChoice(
+    val item: FileItem,
+    val siblings: List<FileItem>
+)
+
 data class BrowserUiState(
     val screen: AppScreen = AppScreen.Home,
     val hasStoragePermission: Boolean = false,
@@ -74,6 +141,8 @@ data class BrowserUiState(
     val categoryItems: List<FileItem> = emptyList(),
     val searchQuery: String = "",
     val isSearchOpen: Boolean = false,
+    val searchFilter: SearchFilter = SearchFilter(),
+    val searchProgress: SearchProgressState = SearchProgressState(),
     val searchResults: List<FileItem> = emptyList(),
     val selectedPaths: Set<String> = emptySet(),
     val clipboard: ClipboardState? = null,
@@ -86,11 +155,21 @@ data class BrowserUiState(
     val trashEntries: List<TrashEntry> = emptyList(),
     val apps: List<AppEntry> = emptyList(),
     val appsLoaded: Boolean = false,
+    val packageFiles: List<PackageInspectionSummary> = emptyList(),
+    val packageFilesLoaded: Boolean = false,
+    val packageFilesLoading: Boolean = false,
+    val inspectingPackage: PackageInspectionSummary? = null,
     val analysisReport: AnalysisReport? = null,
+    val analysisProgress: AnalysisProgressState = AnalysisProgressState(),
     val isAnalyzing: Boolean = false,
     val archiveEntries: List<ZipEntryItem> = emptyList(),
+    val archiveFormat: ArchiveFormat = ArchiveFormat.UNKNOWN,
     val archiveError: String? = null,
-    val cacheBytes: Long = 0L
+    val archivePasswordPrompt: ArchivePasswordPrompt? = null,
+    val pendingOpenChoice: PendingOpenChoice? = null,
+    val cacheBytes: Long = 0L,
+    val thumbnailCacheBytes: Long = 0L,
+    val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L)
 ) {
     val trashTotalBytes: Long get() = trashEntries.sumOf { it.size.coerceAtLeast(0L) }
 }
@@ -101,11 +180,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val userPrefs: StateFlow<UserPrefs> = prefs.state
     private val audioBridge = AudioControllerBridge(application)
     val audioState: StateFlow<AudioPlaybackState> = audioBridge.state
+    val audioDspStatus: StateFlow<AudioDspRuntimeStatus> = audioBridge.dspStatus
+    val installState: StateFlow<InstallSessionState> = PackageInstallReceiver.state
 
     private val volumesRepo = StorageVolumesRepository(application)
     private val mediaRepo = MediaCategoryRepository(application)
     private val fileRepo = FileOperationsRepository(application)
     private val trashRepo = TrashRepository(application)
+    private val packageInspector = PackageInspectorRepository(application)
+    private val splitInstaller = SplitPackageInstaller(application)
+    val safRepo = SafOperationsRepository(application)
+    val techTools = TechnicalToolsRepository(application)
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -113,7 +198,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var searchJob: Job? = null
     private var analysisJob: Job? = null
     private var activeOpJob: Job? = null
+    private var installJob: Job? = null
     private var returnScreenBeforeViewer: AppScreen? = null
+    private var activePreviewTempFile: File? = null
+    private val scrollPositions = object : LinkedHashMap<String, Pair<Int, Int>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Int, Int>>?): Boolean = size > 64
+    }
+
+    fun saveScrollPosition(folderPath: String, index: Int, offset: Int) {
+        val key = DisplayLayoutMath.normalizeFolderKey(folderPath)
+        scrollPositions[key] = index.coerceAtLeast(0) to offset.coerceAtLeast(0)
+    }
+
+    fun getScrollPosition(folderPath: String): Pair<Int, Int> {
+        val key = DisplayLayoutMath.normalizeFolderKey(folderPath)
+        return scrollPositions[key] ?: (0 to 0)
+    }
 
     init {
         refreshPermissionAndHome()
@@ -133,9 +233,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshPermissionAndHome() {
         val granted = checkStoragePermission()
+        val ctx = getApplication<Application>()
+        val thumbBytes = MediaThumbnailLoader.cacheSizeBytes()
+        val breakdown = TempFileManager.inspectBreakdown(ctx)
         _uiState.value = _uiState.value.copy(
             hasStoragePermission = granted,
-            cacheBytes = MediaThumbnailLoader.cacheSizeBytes()
+            thumbnailCacheBytes = thumbBytes,
+            cacheBreakdown = breakdown,
+            cacheBytes = thumbBytes + breakdown.totalBytes
         )
         viewModelScope.launch {
             val volumes = volumesRepo.loadVolumes()
@@ -167,20 +272,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val prev = _uiState.value.screen
         if (screen is AppScreen.ImageViewer || screen is AppScreen.VideoPlayer ||
             screen is AppScreen.AudioPlayer || screen is AppScreen.TextEditor ||
-            screen is AppScreen.ArchiveViewer || screen is AppScreen.PdfViewer
+            screen is AppScreen.ArchiveViewer || screen is AppScreen.PdfViewer ||
+            screen is AppScreen.HexViewer || screen is AppScreen.Compare ||
+            screen is AppScreen.EpubViewer || screen is AppScreen.OfficePreview
         ) {
             if (prev !is AppScreen.ImageViewer && prev !is AppScreen.VideoPlayer &&
                 prev !is AppScreen.AudioPlayer && prev !is AppScreen.TextEditor &&
-                prev !is AppScreen.ArchiveViewer && prev !is AppScreen.PdfViewer
+                prev !is AppScreen.ArchiveViewer && prev !is AppScreen.PdfViewer &&
+                prev !is AppScreen.HexViewer && prev !is AppScreen.Compare &&
+                prev !is AppScreen.EpubViewer && prev !is AppScreen.OfficePreview
             ) {
                 returnScreenBeforeViewer = prev
             }
+        }
+        if (prev is AppScreen.Analysis && screen !is AppScreen.Analysis) {
+            cancelAnalysis()
+        }
+        if (screen != prev && searchJob?.isActive == true) {
+            searchJob?.cancel()
+            searchJob = null
         }
         _uiState.value = _uiState.value.copy(
             screen = screen,
             selectedPaths = emptySet(),
             isSearchOpen = false,
             searchQuery = "",
+            searchFilter = SearchFilter(includeHidden = userPrefs.value.showHidden),
+            searchProgress = SearchProgressState(),
             searchResults = emptyList(),
             errorMessage = null
         )
@@ -200,7 +318,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             is AppScreen.ArchiveViewer -> loadArchive(screen.path)
             is AppScreen.Settings -> {
-                _uiState.value = _uiState.value.copy(cacheBytes = MediaThumbnailLoader.cacheSizeBytes())
+                _uiState.value = _uiState.value.copy(
+                    cacheBytes = MediaThumbnailLoader.cacheSizeBytes() + TempFileManager.totalTempBytes(getApplication())
+                )
             }
             else -> Unit
         }
@@ -208,6 +328,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun openStorage(volume: StorageVolumeInfo) {
         navigateTo(AppScreen.Browser(path = volume.path, rootPath = volume.path))
+    }
+
+    fun openBookmark(path: String) {
+        val target = File(path)
+        if (target.exists() && target.isFile) {
+            openItem(
+                FileItem(
+                    path = target.absolutePath,
+                    name = target.name,
+                    isDirectory = false,
+                    size = target.length().coerceAtLeast(0L),
+                    lastModified = target.lastModified(),
+                    kind = FileTypeClassifier.classify(target),
+                    isHidden = target.isHidden || target.name.startsWith("."),
+                    canRead = target.canRead(),
+                    canWrite = target.canWrite(),
+                    canExecute = target.canExecute()
+                ),
+                emptyList()
+            )
+        } else {
+            openFolderInBrowser(path)
+        }
     }
 
     fun openFolderInBrowser(path: String) {
@@ -239,8 +382,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val screen = st.screen
         if (screen is AppScreen.ImageViewer || screen is AppScreen.VideoPlayer ||
             screen is AppScreen.AudioPlayer || screen is AppScreen.TextEditor ||
-            screen is AppScreen.ArchiveViewer || screen is AppScreen.PdfViewer
+            screen is AppScreen.ArchiveViewer || screen is AppScreen.PdfViewer ||
+            screen is AppScreen.HexViewer || screen is AppScreen.Compare
         ) {
+            activePreviewTempFile?.let { tmp ->
+                TempFileManager.releaseTempFile(getApplication(), tmp)
+                activePreviewTempFile = null
+            }
             val target = returnScreenBeforeViewer ?: AppScreen.Home
             returnScreenBeforeViewer = null
             navigateTo(target)
@@ -287,7 +435,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
             val p = userPrefs.value
-            val result = fileRepo.listDirectory(path, p.showHidden, p.sortField, p.sortOrder)
+            val sortCfg = p.effectiveSortFor(path)
+            val result = fileRepo.listDirectory(path, p.showHidden, sortCfg.field, sortCfg.order)
             result.onSuccess { items ->
                 _uiState.value = _uiState.value.copy(browserItems = items, isLoading = false)
             }.onFailure { err ->
@@ -328,14 +477,166 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun loadPackageFiles(force: Boolean = false) {
+        if (_uiState.value.packageFilesLoaded && !force) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(packageFilesLoading = true)
+            val list = packageInspector.discoverPackageFiles()
+            _uiState.value = _uiState.value.copy(
+                packageFiles = list,
+                packageFilesLoaded = true,
+                packageFilesLoading = false
+            )
+        }
+    }
+
+    fun inspectPackageFile(path: String) {
+        PackageInstallReceiver.resetToIdle()
+        viewModelScope.launch {
+            val summary = packageInspector.inspectPackageFile(path)
+            _uiState.value = _uiState.value.copy(inspectingPackage = summary)
+        }
+    }
+
+    fun inspectInstalledApp(app: AppEntry) {
+        PackageInstallReceiver.resetToIdle()
+        viewModelScope.launch {
+            val summary = packageInspector.inspectInstalledApp(app)
+            _uiState.value = _uiState.value.copy(inspectingPackage = summary)
+        }
+    }
+
+    fun dismissPackageInspector() {
+        _uiState.value = _uiState.value.copy(inspectingPackage = null)
+        if (installState.value !is InstallSessionState.Preparing &&
+            installState.value !is InstallSessionState.WaitingUserConfirmation
+        ) {
+            PackageInstallReceiver.resetToIdle()
+        }
+    }
+
+    fun canRequestPackageInstalls(): Boolean = splitInstaller.canRequestPackageInstalls()
+
+    fun installLegacyApk(path: String) {
+        val ctx = getApplication<Application>()
+        if (!splitInstaller.canRequestPackageInstalls()) {
+            requestUnknownSourcesPermission()
+            return
+        }
+        splitInstaller.launchLegacySingleApkInstall(path).onFailure {
+            showToast(ctx.getString(R.string.msg_no_app_to_open))
+        }
+    }
+
+    fun installSplitContainer(summary: PackageInspectionSummary) {
+        if (!splitInstaller.canRequestPackageInstalls()) {
+            requestUnknownSourcesPermission()
+            return
+        }
+        installJob?.cancel()
+        installJob = viewModelScope.launch {
+            splitInstaller.installSplitContainer(summary, packageInspector)
+        }
+    }
+
+    fun cancelSplitInstall() {
+        val label = _uiState.value.inspectingPackage?.displayName.orEmpty()
+        installJob?.cancel()
+        installJob = null
+        splitInstaller.cancelActiveSession(label)
+    }
+
+    fun requestUnknownSourcesPermission() {
+        val ctx = getApplication<Application>()
+        runCatching {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.fromParts("package", ctx.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        }.onFailure {
+            showToast(ctx.getString(R.string.pkg_allow_unknown_sources))
+        }
+    }
+
     fun runStorageAnalysis() {
         analysisJob?.cancel()
-        val root = _uiState.value.volumes.firstOrNull { it.isPrimary }?.path
-            ?: Environment.getExternalStorageDirectory().absolutePath
+        val roots = _uiState.value.volumes
+            .map { it.path to it.label }
+            .ifEmpty {
+                val primary = Environment.getExternalStorageDirectory().absolutePath
+                listOf(primary to getApplication<Application>().getString(R.string.main_storage))
+            }
         analysisJob = viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isAnalyzing = true)
-            val report = fileRepo.analyzeStorage(root)
-            _uiState.value = _uiState.value.copy(analysisReport = report, isAnalyzing = false)
+            _uiState.value = _uiState.value.copy(
+                isAnalyzing = true,
+                analysisProgress = AnalysisProgressState(phase = com.example.core.fs.AnalysisPhase.SCANNING_FILES)
+            )
+            try {
+                val report = fileRepo.analyzeStorage(roots = roots, oldThresholdDays = 180) { progress ->
+                    _uiState.value = _uiState.value.copy(analysisProgress = progress)
+                }
+                _uiState.value = _uiState.value.copy(
+                    analysisReport = report,
+                    isAnalyzing = false
+                )
+            } catch (_: CancellationException) {
+                _uiState.value = _uiState.value.copy(
+                    isAnalyzing = false,
+                    analysisProgress = AnalysisProgressState()
+                )
+            } finally {
+                analysisJob = null
+            }
+        }
+    }
+
+    fun cancelAnalysis() {
+        if (analysisJob?.isActive == true) {
+            analysisJob?.cancel()
+            analysisJob = null
+        }
+        _uiState.value = _uiState.value.copy(
+            isAnalyzing = false,
+            analysisProgress = AnalysisProgressState()
+        )
+    }
+
+    fun deleteAnalysisItems(paths: List<String>, permanent: Boolean) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val files = paths.map { File(it) }
+            val deletePermanently = permanent || !userPrefs.value.moveToTrashByDefault
+            val result = if (deletePermanently) {
+                fileRepo.deletePermanently(files)
+            } else {
+                trashRepo.moveToTrash(files)
+            }
+            result.onSuccess { count ->
+                val removed = paths.toSet()
+                val current = _uiState.value.analysisReport
+                if (current != null) {
+                    val updatedDupes = current.duplicateGroups.mapNotNull { g ->
+                        val left = g.files.filterNot { it.path in removed }
+                        if (left.size >= 2) g.copy(files = left) else null
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        analysisReport = current.copy(
+                            largestFiles = current.largestFiles.filterNot { it.path in removed },
+                            emptyFolders = current.emptyFolders.filterNot { it.path in removed },
+                            emptyFiles = current.emptyFiles.filterNot { it.path in removed },
+                            oldFiles = current.oldFiles.filterNot { it.path in removed },
+                            duplicateGroups = updatedDupes
+                        )
+                    )
+                }
+                val pluralRes = if (deletePermanently) R.plurals.permanently_deleted_count else R.plurals.trashed_count
+                showToast(ctx.resources.getQuantityString(pluralRes, count, count))
+                refreshPermissionAndHome()
+            }.onFailure { err ->
+                showToast(FileOpErrorMapper.toMessage(ctx, err))
+            }
         }
     }
 
@@ -343,64 +644,374 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val files = folders.map { File(it.path) }.filter { it.isDirectory && it.list()?.isEmpty() == true }
             fileRepo.deletePermanently(files)
+            val removed = files.map { it.absolutePath }.toSet()
+            val current = _uiState.value.analysisReport
+            if (current != null) {
+                _uiState.value = _uiState.value.copy(
+                    analysisReport = current.copy(emptyFolders = current.emptyFolders.filterNot { it.path in removed })
+                )
+            }
             val ctx = getApplication<Application>()
             showToast(ctx.resources.getQuantityString(R.plurals.cleaned_empty_count, files.size, files.size))
-            runStorageAnalysis()
         }
     }
 
-    fun loadArchive(path: String) {
+    fun loadArchive(path: String, password: CharArray? = null) {
+        val pwCopy = password?.copyOf()
+        password?.fill('\u0000')
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, archiveError = null)
-            ZipUtils.listEntries(File(path))
-                .onSuccess { list ->
-                    _uiState.value = _uiState.value.copy(archiveEntries = list, isLoading = false)
-                }
-                .onFailure { err ->
-                    val ctx = getApplication<Application>()
+            try {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = true,
+                    archiveError = null,
+                    archiveEntries = emptyList(),
+                    archiveFormat = ArchiveFormat.UNKNOWN
+                )
+                val file = File(path)
+                val ctx = getApplication<Application>()
+                val format = withContext(Dispatchers.IO) { ArchiveFormatSniffer.sniffFile(file) }
+                if (format.canList) {
+                    val listResult = when (format) {
+                        ArchiveFormat.TAR -> TarUtils.listEntries(file, TarContainer.TAR)
+                        ArchiveFormat.TAR_GZ -> TarUtils.listEntries(file, TarContainer.TAR_GZ)
+                        ArchiveFormat.TAR_BZ2 -> ExtendedArchiveUtils.listCompressedTar(
+                            file, ExtendedTarCompression.BZIP2, ctx.cacheDir
+                        )
+                        ArchiveFormat.TAR_XZ -> ExtendedArchiveUtils.listCompressedTar(
+                            file, ExtendedTarCompression.XZ, ctx.cacheDir
+                        )
+                        ArchiveFormat.SEVEN_ZIP -> ExtendedArchiveUtils.list7z(file, pwCopy)
+                        ArchiveFormat.RAR -> ExtendedArchiveUtils.listRar(file, pwCopy)
+                        else -> ZipUtils.listEntries(file)
+                    }
+                    listResult
+                        .onSuccess { list ->
+                            _uiState.value = _uiState.value.copy(
+                                archiveEntries = list,
+                                archiveFormat = format,
+                                isLoading = false,
+                                archivePasswordPrompt = null
+                            )
+                        }
+                        .onFailure { err ->
+                            when (err) {
+                                is ArchivePasswordRequiredException, is ArchiveWrongPasswordException -> {
+                                    _uiState.value = _uiState.value.copy(
+                                        archiveEntries = emptyList(),
+                                        archiveFormat = format,
+                                        isLoading = false,
+                                        archivePasswordPrompt = ArchivePasswordPrompt(
+                                            archivePath = path,
+                                            archiveName = file.name,
+                                            action = ArchivePasswordAction.LIST,
+                                            isWrongPassword = err is ArchiveWrongPasswordException
+                                        )
+                                    )
+                                }
+                                else -> {
+                                    _uiState.value = _uiState.value.copy(
+                                        archiveEntries = emptyList(),
+                                        archiveFormat = format,
+                                        archiveError = FileOpErrorMapper.toMessage(ctx, err),
+                                        isLoading = false
+                                    )
+                                }
+                            }
+                        }
+                } else {
                     _uiState.value = _uiState.value.copy(
                         archiveEntries = emptyList(),
-                        archiveError = FileOpErrorMapper.toMessage(ctx, err),
+                        archiveFormat = format,
+                        archiveError = null,
                         isLoading = false
                     )
                 }
+            } finally {
+                pwCopy?.fill('\u0000')
+            }
         }
     }
 
+    fun submitArchivePassword(password: CharArray) {
+        val prompt = _uiState.value.archivePasswordPrompt ?: run {
+            password.fill('\u0000')
+            return
+        }
+        _uiState.value = _uiState.value.copy(archivePasswordPrompt = null)
+        when (prompt.action) {
+            ArchivePasswordAction.LIST -> loadArchive(prompt.archivePath, password)
+            ArchivePasswordAction.EXTRACT -> {
+                val dest = prompt.destinationDir ?: run {
+                    password.fill('\u0000')
+                    return
+                }
+                extractArchiveTo(prompt.archivePath, dest, prompt.selectedPaths, prompt.conflictAction, password)
+            }
+            ArchivePasswordAction.OPEN_ENTRY -> {
+                val entry = prompt.entryName ?: run {
+                    password.fill('\u0000')
+                    return
+                }
+                openArchiveEntry(prompt.archivePath, entry, password)
+            }
+        }
+    }
+
+    fun dismissArchivePassword() {
+        _uiState.value = _uiState.value.copy(archivePasswordPrompt = null)
+    }
+
     fun extractArchive(archivePath: String, intoSubfolder: Boolean) {
+        val archive = File(archivePath)
+        val parent = archive.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val dest = if (intoSubfolder) File(parent, archive.nameWithoutExtension) else parent
+        extractArchiveTo(
+            archivePath = archivePath,
+            destinationDir = dest,
+            selectedPaths = emptySet(),
+            conflictAction = ConflictAction.KEEP_BOTH
+        )
+    }
+
+    fun extractArchiveTo(
+        archivePath: String,
+        destinationDir: File,
+        selectedPaths: Set<String> = emptySet(),
+        conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
+        password: CharArray? = null
+    ) {
+        val pwCopy = password?.copyOf()
+        password?.fill('\u0000')
         activeOpJob?.cancel()
         activeOpJob = viewModelScope.launch {
             val archive = File(archivePath)
-            val parent = archive.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val dest = if (intoSubfolder) File(parent, archive.nameWithoutExtension) else parent
             val ctx = getApplication<Application>()
+            val detected = withContext(Dispatchers.IO) { ArchiveFormatSniffer.sniffFile(archive) }
+            if (detected != ArchiveFormat.UNKNOWN && !detected.canExtract) {
+                pwCopy?.fill('\u0000')
+                showToast(ctx.getString(R.string.archive_unsupported_format, detected.displayLabel))
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_extracting))
             try {
                 val lower = archive.name.lowercase()
-                if (lower.endsWith(".gz") && !lower.endsWith(".tar.gz")) {
-                    ZipUtils.extractGzip(archive, dest, checkActive = { coroutineContext.ensureActive() })
-                        .onSuccess { out ->
-                            showToast(ctx.getString(R.string.msg_created_item, out.name))
-                            openFolderInBrowser(dest.absolutePath)
+                val onProgress: (com.example.core.fs.ZipProgress) -> Unit = { p ->
+                    val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
+                    _uiState.value = _uiState.value.copy(
+                        busyMessage = "${ctx.getString(R.string.msg_extracting)} (${p.completedItems} · $bytesLabel)"
+                    )
+                }
+                val handleExtractFailure: (Throwable) -> Unit = { err ->
+                    if (err is CancellationException) throw err
+                    when (err) {
+                        is ArchivePasswordRequiredException, is ArchiveWrongPasswordException -> {
+                            _uiState.value = _uiState.value.copy(
+                                archivePasswordPrompt = ArchivePasswordPrompt(
+                                    archivePath = archivePath,
+                                    archiveName = archive.name,
+                                    action = ArchivePasswordAction.EXTRACT,
+                                    destinationDir = destinationDir,
+                                    selectedPaths = selectedPaths,
+                                    conflictAction = conflictAction,
+                                    isWrongPassword = err is ArchiveWrongPasswordException
+                                )
+                            )
                         }
-                        .onFailure { err ->
-                            if (err is CancellationException) throw err
-                            showToast(FileOpErrorMapper.toMessage(ctx, err))
-                        }
-                } else {
-                    ZipUtils.extract(archive, dest, checkActive = { coroutineContext.ensureActive() })
-                        .onSuccess { count ->
+                        else -> showToast(FileOpErrorMapper.toMessage(ctx, err))
+                    }
+                }
+
+                when {
+                    detected == ArchiveFormat.SEVEN_ZIP -> {
+                        ExtendedArchiveUtils.extract7z(
+                            file = archive,
+                            destinationDir = destinationDir,
+                            selectedPaths = selectedPaths,
+                            conflictAction = conflictAction,
+                            password = pwCopy,
+                            onProgress = onProgress,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { count ->
                             showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
-                            openFolderInBrowser(dest.absolutePath)
-                        }
-                        .onFailure { err ->
-                            if (err is CancellationException) throw err
-                            showToast(FileOpErrorMapper.toMessage(ctx, err))
-                        }
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
+                    detected == ArchiveFormat.RAR -> {
+                        ExtendedArchiveUtils.extractRar(
+                            file = archive,
+                            destinationDir = destinationDir,
+                            selectedPaths = selectedPaths,
+                            conflictAction = conflictAction,
+                            password = pwCopy,
+                            onProgress = onProgress,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { count ->
+                            showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
+                    detected == ArchiveFormat.TAR_BZ2 || detected == ArchiveFormat.TAR_XZ -> {
+                        val comp = if (detected == ArchiveFormat.TAR_BZ2) ExtendedTarCompression.BZIP2 else ExtendedTarCompression.XZ
+                        ExtendedArchiveUtils.extractCompressedTar(
+                            archiveFile = archive,
+                            compression = comp,
+                            destinationDir = destinationDir,
+                            tempCacheDir = ctx.cacheDir,
+                            selectedPaths = selectedPaths,
+                            conflictAction = conflictAction,
+                            onProgress = onProgress,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { count ->
+                            showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
+                    detected == ArchiveFormat.BZIP2 || detected == ArchiveFormat.XZ -> {
+                        val comp = if (detected == ArchiveFormat.BZIP2) ExtendedTarCompression.BZIP2 else ExtendedTarCompression.XZ
+                        ExtendedArchiveUtils.extractCompressedStream(
+                            archiveFile = archive,
+                            destinationDir = destinationDir,
+                            compression = comp,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { out ->
+                            showToast(ctx.getString(R.string.msg_created_item, out.name))
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
+                    detected == ArchiveFormat.TAR || detected == ArchiveFormat.TAR_GZ -> {
+                        val container = if (detected == ArchiveFormat.TAR_GZ) TarContainer.TAR_GZ else TarContainer.TAR
+                        TarUtils.extractEntries(
+                            archiveFile = archive,
+                            container = container,
+                            selectedPaths = selectedPaths,
+                            destinationDir = destinationDir,
+                            conflictAction = conflictAction,
+                            onProgress = onProgress,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { count ->
+                            showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
+                    detected == ArchiveFormat.GZIP || (lower.endsWith(".gz") && !lower.endsWith(".tar.gz") && !lower.endsWith(".tgz")) -> {
+                        ZipUtils.extractGzip(archive, destinationDir, checkActive = { coroutineContext.ensureActive() })
+                            .onSuccess { out ->
+                                showToast(ctx.getString(R.string.msg_created_item, out.name))
+                                openFolderInBrowser(destinationDir.absolutePath)
+                            }
+                            .onFailure(handleExtractFailure)
+                    }
+                    else -> {
+                        ZipUtils.extractEntries(
+                            archiveFile = archive,
+                            selectedPaths = selectedPaths,
+                            destinationDir = destinationDir,
+                            conflictAction = conflictAction,
+                            onProgress = onProgress,
+                            checkActive = { coroutineContext.ensureActive() }
+                        ).onSuccess { count ->
+                            showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
+                            openFolderInBrowser(destinationDir.absolutePath)
+                        }.onFailure(handleExtractFailure)
+                    }
                 }
             } catch (_: CancellationException) {
                 showToast(ctx.getString(R.string.err_cancelled))
             } finally {
+                pwCopy?.fill('\u0000')
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    fun openArchiveEntry(archivePath: String, entryName: String, password: CharArray? = null) {
+        val pwCopy = password?.copyOf()
+        password?.fill('\u0000')
+        val ctx = getApplication<Application>()
+        val entryLeaf = entryName.replace('\\', '/').trimEnd('/').substringAfterLast('/')
+        if (entryLeaf.isBlank()) {
+            pwCopy?.fill('\u0000')
+            return
+        }
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_extracting))
+            try {
+                val targetTemp = TempFileManager.allocateTempFile(ctx, TempFileManager.DIR_ARCHIVE_PREVIEW, entryLeaf)
+                val archiveFile = File(archivePath)
+                val detected = withContext(Dispatchers.IO) { ArchiveFormatSniffer.sniffFile(archiveFile) }
+                val extractRes = when (detected) {
+                    ArchiveFormat.SEVEN_ZIP -> ExtendedArchiveUtils.extractSingle7zToTemp(
+                        file = archiveFile,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        password = pwCopy,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveFormat.RAR -> ExtendedArchiveUtils.extractSingleRarToTemp(
+                        file = archiveFile,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        password = pwCopy,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveFormat.TAR -> TarUtils.extractSingleToTemp(
+                        archiveFile = archiveFile,
+                        container = TarContainer.TAR,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveFormat.TAR_GZ -> TarUtils.extractSingleToTemp(
+                        archiveFile = archiveFile,
+                        container = TarContainer.TAR_GZ,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    else -> ZipUtils.extractSingleToTemp(
+                        archiveFile = archiveFile,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                }
+                extractRes.onSuccess { extracted ->
+                    activePreviewTempFile = extracted
+                    val kind = FileTypeClassifier.classify(entryLeaf, false)
+                    val item = FileItem(
+                        path = extracted.absolutePath,
+                        name = entryLeaf,
+                        isDirectory = false,
+                        size = extracted.length(),
+                        lastModified = extracted.lastModified(),
+                        kind = kind,
+                        canRead = true,
+                        canWrite = false
+                    )
+                    openItem(item, listOf(item))
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    when (err) {
+                        is ArchivePasswordRequiredException, is ArchiveWrongPasswordException -> {
+                            _uiState.value = _uiState.value.copy(
+                                archivePasswordPrompt = ArchivePasswordPrompt(
+                                    archivePath = archivePath,
+                                    archiveName = archiveFile.name,
+                                    action = ArchivePasswordAction.OPEN_ENTRY,
+                                    entryName = entryName,
+                                    isWrongPassword = err is ArchiveWrongPasswordException
+                                )
+                            )
+                        }
+                        else -> showToast(FileOpErrorMapper.toMessage(ctx, err))
+                    }
+                }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
+                pwCopy?.fill('\u0000')
                 _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
                 activeOpJob = null
             }
@@ -408,25 +1019,73 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSearchOpen(open: Boolean) {
+        if (!open) {
+            searchJob?.cancel()
+            searchJob = null
+        }
         _uiState.value = _uiState.value.copy(
             isSearchOpen = open,
             searchQuery = if (open) _uiState.value.searchQuery else "",
+            searchFilter = if (open) _uiState.value.searchFilter.copy(includeHidden = userPrefs.value.showHidden)
+            else SearchFilter(includeHidden = userPrefs.value.showHidden),
+            searchProgress = SearchProgressState(),
             searchResults = if (open) _uiState.value.searchResults else emptyList()
         )
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.value = _uiState.value.copy(searchQuery = query)
+        val nextFilter = _uiState.value.searchFilter.copy(query = query)
+        updateSearchFilter(nextFilter)
+    }
+
+    fun updateSearchFilter(filter: SearchFilter) {
+        _uiState.value = _uiState.value.copy(
+            searchQuery = filter.query,
+            searchFilter = filter
+        )
+        runSearch(filter)
+    }
+
+    fun submitSearchQuery(query: String) {
+        if (query.trim().length >= 2) {
+            prefs.recordSearchQuery(query)
+        }
+        updateSearchQuery(query)
+    }
+
+    fun cancelSearch() {
         searchJob?.cancel()
-        if (query.isBlank()) {
-            _uiState.value = _uiState.value.copy(searchResults = emptyList())
+        searchJob = null
+        _uiState.value = _uiState.value.copy(
+            searchProgress = _uiState.value.searchProgress.copy(isSearching = false)
+        )
+    }
+
+    fun removeSearchHistoryItem(query: String) = prefs.removeSearchHistoryItem(query)
+    fun clearSearchHistory() = prefs.clearSearchHistory()
+
+    private fun runSearch(filter: SearchFilter) {
+        searchJob?.cancel()
+        searchJob = null
+        if (!filter.hasActiveCriteria()) {
+            _uiState.value = _uiState.value.copy(
+                searchResults = emptyList(),
+                searchProgress = SearchProgressState()
+            )
             return
         }
         val screen = _uiState.value.screen
-        if (screen is AppScreen.Browser) {
-            searchJob = viewModelScope.launch {
-                val results = fileRepo.searchFiles(screen.path, query, userPrefs.value.showHidden)
-                _uiState.value = _uiState.value.copy(searchResults = results)
+        if (screen !is AppScreen.Browser) return
+        val roots = when (filter.scope) {
+            SearchScope.ALL_ACCESSIBLE_STORAGE -> _uiState.value.volumes.map { it.path }.ifEmpty { listOf(screen.rootPath) }
+            else -> listOf(screen.path)
+        }
+        searchJob = viewModelScope.launch {
+            fileRepo.searchFilesProgressive(roots = roots, filter = filter).collect { progress ->
+                _uiState.value = _uiState.value.copy(
+                    searchResults = progress.results,
+                    searchProgress = progress
+                )
             }
         }
     }
@@ -441,14 +1100,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.value = _uiState.value.copy(selectedPaths = paths.toSet())
     }
 
+    fun invertSelection(visiblePaths: List<String>) {
+        _uiState.value = _uiState.value.copy(
+            selectedPaths = SelectionHelper.invert(visiblePaths, _uiState.value.selectedPaths)
+        )
+    }
+
+    fun selectByExtension(visibleItems: List<FileItem>, extension: String) {
+        val matched = SelectionHelper.selectByExtension(visibleItems, extension)
+        _uiState.value = _uiState.value.copy(selectedPaths = matched)
+        val ctx = getApplication<Application>()
+        showToast(ctx.resources.getQuantityString(R.plurals.selected_count, matched.size, matched.size))
+    }
+
+    fun selectByCategory(visibleItems: List<FileItem>, kind: FileKind) {
+        val matched = SelectionHelper.selectByCategory(visibleItems, kind)
+        _uiState.value = _uiState.value.copy(selectedPaths = matched)
+        val ctx = getApplication<Application>()
+        showToast(ctx.resources.getQuantityString(R.plurals.selected_count, matched.size, matched.size))
+    }
+
     fun clearSelection() {
         _uiState.value = _uiState.value.copy(selectedPaths = emptySet())
     }
 
-    fun setSort(field: SortField, order: SortOrder) {
-        prefs.setSort(field, order)
+    fun setSort(field: SortField, order: SortOrder, folderPath: String? = null) {
+        prefs.setSort(field, order, folderPath)
         when (val s = _uiState.value.screen) {
-            is AppScreen.Browser -> loadDirectory(s.path)
+            is AppScreen.Browser -> {
+                loadDirectory(s.path)
+                if (_uiState.value.isSearchOpen && _uiState.value.searchFilter.hasActiveCriteria()) {
+                    val nextFilter = _uiState.value.searchFilter.copy(sortField = field, sortOrder = order)
+                    _uiState.value = _uiState.value.copy(
+                        searchFilter = nextFilter,
+                        searchResults = fileRepo.sortItems(_uiState.value.searchResults, field, order)
+                    )
+                }
+            }
             is AppScreen.Category -> _uiState.value = _uiState.value.copy(
                 categoryItems = fileRepo.sortItems(_uiState.value.categoryItems, field, order)
             )
@@ -456,8 +1144,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun setViewMode(mode: ViewMode) {
-        prefs.setViewMode(mode)
+    fun resetFolderSort(folderPath: String) {
+        prefs.resetFolderSort(folderPath)
+        loadDirectory(folderPath)
+    }
+
+    fun setGroupMode(mode: FileGroupMode) {
+        prefs.setGroupMode(mode)
+    }
+
+    fun setViewMode(mode: ViewMode, folderPath: String? = null) {
+        prefs.setViewMode(mode, folderPath)
+    }
+
+    fun updateDisplaySettings(settings: DisplaySettings, folderPath: String? = null) {
+        prefs.updateDisplaySettings(settings, folderPath)
+    }
+
+    fun resetDisplaySettings(folderPath: String? = null) {
+        prefs.resetDisplaySettings(folderPath)
     }
 
     fun setShowHidden(show: Boolean) {
@@ -465,8 +1170,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         when (val s = _uiState.value.screen) {
             is AppScreen.Browser -> {
                 loadDirectory(s.path)
-                if (_uiState.value.isSearchOpen && _uiState.value.searchQuery.isNotBlank()) {
-                    updateSearchQuery(_uiState.value.searchQuery)
+                if (_uiState.value.isSearchOpen && _uiState.value.searchFilter.hasActiveCriteria()) {
+                    updateSearchFilter(_uiState.value.searchFilter.copy(includeHidden = show))
                 }
             }
             is AppScreen.Category -> loadCategory(s.category)
@@ -517,6 +1222,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun executeBatchRename(items: List<FileItem>, spec: BatchRenameSpec) {
+        if (items.isEmpty()) return
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.batch_rename_running))
+            try {
+                val existingByParent = withContext(Dispatchers.IO) {
+                    items.mapNotNull { File(it.path).parent }.distinct().associateWith { parentPath ->
+                        File(parentPath).list().orEmpty().toSet()
+                    }
+                }
+                val previews = BatchRenamePlanner.buildPreview(items, spec, existingByParent)
+                if (BatchRenamePlanner.hasBlockingErrors(previews)) {
+                    showToast(ctx.getString(R.string.batch_rename_err_blocking))
+                    return@launch
+                }
+                val steps = BatchRenamePlanner.buildExecutionPlan(previews)
+                val unchanged = previews.count { !it.isChanged }
+                val res = fileRepo.executeBatchRename(steps, unchanged)
+                if (res.firstError != null) {
+                    val errText = FileOpErrorMapper.toMessage(ctx, res.firstError)
+                    showToast(ctx.getString(R.string.batch_rename_rolled_back, res.rolledBackCount, errText))
+                } else {
+                    clearSelection()
+                    refreshActiveList()
+                    showToast(ctx.resources.getQuantityString(R.plurals.batch_renamed_count, res.renamedCount, res.renamedCount))
+                }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+                refreshActiveList()
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
     fun queueClipboard(paths: List<String>, op: ClipboardOp, sourceLabel: String) {
         if (paths.isEmpty()) return
         val ctx = getApplication<Application>()
@@ -544,6 +1287,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val move = cb.operation == ClipboardOp.MOVE
         executeBatchCopyMove(
             remaining = sources,
+            destDir = destDir,
+            move = move,
+            defaultAction = null,
+            completedSoFar = 0,
+            skippedSoFar = 0,
+            failedSoFar = emptyList(),
+            firstErrorSoFar = null
+        )
+    }
+
+    fun copyOrMoveItemsTo(paths: List<String>, destDir: File, move: Boolean) {
+        if (paths.isEmpty()) return
+        clearSelection()
+        executeBatchCopyMove(
+            remaining = paths.map { File(it) },
             destDir = destDir,
             move = move,
             defaultAction = null,
@@ -643,21 +1401,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         if (firstError == null) firstError = FileOpErrorMapper.toError(err)
                     }
                 }
+                val summary = BatchOperationSummary(
+                    total = done + skipped + failedPaths.size,
+                    succeeded = done,
+                    skipped = skipped,
+                    failedPaths = failedPaths,
+                    firstError = firstError
+                )
                 val baseMsg = ctx.resources.getQuantityString(
                     if (move) R.plurals.moved_count else R.plurals.copied_count,
-                    done,
-                    done
+                    summary.succeeded,
+                    summary.succeeded
                 )
                 val summaryMsg = when {
-                    failedPaths.isNotEmpty() -> {
-                        val errText = FileOpErrorMapper.toMessage(ctx, firstError ?: FileOpError.IoFailure)
-                        ctx.getString(R.string.msg_partial_result, baseMsg, failedPaths.size, errText)
+                    summary.hasFailures -> {
+                        val errText = FileOpErrorMapper.toMessage(ctx, summary.firstError ?: FileOpError.IoFailure)
+                        ctx.getString(R.string.msg_partial_result, baseMsg, summary.failedCount, errText)
                     }
-                    skipped > 0 -> ctx.getString(R.string.msg_skipped_suffix, baseMsg, skipped)
+                    summary.skipped > 0 -> ctx.getString(R.string.msg_skipped_suffix, baseMsg, summary.skipped)
                     else -> baseMsg
                 }
-                val nextClipboard = if (failedPaths.isNotEmpty()) {
-                    _uiState.value.clipboard?.copy(paths = failedPaths)
+                val nextClipboard = if (summary.hasFailures) {
+                    _uiState.value.clipboard?.copy(paths = summary.failedPaths)
                 } else {
                     null
                 }
@@ -700,18 +1465,132 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun compressItems(paths: List<String>, archiveName: String) {
         if (paths.isEmpty()) return
         val firstParent = File(paths.first()).parentFile ?: return
-        val cleanName = if (archiveName.lowercase().endsWith(".zip")) archiveName else "$archiveName.zip"
-        val outZip = File(firstParent, cleanName)
+        compressItemsAdvanced(paths, firstParent.absolutePath, archiveName, ZipCompressionLevel.BALANCED)
+    }
+
+    fun compressItemsAdvanced(
+        paths: List<String>,
+        destinationDirPath: String,
+        archiveName: String,
+        level: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
+        tarContainer: TarContainer? = null
+    ) {
+        if (paths.isEmpty()) return
+        val destDir = File(destinationDirPath)
+        val cleanName = when (tarContainer) {
+            TarContainer.TAR -> if (archiveName.lowercase().endsWith(".tar")) archiveName else "$archiveName.tar"
+            TarContainer.TAR_GZ -> {
+                val low = archiveName.lowercase()
+                if (low.endsWith(".tar.gz") || low.endsWith(".tgz")) archiveName else "$archiveName.tar.gz"
+            }
+            null -> if (archiveName.lowercase().endsWith(".zip")) archiveName else "$archiveName.zip"
+        }
+        val outFile = File(destDir, cleanName)
         activeOpJob?.cancel()
         activeOpJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
             _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
             try {
-                ZipUtils.compress(
-                    sources = paths.map { File(it) },
-                    outputZip = outZip,
-                    checkActive = { coroutineContext.ensureActive() }
-                ).onSuccess {
+                val result = if (tarContainer != null) {
+                    TarUtils.compress(
+                        sources = paths.map { File(it) },
+                        outputArchive = outFile,
+                        container = tarContainer,
+                        checkActive = { coroutineContext.ensureActive() },
+                        onProgress = { p ->
+                            val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
+                            val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
+                            _uiState.value = _uiState.value.copy(
+                                busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel$totalLabel)"
+                            )
+                        }
+                    )
+                } else {
+                    ZipUtils.compress(
+                        sources = paths.map { File(it) },
+                        outputZip = outFile,
+                        checkActive = { coroutineContext.ensureActive() },
+                        compressionLevel = level,
+                        onByteProgress = { p ->
+                            val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
+                            val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
+                            _uiState.value = _uiState.value.copy(
+                                busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel$totalLabel)"
+                            )
+                        }
+                    )
+                }
+                result.onSuccess {
+                    clearSelection()
+                    refreshActiveList()
+                    showToast(ctx.getString(R.string.msg_created_item, it.name))
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    showToast(FileOpErrorMapper.toMessage(ctx, err))
+                }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    fun compressItemsExtended(
+        paths: List<String>,
+        destinationDirPath: String,
+        archiveName: String,
+        format: ArchiveOutputFormat
+    ) {
+        if (paths.isEmpty()) return
+        val destDir = File(destinationDirPath)
+        val low = archiveName.lowercase()
+        val cleanName = when (format) {
+            ArchiveOutputFormat.SEVEN_ZIP -> if (low.endsWith(".7z")) archiveName else "$archiveName.7z"
+            ArchiveOutputFormat.TAR_BZ2 -> if (low.endsWith(".tar.bz2") || low.endsWith(".tbz2")) archiveName else "$archiveName.tar.bz2"
+            ArchiveOutputFormat.TAR_XZ -> if (low.endsWith(".tar.xz") || low.endsWith(".txz")) archiveName else "$archiveName.tar.xz"
+            else -> archiveName
+        }
+        val outFile = File(destDir, cleanName)
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
+            try {
+                val sources = paths.map { File(it) }
+                val onProgress: (com.example.core.fs.ZipProgress) -> Unit = { p ->
+                    val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
+                    _uiState.value = _uiState.value.copy(
+                        busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel)"
+                    )
+                }
+                val result = when (format) {
+                    ArchiveOutputFormat.SEVEN_ZIP -> ExtendedArchiveUtils.compress7z(
+                        sources = sources,
+                        outputArchive = outFile,
+                        onProgress = onProgress,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveOutputFormat.TAR_BZ2 -> ExtendedArchiveUtils.compressTarWith(
+                        sources = sources,
+                        outputArchive = outFile,
+                        compression = ExtendedTarCompression.BZIP2,
+                        tempCacheDir = ctx.cacheDir,
+                        onProgress = onProgress,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveOutputFormat.TAR_XZ -> ExtendedArchiveUtils.compressTarWith(
+                        sources = sources,
+                        outputArchive = outFile,
+                        compression = ExtendedTarCompression.XZ,
+                        tempCacheDir = ctx.cacheDir,
+                        onProgress = onProgress,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    else -> Result.failure(IllegalArgumentException("Unsupported extended format"))
+                }
+                result.onSuccess {
                     clearSelection()
                     refreshActiveList()
                     showToast(ctx.getString(R.string.msg_created_item, it.name))
@@ -813,9 +1692,47 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         ctx.startActivity(intent)
     }
 
-    fun openItem(item: FileItem, siblingList: List<FileItem> = emptyList()) {
+    private fun associationKeyFor(item: FileItem): FileAssociationKey? {
+        val lower = item.name.lowercase()
+        return when {
+            lower.endsWith(".epub") -> FileAssociationKey.EPUB
+            lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx") -> FileAssociationKey.OFFICE
+            item.kind == FileKind.IMAGE -> FileAssociationKey.IMAGES
+            item.kind == FileKind.VIDEO -> FileAssociationKey.VIDEO
+            item.kind == FileKind.AUDIO -> FileAssociationKey.AUDIO
+            item.kind == FileKind.PDF -> FileAssociationKey.PDF
+            item.kind == FileKind.TEXT -> FileAssociationKey.TEXT
+            item.kind == FileKind.ARCHIVE -> FileAssociationKey.ARCHIVES
+            else -> null
+        }
+    }
+
+    fun openItem(item: FileItem, siblingList: List<FileItem> = emptyList(), bypassAssociation: Boolean = false) {
         if (item.isDirectory) {
             openFolderInBrowser(item.path)
+            return
+        }
+        if (!bypassAssociation) {
+            val assoc = associationKeyFor(item)?.let { userPrefs.value.openModeFor(it) } ?: FileOpenMode.NATIVE
+            when (assoc) {
+                FileOpenMode.EXTERNAL -> {
+                    openExternally(item.path)
+                    return
+                }
+                FileOpenMode.ASK -> {
+                    _uiState.value = _uiState.value.copy(pendingOpenChoice = PendingOpenChoice(item, siblingList))
+                    return
+                }
+                FileOpenMode.NATIVE -> Unit
+            }
+        }
+        val lower = item.name.lowercase()
+        if (lower.endsWith(".epub")) {
+            navigateTo(AppScreen.EpubViewer(item.path))
+            return
+        }
+        if (lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx")) {
+            navigateTo(AppScreen.OfficePreview(item.path))
             return
         }
         when (item.kind) {
@@ -825,7 +1742,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val idx = images.indexOf(item.path).coerceAtLeast(0)
                 navigateTo(AppScreen.ImageViewer(images, idx))
             }
-            FileKind.VIDEO -> navigateTo(AppScreen.VideoPlayer(item.path))
+            FileKind.VIDEO -> {
+                val videos = siblingList.filter { it.kind == FileKind.VIDEO }.map { it.path }
+                    .ifEmpty { listOf(item.path) }
+                val idx = videos.indexOf(item.path).coerceAtLeast(0)
+                navigateTo(AppScreen.VideoPlayer(item.path, queuePaths = videos, initialIndex = idx))
+            }
             FileKind.AUDIO -> {
                 val queue = siblingList.filter { it.kind == FileKind.AUDIO }.map { it.path }
                     .ifEmpty { listOf(item.path) }
@@ -836,14 +1758,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             FileKind.TEXT -> navigateTo(AppScreen.TextEditor(item.path))
             FileKind.PDF -> navigateTo(AppScreen.PdfViewer(item.path))
             FileKind.ARCHIVE -> {
-                if (FileTypeClassifier.isZipReadable(item.name)) {
+                if (FileTypeClassifier.isZipReadable(item.name) ||
+                    lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") ||
+                    lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") ||
+                    lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
+                    lower.endsWith(".7z") || lower.endsWith(".rar") ||
+                    lower.endsWith(".bz2") || lower.endsWith(".xz")
+                ) {
                     navigateTo(AppScreen.ArchiveViewer(item.path))
                 } else {
                     openExternally(item.path)
                 }
             }
+            FileKind.APK -> inspectPackageFile(item.path)
             else -> openExternally(item.path)
         }
+    }
+
+    fun dismissOpenChoice() {
+        _uiState.value = _uiState.value.copy(pendingOpenChoice = null)
     }
 
     fun openExternally(path: String) {
@@ -926,8 +1859,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun stopAudio() = audioBridge.stopAndClear()
     fun registerAudioProgressConsumer() = audioBridge.registerProgressConsumer()
     fun unregisterAudioProgressConsumer() = audioBridge.unregisterProgressConsumer()
+    fun reloadMusicDsp() = audioBridge.reloadMusicDsp()
+    fun setAudioSleepTimer(mode: SleepTimerMode, minutes: Int = 0) = audioBridge.setSleepTimer(mode, minutes)
+    fun cancelAudioSleepTimer() = audioBridge.cancelSleepTimer()
+    fun handoffVideoToBackgroundAudio(path: String, positionMs: Long, speed: Float, preservePitch: Boolean) {
+        if (!audioBridge.playFromVideoHandoff(path, positionMs, speed, preservePitch)) {
+            showToast(getApplication<Application>().getString(R.string.video_error_source))
+        }
+    }
 
     override fun onCleared() {
+        searchJob?.cancel()
+        analysisJob?.cancel()
+        activeOpJob?.cancel()
+        installJob?.cancel()
+        splitInstaller.cleanupTempDir()
+        TempFileManager.cleanupOrphans(getApplication())
         audioBridge.release()
         super.onCleared()
     }
@@ -935,6 +1882,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     suspend fun computeSha256(file: File): String = fileRepo.computeSha256(file)
     suspend fun readTextFile(file: File): Result<String> = fileRepo.readTextSafe(file)
     suspend fun saveTextFile(file: File, content: String): Result<Unit> = fileRepo.saveTextAtomic(file, content)
+    suspend fun loadTextDocument(file: File, forcedEncoding: TextEncodingOption? = null): Result<TextDocumentLoadResult> =
+        techTools.loadTextDocument(file, forcedEncoding)
+    suspend fun saveTextDocumentAtomic(
+        file: File,
+        normalizedLfText: String,
+        encoding: TextEncodingOption,
+        lineEnding: LineEnding,
+        expectedSnapshot: FileSnapshot?,
+        forceOverwrite: Boolean = false
+    ): Result<FileSnapshot> =
+        techTools.saveTextDocumentAtomic(file, normalizedLfText, encoding, lineEnding, expectedSnapshot, forceOverwrite)
+    suspend fun computeChecksums(
+        file: File,
+        algorithms: List<ChecksumAlgorithm>,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Result<List<ChecksumResult>> = techTools.computeChecksums(file, algorithms, onProgress)
+    suspend fun parseChecksumFile(file: File): Result<List<ChecksumFileEntry>> = techTools.parseChecksumFile(file)
+    suspend fun inspectAdvancedMetadata(item: FileItem): List<MetadataEntry> = techTools.inspectAdvancedMetadata(item)
+    fun openHexViewer(path: String) = navigateTo(AppScreen.HexViewer(path))
+    fun openCompare(leftPath: String, rightPath: String? = null) = navigateTo(AppScreen.Compare(leftPath, rightPath))
 
     fun handleExternalViewUri(uri: Uri, hintMime: String?) {
         val ctx = getApplication<Application>()
@@ -942,8 +1909,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showToast(ctx.getString(R.string.msg_provider_unavailable))
             return
         }
-        if (uri.scheme?.lowercase() == "file") {
-            val path = uri.path
+        val classified = ImageFormatSniffer.classifySource(uri.toString())
+        if (classified.isFileUri) {
+            val path = classified.localFilePath ?: uri.path
             if (path.isNullOrBlank()) {
                 showToast(ctx.getString(R.string.err_not_found))
                 return
@@ -975,12 +1943,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         // content:// URI — never convert arbitrarily to a filesystem path.
         viewModelScope.launch {
-            val meta = ExternalUriResolver.queryMeta(ctx, uri, hintMime)
-            val mime = meta.mimeType.lowercase()
+            val meta = withContext(Dispatchers.IO) {
+                ExternalUriResolver.queryMeta(ctx, uri, hintMime)
+            }
+            val mime = (ImageFormatSniffer.normalizeImageMime(meta.mimeType) ?: meta.mimeType).lowercase()
             val kind = FileTypeClassifier.classify(meta.displayName, false)
             when {
                 mime.startsWith("image/") || kind == FileKind.IMAGE -> {
-                    navigateTo(AppScreen.ImageViewer(listOf(uri.toString()), 0))
+                    navigateTo(AppScreen.ImageViewer(listOf(classified.normalizedSource), 0))
                 }
                 mime.startsWith("video/") || kind == FileKind.VIDEO -> {
                     navigateTo(AppScreen.VideoPlayer(uri.toString()))
@@ -1004,7 +1974,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 mime == "application/pdf" || kind == FileKind.PDF -> {
                     navigateTo(AppScreen.PdfViewer(uri.toString()))
                 }
-                mime == "application/zip" || mime == "application/java-archive" || FileTypeClassifier.isZipReadable(meta.displayName) -> {
+                mime == "application/epub+zip" || meta.displayName.lowercase().endsWith(".epub") -> {
+                    _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
+                    ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
+                        .onSuccess { (staged, _) ->
+                            navigateTo(AppScreen.EpubViewer(staged.absolutePath))
+                        }.onFailure { err ->
+                            showToast(FileOpErrorMapper.toMessage(ctx, err))
+                        }
+                    _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                }
+                meta.displayName.lowercase().let {
+                    it.endsWith(".docx") || it.endsWith(".pptx") || it.endsWith(".xlsx")
+                } -> {
+                    _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
+                    ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
+                        .onSuccess { (staged, _) ->
+                            navigateTo(AppScreen.OfficePreview(staged.absolutePath))
+                        }.onFailure { err ->
+                            showToast(FileOpErrorMapper.toMessage(ctx, err))
+                        }
+                    _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                }
+                mime == "application/zip" || mime == "application/java-archive" ||
+                    mime == "application/x-tar" || mime == "application/gzip" ||
+                    mime == "application/x-7z-compressed" || mime == "application/vnd.rar" ||
+                    mime == "application/x-bzip2" || mime == "application/x-xz" ||
+                    FileTypeClassifier.isZipReadable(meta.displayName) ||
+                    meta.displayName.lowercase().let {
+                        it.endsWith(".tar") || it.endsWith(".tar.gz") || it.endsWith(".tgz") ||
+                            it.endsWith(".tar.bz2") || it.endsWith(".tbz2") ||
+                            it.endsWith(".tar.xz") || it.endsWith(".txz") ||
+                            it.endsWith(".7z") || it.endsWith(".rar") ||
+                            it.endsWith(".bz2") || it.endsWith(".xz")
+                    } -> {
                     _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
                     ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
                         .onSuccess { (staged, _) ->
@@ -1057,11 +2060,64 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshCacheMetrics() {
+        val ctx = getApplication<Application>()
+        val thumbBytes = MediaThumbnailLoader.cacheSizeBytes()
+        val breakdown = TempFileManager.inspectBreakdown(ctx)
+        _uiState.value = _uiState.value.copy(
+            thumbnailCacheBytes = thumbBytes,
+            cacheBreakdown = breakdown,
+            cacheBytes = thumbBytes + breakdown.totalBytes
+        )
+    }
+
+    fun clearOrphanCache() {
+        TempFileManager.clearOrphansOnly(getApplication())
+        refreshCacheMetrics()
+        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
+    }
+
+    fun clearRecoverableCache() {
+        TempFileManager.clearRecoverableOnly(getApplication())
+        refreshCacheMetrics()
+        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
+    }
+
+    fun clearThumbnailCacheOnly() {
+        MediaThumbnailLoader.clear()
+        refreshCacheMetrics()
+        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
+    }
+
     fun clearThumbnailCache() {
         MediaThumbnailLoader.clear()
         ExternalUriResolver.clearStagedCache(getApplication())
-        _uiState.value = _uiState.value.copy(cacheBytes = 0L)
+        refreshCacheMetrics()
         showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
+    }
+
+    fun persistSafTree(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        if (safRepo.takePersistablePermission(treeUri, write = true)) {
+            prefs.addSafTreeUri(treeUri.toString())
+            showToast(ctx.getString(R.string.settings_saf_added, safRepo.resolveTreeDisplayName(treeUri)))
+        } else {
+            showToast(ctx.getString(R.string.err_permission_denied))
+        }
+    }
+
+    fun removeSafTree(uriString: String) {
+        runCatching { safRepo.releasePersistablePermission(Uri.parse(uriString)) }
+        prefs.removeSafTreeUri(uriString)
+    }
+
+    fun invalidateAudioArtworkAndRefresh(path: String) {
+        MediaThumbnailLoader.invalidatePath(path)
+        refreshActiveList()
+    }
+
+    fun savePlaylists(playlists: List<LocalPlaylist>) {
+        prefs.savePlaylists(playlists)
     }
 
     fun showToast(message: String) {
@@ -1076,8 +2132,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         when (val s = _uiState.value.screen) {
             is AppScreen.Browser -> {
                 loadDirectory(s.path)
-                if (_uiState.value.isSearchOpen && _uiState.value.searchQuery.isNotBlank()) {
-                    updateSearchQuery(_uiState.value.searchQuery)
+                if (_uiState.value.isSearchOpen && _uiState.value.searchFilter.hasActiveCriteria()) {
+                    runSearch(_uiState.value.searchFilter)
                 }
             }
             is AppScreen.Category -> loadCategory(s.category)

@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -52,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -61,8 +64,10 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
 import com.example.core.fs.StorageVolumeInfo
 import com.example.core.fs.ThemeMode
+import com.example.data.StartLocation
 import com.example.data.UserPrefs
 import com.example.ui.components.FramedCategoryIcon
+import com.example.ui.components.HomeCustomizationDialog
 import com.example.ui.components.HomeDownloadsFolderIcon
 import com.example.ui.components.HyperOsSquircleBadge
 import com.example.ui.components.PieAnalysisIcon
@@ -74,6 +79,7 @@ import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
 import com.example.viewmodel.BrowserUiState
+import java.io.File
 
 private data class HomeTileItem(
     val key: String,
@@ -95,7 +101,18 @@ fun HomeScreen(
     onQuickSearch: () -> Unit,
     onRefresh: () -> Unit,
     onToggleTheme: (ThemeMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenPinnedPath: (String) -> Unit = {},
+    onSaveHomeCustomization: (
+        hiddenKeys: Set<String>,
+        tileOrder: List<String>,
+        columns: Int,
+        itemScalePct: Int,
+        pinnedPaths: List<String>,
+        startLocation: StartLocation,
+        startFavoritePath: String?
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onResetHomeCustomization: () -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
     val binary = userPrefs.sizeUnitBinary
@@ -103,13 +120,17 @@ fun HomeScreen(
     val primaryFraction = primaryVol?.usedFraction ?: 0f
     val primaryPct = (primaryFraction * 100f).toInt().coerceIn(0, 100)
     var menuExpanded by remember { mutableStateOf(false) }
+    var showCustomizeHomeDialog by remember { mutableStateOf(false) }
+    val scaleFactor = userPrefs.homeItemScalePct.coerceIn(80, 130) / 100f
+    val iconSize = (60f * scaleFactor).dp
+    val boxSize = (66f * scaleFactor).dp
 
     fun formatSummary(summary: CategorySummary?): String? {
         if (summary == null || (summary.count == 0 && summary.totalBytes == 0L)) return null
         return "${FileTypeClassifier.formatBytes(summary.totalBytes, binary)} (${summary.count})"
     }
 
-    val homeTiles = buildList {
+    val baseHomeTiles = buildList {
         // Storage drives (Almacenamiento principal + SD/USB if mounted)
         uiState.volumes.forEachIndexed { idx, vol ->
             val usedStr = FileTypeClassifier.formatBytes(vol.usedBytes, binary)
@@ -122,7 +143,7 @@ fun HomeScreen(
                     subtitle = "$usedStr / $totalStr",
                     tag = if (idx == 0) "volume_primary" else "volume_secondary_$idx",
                     onClick = { onOpenVolume(vol) },
-                    iconContent = { StorageDriveIcon(size = 60.dp, ledColor = led) }
+                    iconContent = { StorageDriveIcon(size = iconSize, ledColor = led) }
                 )
             )
         }
@@ -135,7 +156,7 @@ fun HomeScreen(
                 subtitle = formatSummary(uiState.categorySummaries[MediaCategory.DOWNLOADS]),
                 tag = "cat_downloads",
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.DOWNLOADS)) },
-                iconContent = { HomeDownloadsFolderIcon(size = 60.dp) }
+                iconContent = { HomeDownloadsFolderIcon(size = iconSize) }
             )
         )
 
@@ -147,7 +168,7 @@ fun HomeScreen(
                 subtitle = stringResource(R.string.used_percent_short, primaryPct),
                 tag = "cat_analysis",
                 onClick = { onNavigate(AppScreen.Analysis) },
-                iconContent = { PieAnalysisIcon(usedFraction = primaryFraction, size = 60.dp) }
+                iconContent = { PieAnalysisIcon(usedFraction = primaryFraction, size = iconSize) }
             )
         )
 
@@ -161,7 +182,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.IMAGES)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Images
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -176,7 +197,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.AUDIO)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Audio
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -191,7 +212,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.VIDEOS)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Videos
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -206,7 +227,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.DOCUMENTS)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Documents
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -225,7 +246,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Apps) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Apps
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -240,7 +261,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.NEW_FILES)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.NewFiles
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -255,7 +276,7 @@ fun HomeScreen(
                 onClick = { onNavigate(AppScreen.Category(MediaCategory.ARCHIVES)) },
                 iconContent = {
                     val (g, c) = TodFilesCategoryGlyphs.Archives
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = 60.dp)
+                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
                 }
             )
         )
@@ -269,9 +290,36 @@ fun HomeScreen(
                     ?.let { FileTypeClassifier.formatBytes(it, binary) },
                 tag = "cat_trash",
                 onClick = { onNavigate(AppScreen.Trash) },
-                iconContent = { RecycleBinIcon(size = 60.dp) }
+                iconContent = { RecycleBinIcon(size = iconSize) }
             )
         )
+    }
+
+    val availableTileLabels = baseHomeTiles.map { it.key to it.title }
+    val pinnedHomeTiles = userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
+        val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
+        HomeTileItem(
+            key = "pin_$pinnedPath",
+            title = displayName,
+            subtitle = stringResource(R.string.picker_tab_favorites),
+            tag = "home_pinned_$idx",
+            onClick = { onOpenPinnedPath(pinnedPath) },
+            iconContent = {
+                FramedCategoryIcon(
+                    icon = Icons.Filled.Bookmark,
+                    tint = TodFilesColors.ElectricBlue,
+                    contentDescription = null,
+                    size = iconSize
+                )
+            }
+        )
+    }
+    val homeTiles = remember(baseHomeTiles, pinnedHomeTiles, userPrefs.homeTileOrder, userPrefs.homeHiddenTileKeys) {
+        val byKey = baseHomeTiles.associateBy { it.key }
+        val ordered = userPrefs.homeTileOrder.mapNotNull { byKey[it] }
+        val remaining = baseHomeTiles.filter { it.key !in userPrefs.homeTileOrder }
+        val visible = (ordered + remaining).filter { it.key !in userPrefs.homeHiddenTileKeys }
+        visible + pinnedHomeTiles
     }
 
     Column(
@@ -348,6 +396,11 @@ fun HomeScreen(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text(stringResource(R.string.home_customize_title)) },
+                        leadingIcon = { Icon(Icons.Filled.DashboardCustomize, contentDescription = null) },
+                        onClick = { menuExpanded = false; showCustomizeHomeDialog = true }
+                    )
+                    DropdownMenuItem(
                         text = { Text(stringResource(R.string.settings_title)) },
                         leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                         onClick = { menuExpanded = false; onNavigate(AppScreen.Settings) }
@@ -356,9 +409,11 @@ fun HomeScreen(
             }
         }
 
-        // Responsive Open Icon Grid (3 cols phone, 4 medium, 5 tablet >= 700.dp) matching Screenshot 1
+        // Responsive Open Icon Grid (manual 2..5 or adaptive 3/4/5)
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val cols = when {
+            val cols = if (userPrefs.homeColumns in 2..5) {
+                userPrefs.homeColumns
+            } else when {
                 maxWidth >= 700.dp -> 5
                 maxWidth >= 520.dp -> 4
                 else -> 3
@@ -409,17 +464,28 @@ fun HomeScreen(
                 }
 
                 items(homeTiles, key = { it.key }) { item ->
-                    OpenHomeGridTile(item = item)
+                    OpenHomeGridTile(item = item, boxSize = boxSize)
                 }
             }
         }
+    }
+
+    if (showCustomizeHomeDialog) {
+        HomeCustomizationDialog(
+            userPrefs = userPrefs,
+            availableTiles = availableTileLabels,
+            onSave = onSaveHomeCustomization,
+            onReset = onResetHomeCustomization,
+            onDismiss = { showCustomizeHomeDialog = false }
+        )
     }
 }
 
 @Composable
 private fun OpenHomeGridTile(
     item: HomeTileItem,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    boxSize: Dp = 66.dp
 ) {
     val ext = LocalTodFilesColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -440,7 +506,7 @@ private fun OpenHomeGridTile(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(66.dp)
+            modifier = Modifier.size(boxSize)
         ) {
             item.iconContent()
         }

@@ -19,8 +19,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +58,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -63,7 +68,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.core.fs.ActiveFileTracker
+import com.example.core.fs.DecodeStrategy
 import com.example.core.fs.ExifTransform
+import com.example.core.fs.ImageDecodeFailure
+import com.example.core.fs.ImageFormat
+import com.example.core.fs.ImageFormatSniffer
+import com.example.core.fs.ImageSourceDescriptor
 import com.example.core.fs.ImageTilingMath
 import com.example.core.fs.IntRectBox
 import com.example.core.fs.TileKey
@@ -77,9 +87,13 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.InputStream
+import java.nio.ByteBuffer
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
@@ -97,15 +111,26 @@ private class DecodedOverview(
     val bitmap: Bitmap,
     val srcWidth: Int,
     val srcHeight: Int,
-    val exifTransform: ExifTransform
+    val exifTransform: ExifTransform,
+    val decodedViaBitmapFactory: Boolean
+)
+
+private data class LoadOutcome(
+    val animated: AnimatedImageDrawable? = null,
+    val overview: DecodedOverview? = null,
+    val regionHolder: RegionDecoderHolder? = null,
+    val failure: ImageDecodeFailure = ImageDecodeFailure.NONE
 )
 
 /**
  * High-resolution image page supporting:
- * - Animated GIF/WebP playback via ImageDecoder + AnimatedImageDrawable (paused when off-screen/background)
- * - Dynamic region/tile decoding via BitmapRegionDecoder with all 8 EXIF transforms
- * - Bounded byte-accurate LRU tile cache, adaptive zoom/pan clamping, and Mutex-serialized access
- * - Seamless fallback to sampled BitmapFactory when a format/provider lacks region decoding
+ * - file:// URIs (percent-decoded), content:// URIs, and plain local paths
+ * - Magic-byte format sniffing (detects misidentified/renamed JPEGs, HEIF, AVIF, PNG, animated WebP/GIF)
+ * - Animated GIF/WebP playback via ImageDecoder + AnimatedImageDrawable (paused off-screen/background)
+ * - Resilient multi-stage decode fallback: BitmapFactory (file / PFD / stream), RGB_565 OOM retry,
+ *   ImageDecoder software fallback (without double EXIF rotation), and bounded single-pass buffer recovery
+ * - Dynamic region/tile decoding via BitmapRegionDecoder for large JPEG/PNG/WebP with all 8 EXIF transforms
+ * - Bounded byte-accurate LRU tile cache, recycled-bitmap guards, and typed error UI with retry
  */
 @Composable
 fun HighResImagePage(
@@ -119,7 +144,7 @@ fun HighResImagePage(
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isContentUri = path.startsWith("content://")
+    val source = remember(path) { ImageFormatSniffer.classifySource(path) }
     val isLowRam = remember(context) {
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
     }
@@ -127,6 +152,7 @@ fun HighResImagePage(
     val tileCacheBytes = remember(isLowRam) { if (isLowRam) 6 * 1024 * 1024 else 16 * 1024 * 1024 }
     val overviewMaxDim = if (isLowRam) 1024 else 1536
     val fallbackMaxDim = if (isLowRam) 1536 else 2048
+    val maxRecoveryBufferBytes = if (isLowRam) 12 * 1024 * 1024 else 24 * 1024 * 1024
 
     var isResumed by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
@@ -141,10 +167,11 @@ fun HighResImagePage(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    var retryToken by remember(path) { mutableIntStateOf(0) }
     var animatedDrawable by remember(path) { mutableStateOf<AnimatedImageDrawable?>(null) }
     var overview by remember(path) { mutableStateOf<DecodedOverview?>(null) }
     var regionHolder by remember(path) { mutableStateOf<RegionDecoderHolder?>(null) }
-    var loadFailed by remember(path) { mutableStateOf(false) }
+    var failure by remember(path) { mutableStateOf(ImageDecodeFailure.NONE) }
     var isLoading by remember(path) { mutableStateOf(true) }
 
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -156,7 +183,8 @@ fun HighResImagePage(
     val tileSemaphore = remember(isLowRam) { Semaphore(if (isLowRam) 1 else 2) }
     val tileCache = remember(path, tileCacheBytes) {
         object : LruCache<TileKey, Bitmap>(tileCacheBytes) {
-            override fun sizeOf(key: TileKey, value: Bitmap): Int = value.byteCount
+            override fun sizeOf(key: TileKey, value: Bitmap): Int =
+                if (value.isRecycled) 0 else value.byteCount
         }
     }
     val visibleTiles = remember(path) { mutableStateMapOf<TileKey, Pair<Bitmap, IntRectBox>>() }
@@ -197,9 +225,13 @@ fun HighResImagePage(
         }
     }
 
+    val disposedRef = remember(path) { booleanArrayOf(false) }
+
     DisposableEffect(path) {
-        val activeKey = if (!isContentUri) ActiveFileTracker.acquire(path) else null
+        disposedRef[0] = false
+        val activeKey = source.localFilePath?.let { ActiveFileTracker.acquire(it) }
         onDispose {
+            disposedRef[0] = true
             activeKey?.let { ActiveFileTracker.release(it) }
             runCatching { animatedDrawable?.stop() }
             animatedDrawable = null
@@ -208,60 +240,64 @@ fun HighResImagePage(
             val holder = regionHolder
             regionHolder = null
             if (holder != null) {
-                CoroutineScope(Dispatchers.IO).launch {
-                    decoderMutex.withLock {
-                        runCatching { holder.decoder.recycle() }
-                        runCatching { holder.pfd?.close() }
-                    }
-                }
+                releaseHolderAsync(holder, decoderMutex)
             }
         }
     }
 
-    LaunchedEffect(path) {
+    LaunchedEffect(path, retryToken) {
         isLoading = true
-        loadFailed = false
+        failure = ImageDecodeFailure.NONE
         animatedDrawable = null
         overview = null
         visibleTiles.clear()
         tileCache.evictAll()
+        regionHolder?.let { prev ->
+            regionHolder = null
+            releaseHolderAsync(prev, decoderMutex)
+        }
 
         try {
-            val loaded = withContext(Dispatchers.IO) {
-                val lower = displayName.lowercase()
-                val mightBeAnimated = lower.endsWith(".gif") || lower.endsWith(".webp")
-                if (mightBeAnimated) {
-                    val anim = tryDecodeAnimated(context, path, isContentUri)
-                    if (anim != null) {
-                        return@withContext Triple(anim, null, null)
-                    }
-                }
-                val exifTransform = readExifTransform(context, path, isContentUri)
-                val holder = tryOpenRegionDecoder(context, path, isContentUri, exifTransform)
-                val maxBase = if (holder != null) overviewMaxDim else fallbackMaxDim
-                val base = decodeSampledOverview(context, path, isContentUri, exifTransform, maxBase)
-                Triple(null, base, holder)
+            val outcome = withContext(Dispatchers.IO) {
+                loadImageResilient(
+                    context = context,
+                    source = source,
+                    displayName = displayName,
+                    overviewMaxDim = overviewMaxDim,
+                    fallbackMaxDim = fallbackMaxDim,
+                    maxRecoveryBufferBytes = maxRecoveryBufferBytes
+                )
             }
-            val (anim, base, holder) = loaded
+            if (disposedRef[0]) {
+                outcome.regionHolder?.let { releaseHolderAsync(it, decoderMutex) }
+                return@LaunchedEffect
+            }
             when {
-                anim != null -> {
-                    animatedDrawable = anim
-                    if (isCurrentPage && isResumed) runCatching { anim.start() }
+                outcome.animated != null -> {
+                    animatedDrawable = outcome.animated
+                    if (isCurrentPage && isResumed) runCatching { outcome.animated.start() }
                 }
-                base != null -> {
-                    overview = base
-                    regionHolder = holder
+                outcome.overview != null -> {
+                    overview = outcome.overview
+                    regionHolder = outcome.regionHolder
                 }
                 else -> {
-                    runCatching { holder?.decoder?.recycle() }
-                    runCatching { holder?.pfd?.close() }
-                    loadFailed = true
+                    outcome.regionHolder?.let { releaseHolderAsync(it, decoderMutex) }
+                    failure = if (outcome.failure == ImageDecodeFailure.NONE) {
+                        ImageDecodeFailure.DECODE_FAILED
+                    } else outcome.failure
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (_: OutOfMemoryError) {
+            failure = ImageDecodeFailure.OUT_OF_MEMORY
+        } catch (_: SecurityException) {
+            failure = ImageDecodeFailure.PERMISSION_DENIED
+        } catch (_: FileNotFoundException) {
+            failure = ImageDecodeFailure.NOT_FOUND
         } catch (_: Throwable) {
-            loadFailed = true
+            failure = ImageDecodeFailure.DECODE_FAILED
         } finally {
             isLoading = false
         }
@@ -315,7 +351,7 @@ fun HighResImagePage(
 
         for (req in requests) {
             coroutineContext.ensureActive()
-            val cached = tileCache.get(req.key)
+            val cached = tileCache.get(req.key)?.takeIf { !it.isRecycled }
             if (cached != null) {
                 visibleTiles[req.key] = cached to req.displayRect
                 continue
@@ -325,6 +361,7 @@ fun HighResImagePage(
                     coroutineContext.ensureActive()
                     decoderMutex.withLock {
                         coroutineContext.ensureActive()
+                        if (disposedRef[0] || holder.decoder.isRecycled) return@withLock null
                         try {
                             val androidRect = Rect(
                                 req.sourceRect.left,
@@ -337,16 +374,18 @@ fun HighResImagePage(
                                 inPreferredConfig = Bitmap.Config.ARGB_8888
                             }
                             val raw = holder.decoder.decodeRegion(androidRect, opts) ?: return@withLock null
-                            applyExifTransform(raw, holder.exifTransform)
+                            applyExifTransformSafe(raw, holder.exifTransform)
                         } catch (ce: CancellationException) {
                             throw ce
+                        } catch (_: OutOfMemoryError) {
+                            null
                         } catch (_: Throwable) {
                             null
                         }
                     }
                 }
             }
-            if (decoded != null) {
+            if (decoded != null && !decoded.isRecycled) {
                 tileCache.put(req.key, decoded)
                 visibleTiles[req.key] = decoded to req.displayRect
             }
@@ -410,20 +449,36 @@ fun HighResImagePage(
     ) {
         when {
             isLoading -> CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
-            loadFailed -> Column(
+            failure != ImageDecodeFailure.NONE -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.align(Alignment.Center).padding(24.dp)
             ) {
+                val msgRes = when (failure) {
+                    ImageDecodeFailure.NOT_FOUND -> R.string.media_err_not_found
+                    ImageDecodeFailure.PERMISSION_DENIED,
+                    ImageDecodeFailure.RESTRICTED_PATH -> R.string.media_err_permission
+                    ImageDecodeFailure.CORRUPT_OR_UNSUPPORTED -> R.string.media_err_corrupt
+                    ImageDecodeFailure.OUT_OF_MEMORY -> R.string.media_err_memory
+                    else -> R.string.media_open_failed
+                }
                 Text(
-                    text = stringResource(R.string.media_open_failed),
+                    text = stringResource(msgRes),
                     color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(10.dp))
-                TextButton(onClick = { onOpenExternal(path) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_open_with), color = Color.White)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { retryToken++ }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_retry), color = Color.White)
+                    }
+                    TextButton(onClick = { onOpenExternal(path) }) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_open_with), color = Color.White)
+                    }
                 }
             }
             animatedDrawable != null -> {
@@ -452,44 +507,49 @@ fun HighResImagePage(
             overview != null -> {
                 val ov = overview!!
                 val hasTiles = visibleTiles.isNotEmpty()
-                if (!hasTiles) {
-                    Image(
-                        bitmap = ov.bitmap.asImageBitmap(),
-                        contentDescription = displayName,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offsetX,
-                                translationY = offsetY
-                            )
-                    )
-                } else {
-                    val (dispW, dispH) = dispSize
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val fitScale = minOf(size.width / dispW.toFloat(), size.height / dispH.toFloat())
-                        val drawnW = dispW * fitScale * scale
-                        val drawnH = dispH * fitScale * scale
-                        val left = (size.width - drawnW) / 2f + offsetX
-                        val top = (size.height - drawnH) / 2f + offsetY
-                        drawImage(
-                            image = ov.bitmap.asImageBitmap(),
-                            dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-                            dstSize = IntSize(drawnW.roundToInt().coerceAtLeast(1), drawnH.roundToInt().coerceAtLeast(1))
+                if (!ov.bitmap.isRecycled) {
+                    if (!hasTiles) {
+                        Image(
+                            bitmap = ov.bitmap.asImageBitmap(),
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offsetX,
+                                    translationY = offsetY
+                                )
                         )
-                        val totalScale = fitScale * scale
-                        visibleTiles.values.forEach { (bmp, dRect) ->
-                            val tLeft = left + dRect.left * totalScale
-                            val tTop = top + dRect.top * totalScale
-                            val tW = dRect.width * totalScale
-                            val tH = dRect.height * totalScale
+                    } else {
+                        val (dispW, dispH) = dispSize
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            if (ov.bitmap.isRecycled) return@Canvas
+                            val fitScale = minOf(size.width / dispW.toFloat(), size.height / dispH.toFloat())
+                            val drawnW = dispW * fitScale * scale
+                            val drawnH = dispH * fitScale * scale
+                            val left = (size.width - drawnW) / 2f + offsetX
+                            val top = (size.height - drawnH) / 2f + offsetY
                             drawImage(
-                                image = bmp.asImageBitmap(),
-                                dstOffset = IntOffset(tLeft.roundToInt(), tTop.roundToInt()),
-                                dstSize = IntSize(tW.roundToInt().coerceAtLeast(1), tH.roundToInt().coerceAtLeast(1))
+                                image = ov.bitmap.asImageBitmap(),
+                                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                dstSize = IntSize(drawnW.roundToInt().coerceAtLeast(1), drawnH.roundToInt().coerceAtLeast(1))
                             )
+                            val totalScale = fitScale * scale
+                            visibleTiles.values.forEach { (bmp, dRect) ->
+                                if (!bmp.isRecycled) {
+                                    val tLeft = left + dRect.left * totalScale
+                                    val tTop = top + dRect.top * totalScale
+                                    val tW = dRect.width * totalScale
+                                    val tH = dRect.height * totalScale
+                                    drawImage(
+                                        image = bmp.asImageBitmap(),
+                                        dstOffset = IntOffset(tLeft.roundToInt(), tTop.roundToInt()),
+                                        dstSize = IntSize(tW.roundToInt().coerceAtLeast(1), tH.roundToInt().coerceAtLeast(1))
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -498,31 +558,187 @@ fun HighResImagePage(
     }
 }
 
-private fun openInputStreamFor(context: Context, source: String, isContentUri: Boolean): InputStream? =
-    if (isContentUri) context.contentResolver.openInputStream(Uri.parse(source))
-    else FileInputStream(File(source))
-
-private fun tryDecodeAnimated(context: Context, source: String, isContentUri: Boolean): AnimatedImageDrawable? =
-    runCatching {
-        val imgSource = if (isContentUri) {
-            ImageDecoder.createSource(context.contentResolver, Uri.parse(source))
-        } else {
-            ImageDecoder.createSource(File(source))
+private fun releaseHolderAsync(holder: RegionDecoderHolder, mutex: Mutex) {
+    CoroutineScope(Dispatchers.IO).launch {
+        mutex.withLock {
+            runCatching { holder.decoder.recycle() }
+            runCatching { holder.pfd?.close() }
         }
-        val drawable = ImageDecoder.decodeDrawable(imgSource) { decoder, _, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        }
-        drawable as? AnimatedImageDrawable
-    }.getOrNull()
+    }
+}
 
-private fun readExifTransform(context: Context, source: String, isContentUri: Boolean): ExifTransform {
+private fun loadImageResilient(
+    context: Context,
+    source: ImageSourceDescriptor,
+    displayName: String,
+    overviewMaxDim: Int,
+    fallbackMaxDim: Int,
+    maxRecoveryBufferBytes: Int
+): LoadOutcome {
+    if (!source.isAllowed) {
+        return LoadOutcome(failure = ImageDecodeFailure.RESTRICTED_PATH)
+    }
+    val localFile = source.localFilePath?.let { File(it) }
+    if (!source.isContentUri) {
+        if (localFile == null || !localFile.exists() || !localFile.isFile) {
+            return LoadOutcome(failure = ImageDecodeFailure.NOT_FOUND)
+        }
+        if (!localFile.canRead()) {
+            return LoadOutcome(failure = ImageDecodeFailure.PERMISSION_DENIED)
+        }
+        if (localFile.length() == 0L) {
+            return LoadOutcome(failure = ImageDecodeFailure.CORRUPT_OR_UNSUPPORTED)
+        }
+    }
+
+    // 1. Sniff real magic bytes (catches misidentified/renamed JPEGs, HEIF, AVIF, animated WebP/GIF)
+    val header = ByteArray(ImageFormatSniffer.HEADER_SNIFF_BYTES)
+    var sawSecurityError = false
+    var sawNotFound = false
+    val headerLen = try {
+        openInputStreamFor(context, source, localFile)?.use { it.read(header) } ?: -1
+    } catch (_: SecurityException) {
+        sawSecurityError = true; -1
+    } catch (_: FileNotFoundException) {
+        sawNotFound = true; -1
+    } catch (_: Throwable) {
+        -1
+    }
+    if (sawSecurityError) return LoadOutcome(failure = ImageDecodeFailure.PERMISSION_DENIED)
+    if (sawNotFound) return LoadOutcome(failure = ImageDecodeFailure.NOT_FOUND)
+
+    val sniffedFormat = if (headerLen > 0) ImageFormatSniffer.sniffFormat(header, headerLen) else ImageFormat.UNKNOWN
+    if (sniffedFormat == ImageFormat.SVG) {
+        return LoadOutcome(failure = ImageDecodeFailure.CORRUPT_OR_UNSUPPORTED)
+    }
+    val fileSize = localFile?.length() ?: -1L
+    if (ImageFormatSniffer.isLikelyCorruptHeader(sniffedFormat, fileSize)) {
+        return LoadOutcome(failure = ImageDecodeFailure.CORRUPT_OR_UNSUPPORTED)
+    }
+
+    // 2. Animated GIF / WebP check (even if misnamed .jpg)
+    if (ImageFormatSniffer.mightBeAnimated(sniffedFormat, header, displayName, headerLen.coerceAtLeast(0))) {
+        val anim = tryDecodeAnimated(context, source, localFile)
+        if (anim != null) {
+            return LoadOutcome(animated = anim)
+        }
+    }
+
+    // 3. Read EXIF orientation safely
+    val exifTransform = readExifTransformSafe(context, source, localFile)
+
+    // 4. Multi-stage overview decode fallback chain
+    val strategies = ImageFormatSniffer.planDecodeFallbackOrder(sniffedFormat, source.isContentUri)
+    var sawOom = false
+    var overview: DecodedOverview? = null
+
+    for (strategy in strategies) {
+        val attemptMax = if (strategy == DecodeStrategy.BITMAP_FACTORY_RGB565_RETRY) fallbackMaxDim else overviewMaxDim
+        val decoded = when (strategy) {
+            DecodeStrategy.BITMAP_FACTORY_FILE -> localFile?.let {
+                tryDecodeBitmapFactoryFile(it.absolutePath, attemptMax, Bitmap.Config.ARGB_8888, exifTransform, 1) { sawOom = true }
+            }
+            DecodeStrategy.BITMAP_FACTORY_FD -> if (source.isContentUri) {
+                tryDecodeBitmapFactoryFd(context, source.normalizedSource, attemptMax, Bitmap.Config.ARGB_8888, exifTransform, 1) { sawOom = true }
+            } else null
+            DecodeStrategy.BITMAP_FACTORY_STREAM -> if (source.isContentUri) {
+                tryDecodeBitmapFactoryStream(context, source.normalizedSource, attemptMax, Bitmap.Config.ARGB_8888, exifTransform, 1) { sawOom = true }
+            } else null
+            DecodeStrategy.BITMAP_FACTORY_RGB565_RETRY -> {
+                if (source.isContentUri) {
+                    tryDecodeBitmapFactoryFd(context, source.normalizedSource, attemptMax, Bitmap.Config.RGB_565, exifTransform, 2) { sawOom = true }
+                        ?: tryDecodeBitmapFactoryStream(context, source.normalizedSource, attemptMax, Bitmap.Config.RGB_565, exifTransform, 2) { sawOom = true }
+                } else {
+                    localFile?.let {
+                        tryDecodeBitmapFactoryFile(it.absolutePath, attemptMax, Bitmap.Config.RGB_565, exifTransform, 2) { sawOom = true }
+                    }
+                }
+            }
+            DecodeStrategy.IMAGE_DECODER_SW -> {
+                val effectiveExif = ImageFormatSniffer.planExifRotationToApply(strategy, exifTransform)
+                tryDecodeImageDecoder(context, source, localFile, fallbackMaxDim, effectiveExif) { sawOom = true }
+            }
+            DecodeStrategy.BYTE_BUFFER_RECOVER -> if (source.isContentUri) {
+                tryDecodeOneShotBuffer(context, source.normalizedSource, fallbackMaxDim, maxRecoveryBufferBytes) { sawOom = true }
+            } else null
+        }
+
+        if (decoded != null) {
+            overview = decoded
+            break
+        }
+    }
+
+    if (overview == null) {
+        return LoadOutcome(
+            failure = when {
+                sawOom -> ImageDecodeFailure.OUT_OF_MEMORY
+                sawSecurityError -> ImageDecodeFailure.PERMISSION_DENIED
+                sawNotFound -> ImageDecodeFailure.NOT_FOUND
+                else -> ImageDecodeFailure.CORRUPT_OR_UNSUPPORTED
+            }
+        )
+    }
+
+    // 5. Attach BitmapRegionDecoder ONLY for large images decoded cleanly via BitmapFactory
+    //    whose format supports region decoding (JPEG/PNG/WebP), ensuring EXIF coordinates align.
+    val regionHolder = if (
+        ImageFormatSniffer.shouldTryRegionDecoder(
+            srcWidth = overview.srcWidth,
+            srcHeight = overview.srcHeight,
+            overviewMaxDim = overviewMaxDim,
+            format = sniffedFormat,
+            decodedViaBitmapFactory = overview.decodedViaBitmapFactory
+        )
+    ) {
+        tryOpenRegionDecoder(context, source, localFile, overview.exifTransform)?.takeIf { holder ->
+            holder.srcWidth == overview.srcWidth && holder.srcHeight == overview.srcHeight
+        }
+    } else null
+
+    return LoadOutcome(overview = overview, regionHolder = regionHolder)
+}
+
+private fun openInputStreamFor(
+    context: Context,
+    source: ImageSourceDescriptor,
+    localFile: File?
+): InputStream? = if (source.isContentUri) {
+    context.contentResolver.openInputStream(Uri.parse(source.normalizedSource))
+} else {
+    localFile?.let { FileInputStream(it) }
+}
+
+private fun tryDecodeAnimated(
+    context: Context,
+    source: ImageSourceDescriptor,
+    localFile: File?
+): AnimatedImageDrawable? = runCatching {
+    val imgSource = if (source.isContentUri) {
+        ImageDecoder.createSource(context.contentResolver, Uri.parse(source.normalizedSource))
+    } else {
+        ImageDecoder.createSource(localFile ?: return null)
+    }
+    val drawable = ImageDecoder.decodeDrawable(imgSource) { decoder, _, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
+    drawable as? AnimatedImageDrawable
+}.getOrNull()
+
+private fun readExifTransformSafe(
+    context: Context,
+    source: ImageSourceDescriptor,
+    localFile: File?
+): ExifTransform {
     val tag = runCatching {
-        if (isContentUri) {
-            openInputStreamFor(context, source, true)?.use {
+        if (source.isContentUri) {
+            openInputStreamFor(context, source, localFile)?.use {
                 ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
             }
         } else {
-            ExifInterface(source).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            localFile?.absolutePath?.let {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
         }
     }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
     return ExifTransform.fromExifTag(tag)
@@ -530,14 +746,14 @@ private fun readExifTransform(context: Context, source: String, isContentUri: Bo
 
 private fun tryOpenRegionDecoder(
     context: Context,
-    source: String,
-    isContentUri: Boolean,
+    source: ImageSourceDescriptor,
+    localFile: File?,
     exifTransform: ExifTransform
 ): RegionDecoderHolder? = runCatching {
-    val pfd = if (isContentUri) {
-        context.contentResolver.openFileDescriptor(Uri.parse(source), "r")
+    val pfd = if (source.isContentUri) {
+        context.contentResolver.openFileDescriptor(Uri.parse(source.normalizedSource), "r")
     } else {
-        val f = File(source)
+        val f = localFile ?: return null
         if (!f.exists() || !f.isFile) null
         else ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     } ?: return null
@@ -548,7 +764,9 @@ private fun tryOpenRegionDecoder(
         } else {
             @Suppress("DEPRECATION")
             BitmapRegionDecoder.newInstance(pfd.fileDescriptor, false)
-        } ?: run {
+        }
+        if (decoder.width <= 0 || decoder.height <= 0) {
+            runCatching { decoder.recycle() }
             runCatching { pfd.close() }
             return null
         }
@@ -559,46 +777,213 @@ private fun tryOpenRegionDecoder(
     }
 }.getOrNull()
 
-private fun decodeSampledOverview(
-    context: Context,
-    source: String,
-    isContentUri: Boolean,
-    exifTransform: ExifTransform,
-    maxDim: Int
-): DecodedOverview? = runCatching {
+private fun tryDecodeBitmapFactoryFile(
+    path: String,
+    maxDim: Int,
+    config: Bitmap.Config,
+    exif: ExifTransform,
+    extraFactor: Int,
+    onOom: () -> Unit
+): DecodedOverview? = try {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    openInputStreamFor(context, source, isContentUri)?.use {
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null
+    else {
+        val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim, extraFactor)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = config
+        }
+        val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+        val oriented = applyExifTransformSafe(raw, exif)
+        DecodedOverview(oriented, bounds.outWidth, bounds.outHeight, exif, decodedViaBitmapFactory = true)
+    }
+} catch (_: OutOfMemoryError) {
+    onOom()
+    if (extraFactor < 4) {
+        tryDecodeBitmapFactoryFile(path, maxDim, Bitmap.Config.RGB_565, exif, extraFactor * 2, onOom)
+    } else null
+} catch (_: Throwable) {
+    null
+}
+
+private fun tryDecodeBitmapFactoryFd(
+    context: Context,
+    uriString: String,
+    maxDim: Int,
+    config: Bitmap.Config,
+    exif: ExifTransform,
+    extraFactor: Int,
+    onOom: () -> Unit
+): DecodedOverview? = try {
+    val pfd = context.contentResolver.openFileDescriptor(Uri.parse(uriString), "r") ?: return null
+    pfd.use { descriptor ->
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(descriptor.fileDescriptor, null, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim, extraFactor)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = config
+        }
+        val raw = BitmapFactory.decodeFileDescriptor(descriptor.fileDescriptor, null, opts) ?: return null
+        val oriented = applyExifTransformSafe(raw, exif)
+        DecodedOverview(oriented, bounds.outWidth, bounds.outHeight, exif, decodedViaBitmapFactory = true)
+    }
+} catch (_: OutOfMemoryError) {
+    onOom()
+    if (extraFactor < 4) {
+        tryDecodeBitmapFactoryFd(context, uriString, maxDim, Bitmap.Config.RGB_565, exif, extraFactor * 2, onOom)
+    } else null
+} catch (_: Throwable) {
+    null
+}
+
+private fun tryDecodeBitmapFactoryStream(
+    context: Context,
+    uriString: String,
+    maxDim: Int,
+    config: Bitmap.Config,
+    exif: ExifTransform,
+    extraFactor: Int,
+    onOom: () -> Unit
+): DecodedOverview? = try {
+    val uri = Uri.parse(uriString)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, bounds)
     } ?: return null
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    var sample = 1
-    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-        sample *= 2
-    }
+    val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim, extraFactor)
     val opts = BitmapFactory.Options().apply {
         inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inPreferredConfig = config
     }
-    val raw = openInputStreamFor(context, source, isContentUri)?.use {
+    val raw = context.contentResolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, opts)
     } ?: return null
-    val oriented = applyExifTransform(raw, exifTransform)
-    DecodedOverview(oriented, bounds.outWidth, bounds.outHeight, exifTransform)
-}.getOrNull()
+    val oriented = applyExifTransformSafe(raw, exif)
+    DecodedOverview(oriented, bounds.outWidth, bounds.outHeight, exif, decodedViaBitmapFactory = true)
+} catch (_: OutOfMemoryError) {
+    onOom()
+    if (extraFactor < 4) {
+        tryDecodeBitmapFactoryStream(context, uriString, maxDim, Bitmap.Config.RGB_565, exif, extraFactor * 2, onOom)
+    } else null
+} catch (_: Throwable) {
+    null
+}
 
-private fun applyExifTransform(raw: Bitmap, transform: ExifTransform): Bitmap {
+private fun tryDecodeImageDecoder(
+    context: Context,
+    source: ImageSourceDescriptor,
+    localFile: File?,
+    maxDim: Int,
+    exifToApply: ExifTransform,
+    onOom: () -> Unit
+): DecodedOverview? = try {
+    val imgSource = if (source.isContentUri) {
+        ImageDecoder.createSource(context.contentResolver, Uri.parse(source.normalizedSource))
+    } else {
+        ImageDecoder.createSource(localFile ?: return null)
+    }
+    var srcW = 0
+    var srcH = 0
+    val bmp = ImageDecoder.decodeBitmap(imgSource) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        srcW = info.size.width
+        srcH = info.size.height
+        val sample = ImageFormatSniffer.computeSafeSampleSize(srcW, srcH, maxDim)
+        if (sample > 1) decoder.setTargetSampleSize(sample)
+    }
+    val finalW = if (srcW > 0) srcW else bmp.width
+    val finalH = if (srcH > 0) srcH else bmp.height
+    val oriented = applyExifTransformSafe(bmp, exifToApply)
+    // ImageDecoder auto-applies EXIF orientation; mark exifTransform = NORMAL so display math matches.
+    DecodedOverview(oriented, finalW, finalH, ExifTransform.NORMAL, decodedViaBitmapFactory = false)
+} catch (_: OutOfMemoryError) {
+    onOom()
+    null
+} catch (_: Throwable) {
+    null
+}
+
+private fun tryDecodeOneShotBuffer(
+    context: Context,
+    uriString: String,
+    maxDim: Int,
+    maxBytes: Int,
+    onOom: () -> Unit
+): DecodedOverview? = try {
+    val bytes = context.contentResolver.openInputStream(Uri.parse(uriString))?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        var n: Int
+        while (input.read(buf).also { n = it } != -1) {
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        if (total == 0) null else out.toByteArray()
+    } ?: return null
+
+    val exifTag = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes))
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val exif = ExifTransform.fromExifTag(exifTag)
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+        val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (raw != null) {
+            val oriented = applyExifTransformSafe(raw, exif)
+            return DecodedOverview(oriented, bounds.outWidth, bounds.outHeight, exif, decodedViaBitmapFactory = false)
+        }
+    }
+
+    val imgSource = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+    var srcW = 0
+    var srcH = 0
+    val bmp = ImageDecoder.decodeBitmap(imgSource) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        srcW = info.size.width
+        srcH = info.size.height
+        val sample = ImageFormatSniffer.computeSafeSampleSize(srcW, srcH, maxDim)
+        if (sample > 1) decoder.setTargetSampleSize(sample)
+    }
+    DecodedOverview(bmp, srcW.takeIf { it > 0 } ?: bmp.width, srcH.takeIf { it > 0 } ?: bmp.height, ExifTransform.NORMAL, decodedViaBitmapFactory = false)
+} catch (_: OutOfMemoryError) {
+    onOom()
+    null
+} catch (_: Throwable) {
+    null
+}
+
+private fun applyExifTransformSafe(raw: Bitmap, transform: ExifTransform): Bitmap {
     if (transform == ExifTransform.NORMAL) return raw
-    val matrix = Matrix()
-    if (transform.flipHorizontal) {
-        matrix.postScale(-1f, 1f)
+    return try {
+        val matrix = Matrix()
+        if (transform.flipHorizontal) {
+            matrix.postScale(-1f, 1f)
+        }
+        if (transform.rotationDegrees != 0) {
+            matrix.postRotate(transform.rotationDegrees.toFloat())
+        }
+        val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (transformed !== raw) {
+            raw.recycle()
+        }
+        transformed
+    } catch (_: Throwable) {
+        raw
     }
-    if (transform.rotationDegrees != 0) {
-        matrix.postRotate(transform.rotationDegrees.toFloat())
-    }
-    val transformed = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-    if (transformed !== raw) {
-        raw.recycle()
-    }
-    return transformed
 }

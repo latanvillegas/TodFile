@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.app.ActivityManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
@@ -36,13 +37,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -90,6 +95,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -104,27 +110,79 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.core.fs.ActiveFileTracker
+import com.example.core.fs.AudioDspProfile
+import com.example.core.fs.AudioDspRuntimeStatus
+import com.example.core.fs.AudioDspScope
+import com.example.core.fs.CustomAudioPreset
 import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.ImageFormatSniffer
+import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.MediaSourceGuard
 import com.example.core.fs.RepeatMode
+import com.example.core.fs.SleepTimerMode
+import com.example.ui.components.AudioDspDialog
+import com.example.ui.components.SleepTimerDialog
+import com.example.data.ExternalUriResolver
 import com.example.data.FileOpErrorMapper
 import com.example.data.MediaThumbnailLoader
 import com.example.service.AudioPlaybackState
 import com.example.ui.components.EncoreEqualizerBars
 import com.example.ui.components.HyperOsSquircleBadge
 import com.example.ui.components.extractVibrantAccent
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import com.example.core.fs.ArchiveFormat
+import com.example.core.fs.BoundedUndoStack
+import com.example.core.fs.ConflictAction
+import com.example.core.fs.FileSnapshot
+import com.example.core.fs.LineEnding
+import com.example.core.fs.SortOrder
+import com.example.core.fs.SyntaxTokenKind
+import com.example.core.fs.TextCodecHelper
+import com.example.core.fs.TextDocumentLoadResult
+import com.example.core.fs.TextEncodingOption
+import com.example.core.fs.ZipBrowserHelper
+import com.example.core.fs.ZipSortField
+import com.example.core.fs.StorageVolumeInfo
+import com.example.data.ExternalModificationException
+import com.example.data.LargeTextChunk
+import com.example.data.SparseLineEntry
+import com.example.ui.components.ArchiveExtractDestinationDialog
+import com.example.ui.components.PickerMode
+import com.example.ui.components.UniversalPickerDialog
+import com.example.ui.components.copyToClipboard
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
 import com.example.viewmodel.BrowserUiState
+import android.content.Intent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 @Composable
 fun ArchiveViewerScreen(
@@ -132,14 +190,44 @@ fun ArchiveViewerScreen(
     uiState: BrowserUiState,
     onBack: () -> Unit,
     onExtract: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExtractTo: (destinationDir: File, selectedPaths: Set<String>, conflictAction: ConflictAction) -> Unit = { dest, _, _ ->
+        val parent = File(archivePath).parentFile
+        onExtract(parent != null && dest.absolutePath != parent.absolutePath)
+    },
+    onOpenEntry: (String) -> Unit = {},
+    bookmarks: List<String> = emptyList(),
+    recentPaths: List<String> = emptyList()
 ) {
     val ext = LocalTodFilesColors.current
-    val archiveFile = File(archivePath)
+    val archiveFile = remember(archivePath) { File(archivePath) }
+    val format = uiState.archiveFormat
+    var currentFolder by remember(archivePath) { mutableStateOf("") }
+    var searchOpen by remember(archivePath) { mutableStateOf(false) }
+    var searchQuery by remember(archivePath) { mutableStateOf("") }
+    var sortField by remember { mutableStateOf(ZipSortField.NAME) }
+    var sortOrder by remember { mutableStateOf(SortOrder.ASC) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var selectedEntries by remember(archivePath) { mutableStateOf<Set<String>>(emptySet()) }
+    var showExtractDialog by remember { mutableStateOf(false) }
+
     DisposableEffect(archivePath) {
         val key = ActiveFileTracker.acquire(archivePath)
         onDispose { ActiveFileTracker.release(key) }
     }
+
+    BackHandler(enabled = selectedEntries.isNotEmpty() || currentFolder.isNotEmpty() || searchOpen) {
+        when {
+            selectedEntries.isNotEmpty() -> selectedEntries = emptySet()
+            searchOpen -> { searchOpen = false; searchQuery = "" }
+            currentFolder.isNotEmpty() -> currentFolder = ZipBrowserHelper.parentFolder(currentFolder)
+        }
+    }
+
+    val nodes = remember(uiState.archiveEntries, currentFolder, searchQuery, sortField, sortOrder) {
+        ZipBrowserHelper.listVirtualFolder(uiState.archiveEntries, currentFolder, searchQuery, sortField, sortOrder)
+    }
+    val breadcrumbs = remember(currentFolder) { ZipBrowserHelper.breadcrumbs(currentFolder) }
 
     Column(
         modifier = modifier
@@ -150,76 +238,242 @@ fun ArchiveViewerScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 4.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = {
+                if (selectedEntries.isNotEmpty()) selectedEntries = emptySet()
+                else if (currentFolder.isNotEmpty()) currentFolder = ZipBrowserHelper.parentFolder(currentFolder)
+                else onBack()
+            }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(archiveFile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    pluralStringResource(R.plurals.entry_count, uiState.archiveEntries.size, uiState.archiveEntries.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.mutedText
-                )
+                val subtitle = buildString {
+                    if (format != ArchiveFormat.UNKNOWN) append(format.displayLabel).append(" · ")
+                    if (format.canList) {
+                        append(pluralStringResource(R.plurals.entry_count, uiState.archiveEntries.size, uiState.archiveEntries.size))
+                    } else {
+                        append(FileTypeClassifier.formatBytes(archiveFile.length()))
+                    }
+                }
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+            }
+            if (format.canList) {
+                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
+                    Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, contentDescription = stringResource(R.string.editor_find))
+                }
+                Box {
+                    IconButton(onClick = { sortMenuExpanded = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
+                    }
+                    DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
+                        listOf(
+                            ZipSortField.NAME to R.string.sort_name,
+                            ZipSortField.SIZE to R.string.sort_size,
+                            ZipSortField.COMPRESSED_SIZE to R.string.archive_sort_compressed,
+                            ZipSortField.DATE to R.string.sort_date,
+                            ZipSortField.RATIO to R.string.archive_sort_ratio
+                        ).forEach { (field, labelRes) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(labelRes) + if (sortField == field) (if (sortOrder == SortOrder.ASC) " ↑" else " ↓") else ""
+                                    )
+                                },
+                                onClick = {
+                                    if (sortField == field) sortOrder = if (sortOrder == SortOrder.ASC) SortOrder.DESC else SortOrder.ASC
+                                    else { sortField = field; sortOrder = SortOrder.ASC }
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
         HorizontalDivider(thickness = 1.dp, color = ext.border)
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth().padding(14.dp)
-        ) {
-            Button(
-                onClick = { onExtract(false) },
+        if (searchOpen && format.canList) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(stringResource(R.string.archive_search_hint)) },
+                singleLine = true,
                 shape = TodFilesRadius.Pill,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.action_extract_here))
-            }
-            OutlinedButton(
-                onClick = { onExtract(true) },
-                shape = TodFilesRadius.Pill,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(stringResource(R.string.action_extract_folder), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
         }
-        HorizontalDivider(thickness = 1.dp, color = ext.border)
+
+        if (format.canList && !searchOpen) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (breadcrumbs.isEmpty()) FontWeight.Bold else FontWeight.Normal
+                    ),
+                    color = if (breadcrumbs.isEmpty()) TodFilesColors.SettingsTeal else ext.mutedText,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { currentFolder = "" }.padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+                breadcrumbs.forEachIndexed { idx, (label, full) ->
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = ext.mutedText, modifier = Modifier.size(16.dp))
+                    val isLast = idx == breadcrumbs.lastIndex
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal),
+                        color = if (isLast) TodFilesColors.SettingsTeal else ext.mutedText,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { currentFolder = full }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
+
+        if (format.canExtract) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(12.dp)
+            ) {
+                Button(
+                    onClick = { showExtractDialog = true },
+                    shape = TodFilesRadius.Pill,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (selectedEntries.isNotEmpty()) stringResource(R.string.archive_extract_selected, selectedEntries.size)
+                        else stringResource(R.string.archive_extract_btn),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (format.canList && selectedEntries.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { selectedEntries = emptySet() },
+                        shape = TodFilesRadius.Pill
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onExtract(true) },
+                        shape = TodFilesRadius.Pill,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.action_extract_folder), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 uiState.archiveError != null -> Text(uiState.archiveError, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(24.dp))
-                uiState.archiveEntries.isEmpty() -> Text(stringResource(R.string.archive_empty), color = ext.mutedText, modifier = Modifier.align(Alignment.Center))
+                !format.canExtract && format != ArchiveFormat.UNKNOWN -> Text(
+                    text = stringResource(R.string.archive_unsupported_format, format.displayLabel),
+                    color = TodFilesColors.FolderAmber,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
+                )
+                format == ArchiveFormat.GZIP -> Text(
+                    text = stringResource(R.string.archive_gzip_notice),
+                    color = ext.mutedText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
+                )
+                nodes.isEmpty() -> Text(stringResource(R.string.archive_empty), color = ext.mutedText, modifier = Modifier.align(Alignment.Center))
                 else -> LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
-                    items(uiState.archiveEntries, key = { it.name }) { entry ->
+                    items(nodes, key = { it.fullPath }) { node ->
+                        val isSelected = node.fullPath in selectedEntries
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                                .clickable {
+                                    if (selectedEntries.isNotEmpty()) {
+                                        selectedEntries = if (isSelected) selectedEntries - node.fullPath else selectedEntries + node.fullPath
+                                    } else if (node.isDirectory) {
+                                        currentFolder = node.fullPath.trimEnd('/')
+                                    } else {
+                                        onOpenEntry(node.fullPath)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             HyperOsSquircleBadge(
-                                icon = if (entry.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                color = if (entry.isDirectory) TodFilesColors.FolderAmber else TodFilesColors.CategoryArchives,
+                                icon = if (node.isDirectory) Icons.Filled.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                                color = if (node.isDirectory) TodFilesColors.FolderAmber else TodFilesColors.CategoryArchives,
                                 contentDescription = null,
                                 size = 40.dp
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (!entry.isDirectory) {
-                                    Text(
-                                        text = "${FileTypeClassifier.formatBytes(entry.size)}  →  ${FileTypeClassifier.formatBytes(entry.compressedSize)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.mutedText
-                                    )
+                                Text(node.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val metaText = buildString {
+                                    if (!node.isDirectory) {
+                                        if (node.extension.isNotEmpty()) append(node.extension.uppercase()).append(" · ")
+                                        append(FileTypeClassifier.formatBytes(node.size))
+                                        append(" → ")
+                                        append(FileTypeClassifier.formatBytes(node.compressedSize))
+                                        if (node.size > 0L) append(" (").append(node.compressionRatioPercent).append("%)")
+                                    } else if (node.size > 0L) {
+                                        append(FileTypeClassifier.formatBytes(node.size))
+                                    }
+                                    if (node.lastModified > 0L) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(FileTypeClassifier.formatDate(node.lastModified))
+                                    }
                                 }
+                                if (metaText.isNotEmpty()) {
+                                    Text(metaText, style = MaterialTheme.typography.labelSmall, color = ext.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    selectedEntries = if (isSelected) selectedEntries - node.fullPath else selectedEntries + node.fullPath
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                    contentDescription = stringResource(if (isSelected) R.string.cd_selected else R.string.cd_not_selected),
+                                    tint = if (isSelected) TodFilesColors.SettingsTeal else ext.mutedText,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showExtractDialog) {
+        ArchiveExtractDestinationDialog(
+            defaultParentDir = archiveFile.parent ?: archiveFile.absolutePath,
+            subfolderName = archiveFile.nameWithoutExtension
+                .removeSuffix(".tar")
+                .ifBlank { "extracted" },
+            selectedCount = selectedEntries.size,
+            volumes = uiState.volumes,
+            bookmarks = bookmarks,
+            recentPaths = recentPaths,
+            onDismiss = { showExtractDialog = false },
+            onConfirm = { dest, conflict ->
+                showExtractDialog = false
+                val picked = selectedEntries
+                selectedEntries = emptySet()
+                onExtractTo(dest, picked, conflict)
+            }
+        )
     }
 }
 
@@ -230,10 +484,14 @@ fun ImageViewerScreen(
     onBack: () -> Unit,
     onShare: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onOpenExternal: (String) -> Unit = {}
+    onOpenExternal: (String) -> Unit = {},
+    slideshowIntervalSec: Int = 4,
+    slideshowShuffle: Boolean = false,
+    slideshowRepeat: Boolean = true
 ) {
     if (paths.isEmpty()) return
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val safeInitial = initialIndex.coerceIn(0, paths.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { paths.size })
@@ -241,20 +499,74 @@ fun ImageViewerScreen(
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
     }
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
+    var isSlideshowPlaying by remember { mutableStateOf(false) }
+    var visualRotationDeg by remember(pagerState.currentPage) { mutableIntStateOf(0) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var infoDimensions by remember { mutableStateOf<String?>(null) }
 
     val currentIndex = pagerState.currentPage.coerceIn(0, paths.lastIndex)
     val currentPath = paths[currentIndex]
-    val isContentUri = currentPath.startsWith("content://")
-    val displayName = remember(currentPath) {
-        if (isContentUri) {
-            Uri.parse(currentPath).lastPathSegment?.substringAfterLast('/') ?: currentPath
+    val currentSource = remember(currentPath) { ImageFormatSniffer.classifySource(currentPath) }
+    val isContentUri = currentSource.isContentUri
+    val fallbackDisplayName = remember(currentSource) {
+        if (currentSource.isContentUri) {
+            Uri.parse(currentSource.normalizedSource).lastPathSegment?.substringAfterLast('/') ?: currentPath
         } else {
-            File(currentPath).name
+            File(currentSource.localFilePath ?: currentPath).name
+        }
+    }
+    var displayName by remember(currentPath) { mutableStateOf(fallbackDisplayName) }
+    LaunchedEffect(currentPath) {
+        if (currentSource.isContentUri) {
+            val resolved = withContext(Dispatchers.IO) {
+                ExternalUriResolver.queryMeta(context, Uri.parse(currentSource.normalizedSource), null).displayName
+            }
+            if (resolved.isNotBlank()) displayName = resolved
+        } else {
+            displayName = fallbackDisplayName
         }
     }
 
     LaunchedEffect(currentIndex) {
         isCurrentPageZoomed = false
+    }
+
+    // Stop slideshow automatically when screen pauses or disposes (energy discipline)
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE ||
+                event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+            ) {
+                isSlideshowPlaying = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            isSlideshowPlaying = false
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(isSlideshowPlaying, paths.size, slideshowIntervalSec, slideshowShuffle, slideshowRepeat) {
+        if (!isSlideshowPlaying || paths.size <= 1) return@LaunchedEffect
+        val delayMs = slideshowIntervalSec.coerceIn(2, 15) * 1000L
+        while (isSlideshowPlaying) {
+            kotlinx.coroutines.delay(delayMs)
+            if (!isSlideshowPlaying) break
+            val cur = pagerState.currentPage
+            val next = if (slideshowShuffle) {
+                val candidates = paths.indices.filter { it != cur }
+                if (candidates.isEmpty()) cur else candidates.random()
+            } else if (cur < paths.lastIndex) {
+                cur + 1
+            } else if (slideshowRepeat) {
+                0
+            } else {
+                isSlideshowPlaying = false
+                break
+            }
+            pagerState.animateScrollToPage(next)
+        }
     }
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
@@ -266,11 +578,13 @@ fun ImageViewerScreen(
             modifier = Modifier.fillMaxSize()
         ) { pageIdx ->
             val pagePath = paths[pageIdx]
-            val pageName = remember(pagePath) {
-                if (pagePath.startsWith("content://")) {
-                    Uri.parse(pagePath).lastPathSegment?.substringAfterLast('/') ?: pagePath
+            val pageSource = remember(pagePath) { ImageFormatSniffer.classifySource(pagePath) }
+            val pageName = remember(pageSource, displayName, pageIdx, currentIndex) {
+                if (pageIdx == currentIndex) displayName
+                else if (pageSource.isContentUri) {
+                    Uri.parse(pageSource.normalizedSource).lastPathSegment?.substringAfterLast('/') ?: pagePath
                 } else {
-                    File(pagePath).name
+                    File(pageSource.localFilePath ?: pagePath).name
                 }
             }
             HighResImagePage(
@@ -283,7 +597,13 @@ fun ImageViewerScreen(
                     }
                 },
                 onOpenExternal = onOpenExternal,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (pageIdx == pagerState.currentPage) {
+                            rotationZ = visualRotationDeg.toFloat()
+                        }
+                    }
             )
         }
 
@@ -308,6 +628,33 @@ fun ImageViewerScreen(
                     Text("${currentIndex + 1} / ${paths.size}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
                 }
             }
+            IconButton(onClick = { visualRotationDeg = (visualRotationDeg + 90) % 360 }) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                    contentDescription = stringResource(R.string.image_rotate_visual),
+                    tint = if (visualRotationDeg != 0) TodFilesColors.SettingsTeal else Color.White
+                )
+            }
+            IconButton(onClick = {
+                showInfoDialog = true
+                scope.launch {
+                    infoDimensions = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            if (currentSource.isContentUri) {
+                                context.contentResolver.openInputStream(Uri.parse(currentSource.normalizedSource))?.use {
+                                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                                }
+                            } else {
+                                android.graphics.BitmapFactory.decodeFile(currentSource.localFilePath ?: currentPath, opts)
+                            }
+                            if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
+                        }.getOrNull()
+                    }
+                }
+            }) {
+                Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.action_properties), tint = Color.White)
+            }
             IconButton(onClick = { onOpenExternal(currentPath) }) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
             }
@@ -320,7 +667,8 @@ fun ImageViewerScreen(
 
         if (paths.size > 1) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 22.dp)
@@ -335,6 +683,14 @@ fun ImageViewerScreen(
                 ) {
                     Icon(Icons.Filled.ChevronLeft, contentDescription = stringResource(R.string.cd_previous), tint = if (currentIndex > 0) Color.White else Color.Gray, modifier = Modifier.size(30.dp))
                 }
+                IconButton(onClick = { isSlideshowPlaying = !isSlideshowPlaying }) {
+                    Icon(
+                        imageVector = if (isSlideshowPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = stringResource(R.string.slideshow_toggle),
+                        tint = if (isSlideshowPlaying) TodFilesColors.SettingsTeal else Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
                 IconButton(
                     enabled = currentIndex < paths.lastIndex,
                     onClick = { scope.launch { pagerState.animateScrollToPage((currentIndex + 1).coerceAtMost(paths.lastIndex)) } }
@@ -343,6 +699,49 @@ fun ImageViewerScreen(
                 }
             }
         }
+    }
+
+    if (showInfoDialog) {
+        val localFile = remember(currentSource) {
+            if (currentSource.isContentUri) null else File(currentSource.localFilePath ?: currentPath)
+        }
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_properties)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(displayName, style = MaterialTheme.typography.titleSmall)
+                    infoDimensions?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    if (localFile != null && localFile.exists()) {
+                        Text(
+                            FileTypeClassifier.formatBytes(localFile.length()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        currentPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalTodFilesColors.current.mutedText,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (visualRotationDeg != 0) {
+                        Text(
+                            stringResource(R.string.image_rotation_temp_note, visualRotationDeg),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TodFilesColors.FolderAmber
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) { Text(stringResource(R.string.action_close)) }
+            }
+        )
     }
 }
 
@@ -365,22 +764,48 @@ fun AudioPlayerScreen(
     onPlayQueueItem: (Int) -> Unit,
     onRegisterProgressConsumer: () -> Unit,
     onUnregisterProgressConsumer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    efficiencyMode: MediaEfficiencyMode = MediaEfficiencyMode.ORIGINAL,
+    musicDspProfile: AudioDspProfile = AudioDspProfile(enabled = false),
+    dspStatus: AudioDspRuntimeStatus = AudioDspRuntimeStatus(),
+    customMusicPresets: List<CustomAudioPreset> = emptyList(),
+    onChangeEfficiencyMode: (MediaEfficiencyMode) -> Unit = {},
+    onSaveMusicDspProfile: (AudioDspProfile) -> Unit = {},
+    onResetMusicDspProfile: () -> Unit = {},
+    onSaveCustomMusicPreset: (String, AudioDspProfile) -> Unit = { _, _ -> },
+    onRenameCustomMusicPreset: (String, String) -> Unit = { _, _ -> },
+    onDeleteCustomMusicPreset: (String) -> Unit = {},
+    onSetSleepTimer: (SleepTimerMode, Int) -> Unit = { _, _ -> },
+    onCancelSleepTimer: () -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
-    var artwork by remember(audio.currentPath) { mutableStateOf<Bitmap?>(null) }
+    var artwork by remember(audio.currentPath, audio.artworkKey) { mutableStateOf<Bitmap?>(null) }
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
+    var showDspDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onRegisterProgressConsumer()
         onDispose { onUnregisterProgressConsumer() }
     }
 
-    LaunchedEffect(audio.currentPath) {
-        val p = audio.currentPath
-        artwork = if (p != null) MediaThumbnailLoader.loadAudioArtwork(p, context) else null
+    LaunchedEffect(audio.currentPath, audio.artworkKey) {
+        val targetPath = audio.currentPath
+        val targetKey = audio.artworkKey
+        val bytes = audio.artworkBytes
+        val loaded = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            }
+        } else {
+            targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 512) }
+        }
+        if (audio.currentPath == targetPath && audio.artworkKey == targetKey) {
+            artwork = loaded
+        }
     }
 
     val rawAccent = remember(artwork) { extractVibrantAccent(artwork, TodFilesColors.EncoreTeal) }
@@ -427,6 +852,20 @@ fun AudioPlayerScreen(
                         EncoreEqualizerBars(color = accent, isPlaying = true, barHeight = 10.dp)
                     }
                 }
+                IconButton(onClick = { showDspDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.Equalizer,
+                        contentDescription = stringResource(R.string.dsp_title_music),
+                        tint = if (dspStatus.effectiveEnabled) accent else MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                IconButton(onClick = { showSleepDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.Bedtime,
+                        contentDescription = stringResource(R.string.sleep_timer_title),
+                        tint = if (audio.sleepTimerMode != SleepTimerMode.OFF) accent else MaterialTheme.colorScheme.onBackground
+                    )
+                }
                 IconButton(onClick = { showSpeedDialog = true }) {
                     Icon(
                         imageVector = Icons.Filled.Speed,
@@ -460,31 +899,15 @@ fun AudioPlayerScreen(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
                 LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    itemsIndexed(audio.queue) { idx, path ->
+                    itemsIndexed(audio.queue, key = { idx, path -> "$idx:$path" }) { idx, path ->
                         val current = idx == audio.currentIndex
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (current) accent.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { onPlayQueueItem(idx) }
-                                .padding(vertical = 12.dp, horizontal = 12.dp)
-                        ) {
-                            if (current) {
-                                EncoreEqualizerBars(color = accent, isPlaying = audio.isPlaying, barHeight = 14.dp)
-                            } else {
-                                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = ext.mutedText)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = audioDisplayTitle(path),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (current) accent else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        QueueTrackRow(
+                            path = path,
+                            isCurrent = current,
+                            isPlaying = audio.isPlaying,
+                            accent = accent,
+                            onClick = { onPlayQueueItem(idx) }
+                        )
                     }
                 }
             } else {
@@ -632,6 +1055,105 @@ fun AudioPlayerScreen(
             }
         )
     }
+
+    if (showDspDialog) {
+        AudioDspDialog(
+            scope = AudioDspScope.MUSIC,
+            profile = musicDspProfile,
+            efficiencyMode = efficiencyMode,
+            runtimeStatus = dspStatus,
+            customPresets = customMusicPresets,
+            accentColor = accent,
+            audioSessionId = audio.audioSessionId,
+            onChangeEfficiencyMode = onChangeEfficiencyMode,
+            onLivePreview = { /* Music DSP commits directly to service on release to avoid IPC spam */ },
+            onCommitProfile = onSaveMusicDspProfile,
+            onResetProfile = onResetMusicDspProfile,
+            onSaveCustomPreset = onSaveCustomMusicPreset,
+            onRenameCustomPreset = onRenameCustomMusicPreset,
+            onDeleteCustomPreset = onDeleteCustomMusicPreset,
+            onNotify = onNotify,
+            onDismiss = { showDspDialog = false }
+        )
+    }
+
+    if (showSleepDialog) {
+        SleepTimerDialog(
+            currentMode = audio.sleepTimerMode,
+            remainingMs = audio.sleepTimerRemainingMs,
+            accentColor = accent,
+            onSelectMinutes = { mins -> onSetSleepTimer(SleepTimerMode.DURATION, mins) },
+            onSelectEndOfItem = { onSetSleepTimer(SleepTimerMode.END_OF_ITEM, 0) },
+            onCancel = onCancelSleepTimer,
+            onDismiss = { showSleepDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun QueueTrackRow(
+    path: String,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalTodFilesColors.current
+    var thumb by remember(path) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(path) {
+        val targetPath = path
+        val loaded = MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqSizePx = 128)
+        if (path == targetPath) {
+            thumb = loaded
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isCurrent) accent.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 10.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isCurrent) accent.copy(alpha = 0.2f) else ext.border.copy(alpha = 0.4f))
+        ) {
+            val active = thumb?.takeIf { !it.isRecycled }
+            if (active != null) {
+                Image(
+                    bitmap = active.asImageBitmap(),
+                    contentDescription = audioDisplayTitle(path),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isCurrent) {
+                EncoreEqualizerBars(color = accent, isPlaying = isPlaying, barHeight = 14.dp)
+            } else {
+                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = ext.mutedText, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = audioDisplayTitle(path),
+            style = MaterialTheme.typography.titleSmall,
+            color = if (isCurrent) accent else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (isCurrent && thumb != null) {
+            Spacer(Modifier.width(8.dp))
+            EncoreEqualizerBars(color = accent, isPlaying = isPlaying, barHeight = 12.dp)
+        }
+    }
 }
 
 @Composable
@@ -641,47 +1163,211 @@ fun TextEditorScreen(
     onSave: suspend (File, String) -> Result<Unit>,
     onNotify: (String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLoadDocument: (suspend (File, TextEncodingOption?) -> Result<TextDocumentLoadResult>)? = null,
+    onSaveDocument: (suspend (File, String, TextEncodingOption, LineEnding, FileSnapshot?, Boolean) -> Result<FileSnapshot>)? = null,
+    onOpenHexViewer: ((String) -> Unit)? = null,
+    onReadTextChunk: (suspend (File, Long, Int, TextEncodingOption?, Long?) -> Result<LargeTextChunk>)? = null,
+    onBuildSparseIndex: (suspend (File) -> Result<List<SparseLineEntry>>)? = null,
+    onSearchLargeText: (suspend (File, String, Long, TextEncodingOption) -> Result<Long?>)? = null,
+    volumes: List<StorageVolumeInfo> = emptyList(),
+    bookmarks: List<String> = emptyList(),
+    recentPaths: List<String> = emptyList()
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
     val file = remember(path) { File(path) }
     val scope = rememberCoroutineScope()
+    val undoStack = remember(path) { BoundedUndoStack(maxSteps = 50) }
+    val syntaxLanguage = remember(path) { TextCodecHelper.detectLanguage(file.name) }
+    val vScroll = rememberScrollState()
 
     var original by remember(path) { mutableStateOf("") }
     var text by remember(path) { mutableStateOf("") }
+    var encoding by remember(path) { mutableStateOf(TextEncodingOption.UTF_8) }
+    var lineEnding by remember(path) { mutableStateOf(LineEnding.LF) }
+    var snapshot by remember(path) { mutableStateOf<FileSnapshot?>(null) }
+    var isReadOnly by remember(path) { mutableStateOf(false) }
+    var isBinary by remember(path) { mutableStateOf(false) }
+    var isTruncated by remember(path) { mutableStateOf(false) }
+    var totalFileBytes by remember(path) { mutableLongStateOf(0L) }
     var isLoading by remember(path) { mutableStateOf(true) }
     var loadError by remember(path) { mutableStateOf<String?>(null) }
+
+    // P3 large text streaming state
+    var chunkOffset by remember(path) { mutableLongStateOf(0L) }
+    var chunkNextOffset by remember(path) { mutableLongStateOf(0L) }
+    var chunkPrevOffset by remember(path) { mutableLongStateOf(0L) }
+    var chunkLineStart by remember(path) { mutableStateOf<Long?>(1L) }
+    var sparseIndex by remember(path) { mutableStateOf<List<SparseLineEntry>>(emptyList()) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+    var jumpInput by remember { mutableStateOf("") }
+    var largeSearchJob by remember { mutableStateOf<Job?>(null) }
+    var isSearchingLarge by remember { mutableStateOf(false) }
+    var lastSearchOffset by remember(path) { mutableLongStateOf(-1L) }
+    var showSaveAsPicker by remember { mutableStateOf(false) }
+
     var showLineNumbers by remember { mutableStateOf(true) }
+    var wordWrap by remember { mutableStateOf(true) }
+    var fontSizeSp by remember { mutableIntStateOf(13) }
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
     var confirmDiscard by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
+    var showEncodingDialog by remember { mutableStateOf(false) }
+    var showSaveAsDialog by remember { mutableStateOf(false) }
+    var showGoToLineDialog by remember { mutableStateOf(false) }
+    var showExternalModWarning by remember { mutableStateOf(false) }
+    var saveAsPath by remember(path) { mutableStateOf(file.absolutePath) }
+    var goToLineInput by remember { mutableStateOf("") }
 
-    val isDirty = text != original
+    val isDirty = text != original && !isReadOnly
 
     DisposableEffect(path) {
         val key = ActiveFileTracker.acquire(path)
-        onDispose { ActiveFileTracker.release(key) }
+        onDispose {
+            largeSearchJob?.cancel()
+            ActiveFileTracker.release(key)
+        }
     }
 
     BackHandler(enabled = isDirty) {
         confirmDiscard = true
     }
 
-    LaunchedEffect(path) {
-        isLoading = true
-        onRead(file)
-            .onSuccess { original = it; text = it; loadError = null }
-            .onFailure { loadError = FileOpErrorMapper.toMessage(context, it) }
-        isLoading = false
+    fun loadChunkAt(targetOffset: Long, forced: TextEncodingOption? = encoding) {
+        val reader = onReadTextChunk ?: return
+        scope.launch {
+            isLoading = true
+            loadError = null
+            val knownLine = sparseIndex.firstOrNull { it.byteOffset == targetOffset }?.lineNumber
+            reader(file, targetOffset, 64 * 1024, forced, knownLine)
+                .onSuccess { chunk ->
+                    original = chunk.text
+                    text = chunk.text
+                    encoding = chunk.encoding
+                    totalFileBytes = chunk.totalBytes
+                    chunkOffset = chunk.byteOffset
+                    chunkNextOffset = chunk.nextByteOffset
+                    chunkPrevOffset = chunk.prevByteOffset
+                    chunkLineStart = chunk.lineNumberStart
+                    isTruncated = chunk.totalBytes > 64 * 1024L
+                    isReadOnly = true
+                    undoStack.clear()
+                    vScroll.scrollTo(0)
+                }
+                .onFailure { loadError = FileOpErrorMapper.toMessage(context, it) }
+            isLoading = false
+        }
     }
 
-    val savedMessage = stringResource(R.string.editor_saved)
-    val saveAction: () -> Unit = {
+    fun reload(forced: TextEncodingOption? = null) {
         scope.launch {
-            onSave(file, text)
-                .onSuccess { original = text; onNotify(savedMessage) }
-                .onFailure { onNotify(FileOpErrorMapper.toMessage(context, it)) }
+            isLoading = true
+            loadError = null
+            if (onLoadDocument != null) {
+                onLoadDocument(file, forced)
+                    .onSuccess { doc ->
+                        original = doc.text
+                        text = doc.text
+                        encoding = doc.encoding
+                        lineEnding = doc.lineEnding
+                        isBinary = doc.isBinary
+                        isReadOnly = doc.isReadOnly
+                        isTruncated = doc.isTruncated
+                        totalFileBytes = doc.totalBytes
+                        snapshot = doc.snapshot
+                        chunkOffset = 0L
+                        chunkNextOffset = doc.totalBytes
+                        chunkPrevOffset = 0L
+                        chunkLineStart = 1L
+                        undoStack.clear()
+                        if (doc.isTruncated && !doc.isBinary && onReadTextChunk != null) {
+                            isLoading = false
+                            loadChunkAt(0L, forced ?: doc.encoding)
+                            if (sparseIndex.isEmpty() && onBuildSparseIndex != null) {
+                                scope.launch {
+                                    onBuildSparseIndex(file).onSuccess { sparseIndex = it }
+                                }
+                            }
+                            return@launch
+                        }
+                    }
+                    .onFailure { loadError = FileOpErrorMapper.toMessage(context, it) }
+            } else {
+                onRead(file)
+                    .onSuccess {
+                        original = it
+                        text = it
+                        totalFileBytes = utf8ByteLength(it)
+                        snapshot = FileSnapshot(file.lastModified(), file.length())
+                        undoStack.clear()
+                    }
+                    .onFailure { loadError = FileOpErrorMapper.toMessage(context, it) }
+            }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(path) { reload() }
+
+    val savedMessage = stringResource(R.string.editor_saved)
+    val saveAction: (File, Boolean) -> Unit = { targetFile, force ->
+        scope.launch {
+            if (onSaveDocument != null) {
+                onSaveDocument(targetFile, text, encoding, lineEnding, if (targetFile == file) snapshot else null, force)
+                    .onSuccess { nextSnap ->
+                        if (targetFile == file) {
+                            original = text
+                            snapshot = nextSnap
+                        }
+                        onNotify(savedMessage)
+                    }
+                    .onFailure { err ->
+                        if (err is ExternalModificationException) {
+                            showExternalModWarning = true
+                        } else {
+                            onNotify(FileOpErrorMapper.toMessage(context, err))
+                        }
+                    }
+            } else {
+                onSave(targetFile, text)
+                    .onSuccess { original = text; onNotify(savedMessage) }
+                    .onFailure { onNotify(FileOpErrorMapper.toMessage(context, it)) }
+            }
+        }
+    }
+
+    val isDark = ext.isAmoledDark
+    val syntaxTransform = remember(syntaxLanguage, isDark, text.length > 60_000) {
+        if (syntaxLanguage == com.example.core.fs.SyntaxLanguage.PLAIN || text.length > 60_000) {
+            VisualTransformation.None
+        } else {
+            val kwColor = if (isDark) Color(0xFF7FD7FF) else Color(0xFF005FB8)
+            val strColor = if (isDark) Color(0xFFA3E6A1) else Color(0xFF217A3C)
+            val cmtColor = if (isDark) Color(0xFF7E8B99) else Color(0xFF6A737D)
+            val numColor = if (isDark) Color(0xFFFFC66D) else Color(0xFFB35E00)
+            val annColor = if (isDark) Color(0xFFD2A8FF) else Color(0xFF6F42C1)
+            VisualTransformation { input ->
+                val raw = input.text
+                val tokens = TextCodecHelper.tokenize(raw, syntaxLanguage)
+                val annotated = AnnotatedString.Builder(raw).apply {
+                    tokens.forEach { t ->
+                        val color = when (t.kind) {
+                            SyntaxTokenKind.KEYWORD -> kwColor
+                            SyntaxTokenKind.STRING -> strColor
+                            SyntaxTokenKind.COMMENT -> cmtColor
+                            SyntaxTokenKind.NUMBER -> numColor
+                            SyntaxTokenKind.ANNOTATION -> annColor
+                        }
+                        if (t.start >= 0 && t.end <= raw.length && t.start < t.end) {
+                            addStyle(SpanStyle(color = color), t.start, t.end)
+                        }
+                    }
+                }.toAnnotatedString()
+                TransformedText(annotated, OffsetMapping.Identity)
+            }
         }
     }
 
@@ -704,47 +1390,236 @@ fun TextEditorScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val byteCount = remember(text) { utf8ByteLength(text) }
-                Text(FileTypeClassifier.formatBytes(byteCount), style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+                val meta = buildString {
+                    append(encoding.label).append(" · ").append(lineEnding.label).append(" · ")
+                    append(FileTypeClassifier.formatBytes(if (totalFileBytes > 0L) totalFileBytes else utf8ByteLength(text)))
+                    if (isReadOnly) append(" · ").append("RO")
+                }
+                Text(meta, style = MaterialTheme.typography.labelSmall, color = ext.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = { showFind = !showFind }) {
-                Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.editor_find))
+            IconButton(
+                enabled = !isReadOnly && undoStack.canUndo(),
+                onClick = { undoStack.undo(text)?.let { text = it } }
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(R.string.editor_undo))
             }
-            IconButton(onClick = { showLineNumbers = !showLineNumbers }) {
-                Icon(
-                    Icons.Filled.FormatListNumbered,
-                    contentDescription = stringResource(R.string.editor_line_numbers),
-                    tint = if (showLineNumbers) MaterialTheme.colorScheme.primary else ext.mutedText
-                )
+            IconButton(
+                enabled = !isReadOnly && undoStack.canRedo(),
+                onClick = { undoStack.redo(text)?.let { text = it } }
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(R.string.editor_redo))
             }
-            IconButton(onClick = saveAction, enabled = isDirty) {
+            IconButton(onClick = { saveAction(file, false) }, enabled = isDirty) {
                 Icon(
                     Icons.Filled.Save,
                     contentDescription = stringResource(R.string.action_save),
                     tint = if (isDirty) MaterialTheme.colorScheme.primary else ext.mutedText
                 )
             }
+            Box {
+                IconButton(onClick = { showOverflow = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more))
+                }
+                DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_find_replace)) },
+                        leadingIcon = { Icon(Icons.Filled.FindReplace, contentDescription = null) },
+                        onClick = { showOverflow = false; showFind = !showFind }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_encoding_eol)) },
+                        onClick = { showOverflow = false; showEncodingDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_goto_line)) },
+                        onClick = { showOverflow = false; showGoToLineDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_line_numbers)) },
+                        leadingIcon = { Icon(Icons.Filled.FormatListNumbered, contentDescription = null) },
+                        onClick = { showOverflow = false; showLineNumbers = !showLineNumbers }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_word_wrap)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.WrapText, contentDescription = null) },
+                        onClick = { showOverflow = false; wordWrap = !wordWrap }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("${stringResource(R.string.editor_font_size)}: ${fontSizeSp}sp (+)") },
+                        onClick = { fontSizeSp = (fontSizeSp + 2).coerceAtMost(24) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("${stringResource(R.string.editor_font_size)}: ${fontSizeSp}sp (-)") },
+                        onClick = { fontSizeSp = (fontSizeSp - 2).coerceAtLeast(10) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.editor_save_as)) },
+                        enabled = !isBinary,
+                        onClick = { showOverflow = false; showSaveAsDialog = true }
+                    )
+                    if (onOpenHexViewer != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_open_hex)) },
+                            onClick = { showOverflow = false; onOpenHexViewer(path) }
+                        )
+                    }
+                }
+            }
         }
         HorizontalDivider(thickness = 1.dp, color = ext.border)
+
+        if (isBinary || isTruncated) {
+            val copiedMsg = stringResource(R.string.checksum_copied)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (isBinary) stringResource(R.string.editor_binary_warning)
+                        else String.format(
+                            Locale.ROOT,
+                            "%s · 0x%X–0x%X / %s",
+                            stringResource(R.string.editor_large_readonly),
+                            chunkOffset,
+                            chunkNextOffset,
+                            FileTypeClassifier.formatBytes(totalFileBytes)
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TodFilesColors.FolderAmber,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!isBinary) {
+                        TextButton(onClick = {
+                            copyToClipboard(context, file.name, text)
+                            onNotify(copiedMsg)
+                        }) {
+                            Text(stringResource(R.string.action_copy))
+                        }
+                        TextButton(onClick = {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text.take(100_000))
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(share, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }) {
+                            Text(stringResource(R.string.action_share))
+                        }
+                    }
+                    if (onOpenHexViewer != null) {
+                        TextButton(onClick = { onOpenHexViewer(path) }) {
+                            Text(stringResource(R.string.action_open_hex))
+                        }
+                    }
+                }
+                if (isTruncated && !isBinary && onReadTextChunk != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(enabled = chunkOffset > 0L, onClick = { loadChunkAt(0L) }) {
+                                Icon(Icons.Filled.ChevronLeft, contentDescription = stringResource(R.string.hex_jump_start))
+                            }
+                            TextButton(enabled = chunkOffset > 0L, onClick = { loadChunkAt(chunkPrevOffset) }) {
+                                Text(stringResource(R.string.cd_previous))
+                            }
+                        }
+                        TextButton(onClick = { jumpInput = ""; showJumpDialog = true }) {
+                            val pct = if (totalFileBytes > 0L) ((chunkOffset * 100L) / totalFileBytes).toInt() else 0
+                            Text("$pct% · ${stringResource(R.string.editor_jump_offset)}")
+                        }
+                        TextButton(enabled = chunkNextOffset < totalFileBytes, onClick = { loadChunkAt(chunkNextOffset) }) {
+                            Text(stringResource(R.string.cd_next))
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
 
         if (showFind) {
             val matchCount = remember(text, findQuery) {
                 countOccurrencesIgnoreCase(text, findQuery)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                OutlinedTextField(
-                    value = findQuery,
-                    onValueChange = { findQuery = it },
-                    placeholder = { Text(stringResource(R.string.editor_find)) },
-                    singleLine = true,
-                    shape = TodFilesRadius.Pill,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(10.dp))
-                Text("$matchCount", style = MaterialTheme.typography.labelLarge, color = ext.mutedText)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = findQuery,
+                        onValueChange = { findQuery = it },
+                        placeholder = { Text(stringResource(R.string.editor_find)) },
+                        singleLine = true,
+                        shape = TodFilesRadius.Pill,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("$matchCount", style = MaterialTheme.typography.labelLarge, color = ext.mutedText)
+                }
+                if (isTruncated && !isBinary && onSearchLargeText != null) {
+                    val notFoundMsg = stringResource(R.string.hex_search_not_found)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isSearchingLarge) {
+                            OutlinedButton(onClick = { largeSearchJob?.cancel(); isSearchingLarge = false }) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        } else {
+                            OutlinedButton(
+                                enabled = findQuery.isNotEmpty(),
+                                onClick = {
+                                    val start = if (lastSearchOffset >= chunkOffset) lastSearchOffset + 1L else chunkOffset
+                                    largeSearchJob?.cancel()
+                                    isSearchingLarge = true
+                                    largeSearchJob = scope.launch {
+                                        onSearchLargeText(file, findQuery, start, encoding)
+                                            .onSuccess { found ->
+                                                if (found != null) {
+                                                    lastSearchOffset = found
+                                                    loadChunkAt((found - 256L).coerceAtLeast(0L))
+                                                } else {
+                                                    onNotify(notFoundMsg)
+                                                }
+                                            }
+                                            .onFailure { onNotify(FileOpErrorMapper.toMessage(context, it)) }
+                                        isSearchingLarge = false
+                                    }
+                                }
+                            ) {
+                                Text(stringResource(R.string.editor_search_next_file))
+                            }
+                        }
+                    }
+                }
+                if (!isReadOnly) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = replaceQuery,
+                            onValueChange = { replaceQuery = it },
+                            placeholder = { Text(stringResource(R.string.editor_replace_hint)) },
+                            singleLine = true,
+                            shape = TodFilesRadius.Pill,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            enabled = findQuery.isNotEmpty() && matchCount > 0,
+                            onClick = {
+                                undoStack.record(text)
+                                text = text.replace(findQuery, replaceQuery, ignoreCase = true)
+                            }
+                        ) {
+                            Text(stringResource(R.string.editor_replace_all))
+                        }
+                    }
+                }
             }
             HorizontalDivider(thickness = 1.dp, color = ext.border)
         }
@@ -753,24 +1628,33 @@ fun TextEditorScreen(
             when {
                 isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 loadError != null -> Text(loadError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                isBinary -> Text(
+                    text = stringResource(R.string.editor_binary_warning),
+                    color = ext.mutedText,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
+                )
                 else -> {
+                    val hScrollModifier = if (!wordWrap) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+                    val lineHeightSp = (fontSizeSp + 7).sp
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(vScroll)
+                            .then(hScrollModifier)
                             .padding(14.dp)
                     ) {
-                        if (showLineNumbers) {
-                            val lineNumbersText = remember(text) {
+                        if (showLineNumbers && (!isTruncated || chunkLineStart != null)) {
+                            val startLine = chunkLineStart ?: 1L
+                            val lineNumbersText = remember(text, startLine) {
                                 val lineCount = text.count { it == '\n' } + 1
-                                (1..lineCount).joinToString("\n")
+                                (0 until lineCount).joinToString("\n") { (startLine + it).toString() }
                             }
                             Text(
                                 text = lineNumbersText,
                                 style = TextStyle(
                                     fontFamily = JetBrainsMono,
-                                    fontSize = 13.sp,
-                                    lineHeight = 20.sp,
+                                    fontSize = fontSizeSp.sp,
+                                    lineHeight = lineHeightSp,
                                     color = ext.mutedText
                                 ),
                                 modifier = Modifier.padding(end = 12.dp)
@@ -778,15 +1662,22 @@ fun TextEditorScreen(
                         }
                         BasicTextField(
                             value = text,
-                            onValueChange = { text = it },
+                            onValueChange = { updated ->
+                                if (!isReadOnly && updated != text) {
+                                    undoStack.record(text)
+                                    text = updated
+                                }
+                            },
+                            readOnly = isReadOnly,
+                            visualTransformation = syntaxTransform,
                             textStyle = TextStyle(
                                 fontFamily = JetBrainsMono,
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp,
+                                fontSize = fontSizeSp.sp,
+                                lineHeight = lineHeightSp,
                                 color = MaterialTheme.colorScheme.onBackground
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
+                            modifier = if (wordWrap) Modifier.weight(1f).fillMaxWidth() else Modifier
                         )
                     }
                 }
@@ -801,13 +1692,194 @@ fun TextEditorScreen(
             title = { Text(stringResource(R.string.editor_unsaved_title)) },
             text = { Text(stringResource(R.string.editor_unsaved_body)) },
             confirmButton = {
-                TextButton(onClick = { confirmDiscard = false; saveAction(); onBack() }) {
+                TextButton(onClick = { confirmDiscard = false; saveAction(file, false); onBack() }) {
                     Text(stringResource(R.string.action_save))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDiscard = false; onBack() }) {
                     Text(stringResource(R.string.editor_discard), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    if (showEncodingDialog) {
+        AlertDialog(
+            onDismissRequest = { showEncodingDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.editor_encoding_eol)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.editor_encoding_label), style = MaterialTheme.typography.labelMedium, color = ext.mutedText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        TextEncodingOption.entries.forEach { enc ->
+                            FilterChip(
+                                selected = encoding == enc,
+                                onClick = {
+                                    encoding = enc
+                                    if (!isDirty) reload(enc)
+                                },
+                                label = { Text(enc.label) }
+                            )
+                        }
+                    }
+                    Text(stringResource(R.string.editor_eol_label), style = MaterialTheme.typography.labelMedium, color = ext.mutedText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LineEnding.entries.forEach { eol ->
+                            FilterChip(
+                                selected = lineEnding == eol,
+                                onClick = { lineEnding = eol },
+                                label = { Text(eol.label) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showEncodingDialog = false }) { Text(stringResource(R.string.action_close)) }
+            }
+        )
+    }
+
+    if (showSaveAsPicker) {
+        UniversalPickerDialog(
+            mode = PickerMode.FOLDER,
+            title = stringResource(R.string.editor_save_as),
+            initialPath = File(saveAsPath.trim()).parent ?: file.parent ?: file.absolutePath,
+            volumes = volumes,
+            bookmarks = bookmarks,
+            recentPaths = recentPaths,
+            requireWritable = true,
+            onDismiss = { showSaveAsPicker = false },
+            onConfirmPaths = { chosen ->
+                chosen.firstOrNull()?.let { dir ->
+                    val leaf = File(saveAsPath.trim()).name.ifBlank { file.name }
+                    saveAsPath = File(dir, leaf).absolutePath
+                }
+            }
+        )
+    }
+
+    if (showSaveAsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveAsDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.editor_save_as)) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = saveAsPath,
+                        onValueChange = { saveAsPath = it },
+                        singleLine = true,
+                        shape = TodFilesRadius.FluentControl,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { showSaveAsPicker = true }) {
+                        Text(stringResource(R.string.picker_browse_button))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = saveAsPath.isNotBlank(),
+                    onClick = {
+                        showSaveAsDialog = false
+                        saveAction(File(saveAsPath.trim()), true)
+                    }
+                ) { Text(stringResource(R.string.action_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveAsDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showJumpDialog) {
+        AlertDialog(
+            onDismissRequest = { showJumpDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.editor_jump_offset)) },
+            text = {
+                OutlinedTextField(
+                    value = jumpInput,
+                    onValueChange = { jumpInput = it },
+                    placeholder = { Text("50% / 0x10000 / 65536") },
+                    singleLine = true,
+                    shape = TodFilesRadius.FluentControl,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = jumpInput.trim()
+                    val target = when {
+                        trimmed.endsWith("%") -> {
+                            val pct = trimmed.removeSuffix("%").toDoubleOrNull()?.coerceIn(0.0, 100.0)
+                            if (pct != null) ((totalFileBytes * pct) / 100.0).toLong() else null
+                        }
+                        trimmed.startsWith("0x", ignoreCase = true) -> trimmed.substring(2).toLongOrNull(16)
+                        else -> trimmed.toLongOrNull()
+                    }
+                    if (target != null) {
+                        loadChunkAt(target.coerceIn(0L, (totalFileBytes - 1L).coerceAtLeast(0L)))
+                    }
+                    showJumpDialog = false
+                }) { Text(stringResource(R.string.action_ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showGoToLineDialog) {
+        AlertDialog(
+            onDismissRequest = { showGoToLineDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.editor_goto_line)) },
+            text = {
+                OutlinedTextField(
+                    value = goToLineInput,
+                    onValueChange = { goToLineInput = it.filter { ch -> ch.isDigit() } },
+                    singleLine = true,
+                    shape = TodFilesRadius.FluentControl,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lineNum = goToLineInput.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    val totalLines = (text.count { it == '\n' } + 1).coerceAtLeast(1)
+                    val frac = ((lineNum - 1).toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
+                    scope.launch { vScroll.animateScrollTo((frac * vScroll.maxValue).toInt()) }
+                    showGoToLineDialog = false
+                }) { Text(stringResource(R.string.action_ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoToLineDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showExternalModWarning) {
+        AlertDialog(
+            onDismissRequest = { showExternalModWarning = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.editor_ext_mod_title)) },
+            text = { Text(stringResource(R.string.editor_ext_mod_body)) },
+            confirmButton = {
+                TextButton(onClick = { showExternalModWarning = false; saveAction(file, true) }) {
+                    Text(stringResource(R.string.conflict_overwrite), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExternalModWarning = false; reload() }) {
+                    Text(stringResource(R.string.action_refresh))
                 }
             }
         )
