@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,11 +26,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
@@ -46,6 +52,8 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
@@ -73,6 +81,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,29 +92,69 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.fs.BatchRenameSpec
 import com.example.core.fs.ClipboardOp
+import com.example.core.fs.DateGroupBucket
 import com.example.core.fs.DeletePolicyResolver
+import com.example.core.fs.DisplayLayoutMath
+import com.example.core.fs.DisplaySettings
+import com.example.core.fs.FileGroupMode
+import com.example.core.fs.FileGroupingHelper
 import com.example.core.fs.FileItem
+import com.example.core.fs.FileKind
+import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.SearchFilter
+import com.example.core.fs.SelectionHelper
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
 import com.example.core.fs.ViewMode
 import com.example.data.UserPrefs
+import com.example.ui.components.AdvancedSearchPanel
+import com.example.ui.components.BatchRenameDialog
+import com.example.ui.components.DisplayCustomizationDialog
+import com.example.ui.components.FileGalleryCard
 import com.example.ui.components.FileGridTile
 import com.example.ui.components.FileListRow
+import com.example.ui.components.FileMosaicTile
 import com.example.ui.components.FluentDetailedTableHeader
 import com.example.ui.components.HomeHouseIcon
 import com.example.ui.components.PropertiesDialog
+import com.example.ui.components.SelectByFilterDialog
 import com.example.ui.components.StorageDriveIcon
 import com.example.ui.components.StorageUsagePillBadge
 import com.example.ui.components.TextInputDialog
+import com.example.ui.components.viewModeIcon
+import com.example.ui.components.viewModeLabelRes
+import com.example.core.fs.ChecksumAlgorithm
+import com.example.core.fs.ChecksumFileEntry
+import com.example.core.fs.ChecksumResult
+import com.example.core.fs.MetadataEntry
+import com.example.core.fs.TarContainer
+import com.example.core.fs.ZipCompressionLevel
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import com.example.core.fs.LocalPlaylist
+import com.example.ui.components.AdvancedCompressDialog
+import com.example.ui.components.ArchiveOutputFormat
+import com.example.ui.components.AudioMetadataDialog
+import com.example.ui.components.PlaylistDialog
+import com.example.ui.components.ChecksumsDialog
+import com.example.ui.components.PickerMode
+import com.example.ui.components.UniversalPickerDialog
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesMotion
@@ -131,7 +180,9 @@ fun BrowserScreen(
     onSetSearchOpen: (Boolean) -> Unit,
     onSearchQuery: (String) -> Unit,
     onSetSort: (SortField, SortOrder) -> Unit,
-    onSetViewMode: (ViewMode) -> Unit,
+    onSetViewMode: (ViewMode, String?) -> Unit,
+    onUpdateDisplaySettings: (DisplaySettings, String?) -> Unit,
+    onResetDisplaySettings: (String?) -> Unit,
     onSetShowHidden: (Boolean) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -145,36 +196,97 @@ fun BrowserScreen(
     onCompress: (List<String>, String) -> Unit,
     onShare: (List<String>) -> Unit,
     onComputeSha256: suspend (File) -> String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSearchFilterChange: (SearchFilter) -> Unit = {},
+    onSearchSubmit: (String) -> Unit = onSearchQuery,
+    onCancelSearch: () -> Unit = {},
+    onRemoveSearchHistory: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
+    onInvertSelection: (List<String>) -> Unit = {},
+    onSelectByExtension: (List<FileItem>, String) -> Unit = { _, _ -> },
+    onSelectByCategory: (List<FileItem>, FileKind) -> Unit = { _, _ -> },
+    onBatchRename: (List<FileItem>, BatchRenameSpec) -> Unit = { _, _ -> },
+    onResetFolderSort: (String) -> Unit = {},
+    onSetGroupMode: (FileGroupMode) -> Unit = {},
+    onSaveScrollPosition: (String, Int, Int) -> Unit = { _, _, _ -> },
+    onGetScrollPosition: (String) -> Pair<Int, Int> = { 0 to 0 },
+    onCompressAdvanced: (List<String>, String, String, ZipCompressionLevel, TarContainer?) -> Unit = { list, _, name, _, _ -> onCompress(list, name) },
+    onCopyMoveTo: ((List<String>, File, Boolean) -> Unit)? = null,
+    onComputeChecksums: (suspend (File, List<ChecksumAlgorithm>, (Long, Long) -> Unit) -> Result<List<ChecksumResult>>)? = null,
+    onParseChecksumFile: (suspend (File) -> Result<List<ChecksumFileEntry>>)? = null,
+    onInspectMetadata: (suspend (FileItem) -> List<MetadataEntry>)? = null,
+    onOpenHexViewer: ((String) -> Unit)? = null,
+    onOpenCompare: ((String, String?) -> Unit)? = null,
+    onCompressExtended: ((List<String>, String, String, ArchiveOutputFormat) -> Unit)? = null,
+    onAudioTagsSaved: (String) -> Unit = {},
+    onSavePlaylists: (List<LocalPlaylist>) -> Unit = {},
+    onPlayQueue: (List<String>, Int) -> Unit = { _, _ -> },
+    onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
     val selectionMode = uiState.selectedPaths.isNotEmpty()
-    val items = if (uiState.isSearchOpen && uiState.searchQuery.isNotBlank()) {
+    val searchActive = uiState.isSearchOpen && uiState.searchFilter.hasActiveCriteria()
+    val items = if (searchActive) {
         uiState.searchResults
     } else {
         uiState.browserItems
     }
+    val selectionStats = remember(items, uiState.selectedPaths) {
+        SelectionHelper.computeStats(items, uiState.selectedPaths)
+    }
     val currentVol = uiState.volumes.firstOrNull { rootPath == it.path }
         ?: uiState.volumes.firstOrNull { it.isPrimary }
     val isBookmarked = path in userPrefs.bookmarks
+    val folderKey = remember(path) { DisplayLayoutMath.normalizeFolderKey(path) }
+    val folderOverride = userPrefs.folderDisplayOverrides[folderKey]
+    val effectiveDisplay = remember(userPrefs.displaySettings, userPrefs.folderDisplayOverrides, path) {
+        userPrefs.effectiveDisplayFor(path)
+    }
+    val effectiveSort = remember(userPrefs.sortField, userPrefs.sortOrder, userPrefs.folderSortOverrides, path) {
+        userPrefs.effectiveSortFor(path)
+    }
+    val hasSortOverride = remember(userPrefs.folderSortOverrides, path) {
+        userPrefs.hasFolderSortOverride(path)
+    }
+    val effectiveMode = effectiveDisplay.viewMode
+    val activeScopePath = if (folderOverride != null) path else null
+    val groupedSections = remember(items, userPrefs.groupMode, searchActive) {
+        if (searchActive || userPrefs.groupMode == FileGroupMode.NONE) emptyList()
+        else FileGroupingHelper.groupItems(items, userPrefs.groupMode)
+    }
 
     var viewSortMenuExpanded by remember { mutableStateOf(false) }
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var batchRenameTargets by remember { mutableStateOf<List<FileItem>?>(null) }
+    var showSelectByFilterDialog by remember { mutableStateOf(false) }
     var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
     var compressTargetPaths by remember { mutableStateOf<List<String>?>(null) }
     var propertiesTarget by remember { mutableStateOf<FileItem?>(null) }
     var propertiesSha by remember { mutableStateOf<String?>(null) }
+    var propertiesMetadata by remember { mutableStateOf<List<MetadataEntry>>(emptyList()) }
+    var checksumTarget by remember { mutableStateOf<FileItem?>(null) }
+    var audioTagsTarget by remember { mutableStateOf<FileItem?>(null) }
+    var showPlaylistsDialog by remember { mutableStateOf(false) }
+    var pendingPlaylistTrack by remember { mutableStateOf<String?>(null) }
+    var copyMoveTarget by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
 
     LaunchedEffect(propertiesTarget) {
         propertiesSha = null
+        propertiesMetadata = emptyList()
         val target = propertiesTarget
-        if (target != null && !target.isDirectory) {
-            propertiesSha = onComputeSha256(File(target.path))
+        if (target != null) {
+            if (!target.isDirectory) {
+                propertiesSha = onComputeSha256(File(target.path))
+            }
+            if (onInspectMetadata != null) {
+                propertiesMetadata = onInspectMetadata(target)
+            }
         }
     }
 
@@ -182,6 +294,27 @@ fun BrowserScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when {
+                    event.key == Key.Escape -> {
+                        when {
+                            selectionMode -> { onClearSelection(); true }
+                            uiState.isSearchOpen -> { onSetSearchOpen(false); true }
+                            else -> { onBack(); true }
+                        }
+                    }
+                    event.key == Key.A && event.isCtrlPressed && !uiState.isSearchOpen -> {
+                        if (items.isNotEmpty()) {
+                            onSelectAll(items.map { it.path })
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Top bar matching Screenshot 4: ≡ | Almacenamiento principal | Search | Tune | ⋮
@@ -197,11 +330,26 @@ fun BrowserScreen(
                         IconButton(onClick = onClearSelection) {
                             Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel))
                         }
-                        Text(
-                            text = pluralStringResource(R.plurals.selected_count, uiState.selectedPaths.size, uiState.selectedPaths.size),
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pluralStringResource(R.plurals.selected_count, uiState.selectedPaths.size, uiState.selectedPaths.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = FileTypeClassifier.formatBytes(selectionStats.totalBytes, userPrefs.sizeUnitBinary),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.mutedText,
+                                maxLines = 1
+                            )
+                        }
+                        IconButton(onClick = { showSelectByFilterDialog = true }, modifier = Modifier.testTag("selection_filter_btn")) {
+                            Icon(Icons.Filled.FilterList, contentDescription = stringResource(R.string.action_select_by_filter))
+                        }
+                        IconButton(onClick = { onInvertSelection(items.map { it.path }) }, modifier = Modifier.testTag("selection_invert_btn")) {
+                            Icon(Icons.Filled.Flip, contentDescription = stringResource(R.string.action_invert_selection))
+                        }
                         IconButton(onClick = { onSelectAll(items.map { it.path }) }) {
                             Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.action_select_all))
                         }
@@ -223,11 +371,30 @@ fun BrowserScreen(
                             placeholder = { Text(stringResource(R.string.search_hint)) },
                             singleLine = true,
                             shape = TodFilesRadius.Pill,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit(uiState.searchQuery) }),
+                            trailingIcon = {
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchQuery("") }) {
+                                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel))
+                                    }
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("browser_search_input")
                         )
                     }
+                    AdvancedSearchPanel(
+                        filter = uiState.searchFilter,
+                        progress = uiState.searchProgress,
+                        history = userPrefs.searchHistory,
+                        onFilterChange = onSearchFilterChange,
+                        onCancelSearch = onCancelSearch,
+                        onApplyHistory = { term -> onSearchSubmit(term) },
+                        onRemoveHistory = onRemoveSearchHistory,
+                        onClearHistory = onClearSearchHistory
+                    )
                 }
                 else -> {
                     Row(
@@ -280,35 +447,29 @@ fun BrowserScreen(
                                 expanded = viewSortMenuExpanded,
                                 onDismissRequest = { viewSortMenuExpanded = false }
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_view_list)) },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.ViewList, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (userPrefs.viewMode == ViewMode.LIST) {
-                                            Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                ViewMode.entries.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(viewModeLabelRes(mode))) },
+                                        leadingIcon = { Icon(viewModeIcon(mode), contentDescription = null) },
+                                        trailingIcon = {
+                                            if (effectiveMode == mode) {
+                                                Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                            }
+                                        },
+                                        onClick = {
+                                            onSetViewMode(mode, activeScopePath)
+                                            viewSortMenuExpanded = false
                                         }
-                                    },
-                                    onClick = { onSetViewMode(ViewMode.LIST); viewSortMenuExpanded = false }
-                                )
+                                    )
+                                }
+                                HorizontalDivider(thickness = 1.dp, color = ext.border)
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_view_grid)) },
-                                    leadingIcon = { Icon(Icons.Filled.GridView, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (userPrefs.viewMode == ViewMode.GRID) {
-                                            Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
-                                        }
-                                    },
-                                    onClick = { onSetViewMode(ViewMode.GRID); viewSortMenuExpanded = false }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_view_detailed)) },
-                                    leadingIcon = { Icon(Icons.Filled.ViewAgenda, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (userPrefs.viewMode == ViewMode.DETAILED) {
-                                            Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
-                                        }
-                                    },
-                                    onClick = { onSetViewMode(ViewMode.DETAILED); viewSortMenuExpanded = false }
+                                    text = { Text(stringResource(R.string.action_customize_view)) },
+                                    leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, tint = TodFilesColors.SettingsTeal) },
+                                    onClick = {
+                                        viewSortMenuExpanded = false
+                                        showCustomizeDialog = true
+                                    }
                                 )
                                 HorizontalDivider(thickness = 1.dp, color = ext.border)
                                 listOf(
@@ -317,18 +478,46 @@ fun BrowserScreen(
                                     SortField.SIZE to R.string.sort_size,
                                     SortField.TYPE to R.string.sort_type
                                 ).forEach { (field, resId) ->
-                                    val selected = userPrefs.sortField == field
+                                    val selected = effectiveSort.field == field
                                     DropdownMenuItem(
                                         text = {
                                             Text(
                                                 text = stringResource(resId) + if (selected) {
-                                                    if (userPrefs.sortOrder == SortOrder.ASC) " ↑" else " ↓"
+                                                    if (effectiveSort.order == SortOrder.ASC) " ↑" else " ↓"
                                                 } else ""
                                             )
                                         },
                                         onClick = {
-                                            val nextOrder = if (selected && userPrefs.sortOrder == SortOrder.ASC) SortOrder.DESC else SortOrder.ASC
+                                            val nextOrder = if (selected && effectiveSort.order == SortOrder.ASC) SortOrder.DESC else SortOrder.ASC
                                             onSetSort(field, nextOrder)
+                                            viewSortMenuExpanded = false
+                                        }
+                                    )
+                                }
+                                if (hasSortOverride) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_reset_folder), color = TodFilesColors.SettingsTeal) },
+                                        onClick = {
+                                            onResetFolderSort(path)
+                                            viewSortMenuExpanded = false
+                                        }
+                                    )
+                                }
+                                HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                listOf(
+                                    FileGroupMode.NONE to R.string.group_none,
+                                    FileGroupMode.CATEGORY to R.string.group_category,
+                                    FileGroupMode.DATE to R.string.group_date
+                                ).forEach { (gMode, resId) ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(resId)) },
+                                        trailingIcon = {
+                                            if (userPrefs.groupMode == gMode) {
+                                                Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                            }
+                                        },
+                                        onClick = {
+                                            onSetGroupMode(gMode)
                                             viewSortMenuExpanded = false
                                         }
                                     )
@@ -388,6 +577,15 @@ fun BrowserScreen(
                                     text = { Text(stringResource(R.string.action_refresh)) },
                                     leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                                     onClick = { overflowMenuExpanded = false; onRefresh() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_title)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        pendingPlaylistTrack = null
+                                        showPlaylistsDialog = true
+                                    }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.settings_title)) },
@@ -498,7 +696,7 @@ fun BrowserScreen(
             }
 
             // Fluent 2 Detailed Table header when in DETAILED view
-            if (userPrefs.viewMode == ViewMode.DETAILED && items.isNotEmpty() && !uiState.isLoading) {
+            if (effectiveMode == ViewMode.DETAILED && items.isNotEmpty() && !uiState.isLoading) {
                 FluentDetailedTableHeader()
                 HorizontalDivider(thickness = 1.dp, color = ext.border)
             }
@@ -539,59 +737,181 @@ fun BrowserScreen(
                         }
                     }
                     else -> {
+                        val spacingDp = DisplayLayoutMath.effectiveSpacingDp(effectiveDisplay).dp
+                        val savedPos = remember(path) { onGetScrollPosition(path) }
                         AnimatedContent(
-                            targetState = userPrefs.viewMode,
+                            targetState = effectiveDisplay,
                             transitionSpec = {
                                 fadeIn(TodFilesMotion.snappySpring()) togetherWith fadeOut(TodFilesMotion.snappySpring())
                             },
                             label = "browserViewMode"
-                        ) { mode ->
-                            if (mode == ViewMode.GRID) {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(minSize = 114.dp),
-                                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    items(items, key = { it.path }) { item ->
-                                        val selected = item.path in uiState.selectedPaths
-                                        FileGridTile(
-                                            item = item,
-                                            isSelected = selected,
-                                            showExtensions = userPrefs.showExtensions,
-                                            useBinaryUnits = userPrefs.sizeUnitBinary,
-                                            onClick = {
-                                                if (selectionMode) onToggleSelect(item.path)
-                                                else onOpenItem(item, items)
-                                            },
-                                            onLongClick = { onToggleSelect(item.path) }
-                                        )
+                        ) { settings ->
+                            val mode = settings.viewMode
+                            if (DisplayLayoutMath.isGridMode(mode)) {
+                                val gridState = rememberLazyGridState(
+                                    initialFirstVisibleItemIndex = savedPos.first,
+                                    initialFirstVisibleItemScrollOffset = savedPos.second
+                                )
+                                DisposableEffect(path, gridState) {
+                                    onDispose {
+                                        onSaveScrollPosition(path, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                                    }
+                                }
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    val columnsCount = DisplayLayoutMath.resolveGridColumns(
+                                        mode = mode,
+                                        availableWidthDp = (maxWidth.value - 24f).coerceAtLeast(240f),
+                                        iconScalePercent = settings.iconScalePercent,
+                                        spacingDp = settings.itemSpacingDp,
+                                        manualColumns = settings.manualColumns
+                                    )
+                                    LazyVerticalGrid(
+                                        state = gridState,
+                                        columns = GridCells.Fixed(columnsCount),
+                                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 96.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                                        verticalArrangement = Arrangement.spacedBy(spacingDp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        if (groupedSections.isNotEmpty()) {
+                                            groupedSections.forEach { section ->
+                                                item(key = section.key, span = { GridItemSpan(maxLineSpan) }) {
+                                                    GroupSectionHeader(
+                                                        label = groupSectionLabel(section.kind, section.dateBucket),
+                                                        count = section.items.size
+                                                    )
+                                                }
+                                                items(section.items, key = { it.path }) { item ->
+                                                    val selected = item.path in uiState.selectedPaths
+                                                    val onItemClick = {
+                                                        if (selectionMode) onToggleSelect(item.path)
+                                                        else onOpenItem(item, items)
+                                                    }
+                                                    when (mode) {
+                                                        ViewMode.GALLERY -> FileGalleryCard(
+                                                            item = item, isSelected = selected, showExtensions = userPrefs.showExtensions,
+                                                            useBinaryUnits = userPrefs.sizeUnitBinary, displaySettings = settings,
+                                                            onClick = onItemClick, onLongClick = { onToggleSelect(item.path) }
+                                                        )
+                                                        ViewMode.MOSAIC -> FileMosaicTile(
+                                                            item = item, isSelected = selected, showExtensions = userPrefs.showExtensions,
+                                                            displaySettings = settings, onClick = onItemClick, onLongClick = { onToggleSelect(item.path) }
+                                                        )
+                                                        else -> FileGridTile(
+                                                            item = item, isSelected = selected, showExtensions = userPrefs.showExtensions,
+                                                            useBinaryUnits = userPrefs.sizeUnitBinary, displaySettings = settings,
+                                                            onClick = onItemClick, onLongClick = { onToggleSelect(item.path) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            items(items, key = { it.path }) { item ->
+                                                val selected = item.path in uiState.selectedPaths
+                                                val onItemClick = {
+                                                    if (selectionMode) onToggleSelect(item.path)
+                                                    else onOpenItem(item, items)
+                                                }
+                                                when (mode) {
+                                                    ViewMode.GALLERY -> FileGalleryCard(
+                                                        item = item,
+                                                        isSelected = selected,
+                                                        showExtensions = userPrefs.showExtensions,
+                                                        useBinaryUnits = userPrefs.sizeUnitBinary,
+                                                        displaySettings = settings,
+                                                        onClick = onItemClick,
+                                                        onLongClick = { onToggleSelect(item.path) }
+                                                    )
+                                                    ViewMode.MOSAIC -> FileMosaicTile(
+                                                        item = item,
+                                                        isSelected = selected,
+                                                        showExtensions = userPrefs.showExtensions,
+                                                        displaySettings = settings,
+                                                        onClick = onItemClick,
+                                                        onLongClick = { onToggleSelect(item.path) }
+                                                    )
+                                                    else -> FileGridTile(
+                                                        item = item,
+                                                        isSelected = selected,
+                                                        showExtensions = userPrefs.showExtensions,
+                                                        useBinaryUnits = userPrefs.sizeUnitBinary,
+                                                        displaySettings = settings,
+                                                        onClick = onItemClick,
+                                                        onLongClick = { onToggleSelect(item.path) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             } else {
+                                val listState = rememberLazyListState(
+                                    initialFirstVisibleItemIndex = savedPos.first,
+                                    initialFirstVisibleItemScrollOffset = savedPos.second
+                                )
+                                DisposableEffect(path, listState) {
+                                    onDispose {
+                                        onSaveScrollPosition(path, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                                    }
+                                }
                                 LazyColumn(
+                                    state = listState,
                                     contentPadding = PaddingValues(bottom = 96.dp),
+                                    verticalArrangement = Arrangement.spacedBy(
+                                        if (mode == ViewMode.COMPACT_LIST) (spacingDp * 0.25f) else (spacingDp * 0.5f)
+                                    ),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(items, key = { it.path }) { item ->
-                                        val selected = item.path in uiState.selectedPaths
-                                        FileListRow(
-                                            item = item,
-                                            isSelected = selected,
-                                            selectionMode = selectionMode,
-                                            showExtensions = userPrefs.showExtensions,
-                                            showDetailedMeta = mode == ViewMode.DETAILED,
-                                            useBinaryUnits = userPrefs.sizeUnitBinary,
-                                            dateFormatStyle = userPrefs.dateFormatStyle,
-                                            onClick = {
-                                                if (selectionMode) onToggleSelect(item.path)
-                                                else onOpenItem(item, items)
-                                            },
-                                            onLongClick = { onToggleSelect(item.path) }
-                                        )
-                                        // Full-width crisp 1.dp hairline divider matching Screenshot 4
-                                        HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                    if (groupedSections.isNotEmpty()) {
+                                        groupedSections.forEach { section ->
+                                            item(key = section.key) {
+                                                GroupSectionHeader(
+                                                    label = groupSectionLabel(section.kind, section.dateBucket),
+                                                    count = section.items.size
+                                                )
+                                                HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                            }
+                                            items(section.items, key = { it.path }) { item ->
+                                                val selected = item.path in uiState.selectedPaths
+                                                FileListRow(
+                                                    item = item,
+                                                    isSelected = selected,
+                                                    selectionMode = selectionMode,
+                                                    showExtensions = userPrefs.showExtensions,
+                                                    showDetailedMeta = mode == ViewMode.DETAILED,
+                                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                                    displaySettings = settings,
+                                                    onClick = {
+                                                        if (selectionMode) onToggleSelect(item.path)
+                                                        else onOpenItem(item, items)
+                                                    },
+                                                    onLongClick = { onToggleSelect(item.path) }
+                                                )
+                                                HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                            }
+                                        }
+                                    } else {
+                                        items(items, key = { it.path }) { item ->
+                                            val selected = item.path in uiState.selectedPaths
+                                            FileListRow(
+                                                item = item,
+                                                isSelected = selected,
+                                                selectionMode = selectionMode,
+                                                showExtensions = userPrefs.showExtensions,
+                                                showDetailedMeta = mode == ViewMode.DETAILED,
+                                                useBinaryUnits = userPrefs.sizeUnitBinary,
+                                                dateFormatStyle = userPrefs.dateFormatStyle,
+                                                displaySettings = settings,
+                                                onClick = {
+                                                    if (selectionMode) onToggleSelect(item.path)
+                                                    else onOpenItem(item, items)
+                                                },
+                                                onLongClick = { onToggleSelect(item.path) }
+                                            )
+                                            // Full-width crisp 1.dp hairline divider matching Screenshot 4
+                                            HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                        }
                                     }
                                 }
                             }
@@ -629,9 +949,21 @@ fun BrowserScreen(
                 ActionBarButton(Icons.AutoMirrored.Filled.DriveFileMove, stringResource(R.string.action_move)) {
                     onQueueClipboard(selectedList, ClipboardOp.MOVE)
                 }
+                if (onCopyMoveTo != null) {
+                    ActionBarButton(Icons.Filled.ContentCopy, stringResource(R.string.action_copy_to)) {
+                        copyMoveTarget = selectedList to false
+                    }
+                    ActionBarButton(Icons.AutoMirrored.Filled.DriveFileMove, stringResource(R.string.action_move_to)) {
+                        copyMoveTarget = selectedList to true
+                    }
+                }
                 if (singleItem != null) {
                     ActionBarButton(Icons.Filled.DriveFileRenameOutline, stringResource(R.string.action_rename)) {
                         renameTarget = singleItem
+                    }
+                } else {
+                    ActionBarButton(Icons.Filled.DriveFileRenameOutline, stringResource(R.string.action_rename)) {
+                        batchRenameTargets = items.filter { it.path in uiState.selectedPaths }
                     }
                 }
                 ActionBarButton(Icons.Filled.FolderZip, stringResource(R.string.action_compress_short)) {
@@ -721,13 +1053,44 @@ fun BrowserScreen(
         )
     }
 
+    copyMoveTarget?.let { (paths, isMove) ->
+        if (onCopyMoveTo != null) {
+            UniversalPickerDialog(
+                mode = PickerMode.FOLDER,
+                title = stringResource(if (isMove) R.string.action_move_to else R.string.action_copy_to),
+                initialPath = path,
+                volumes = uiState.volumes,
+                bookmarks = userPrefs.bookmarks,
+                recentPaths = userPrefs.recentFolderPaths,
+                requireWritable = true,
+                onDismiss = { copyMoveTarget = null },
+                onConfirmPaths = { chosen ->
+                    copyMoveTarget = null
+                    chosen.firstOrNull()?.let { dest ->
+                        onCopyMoveTo(paths, File(dest), isMove)
+                    }
+                }
+            )
+        }
+    }
+
     compressTargetPaths?.let { paths ->
-        TextInputDialog(
-            title = stringResource(R.string.action_compress),
-            initialValue = if (paths.size == 1) "${File(paths.first()).nameWithoutExtension}.zip" else "archive.zip",
-            confirmLabel = stringResource(R.string.action_ok),
+        AdvancedCompressDialog(
+            initialName = if (paths.size == 1) "${File(paths.first()).nameWithoutExtension}.zip" else "archive.zip",
+            initialDestinationDir = File(paths.first()).parent ?: path,
+            volumes = uiState.volumes,
+            bookmarks = userPrefs.bookmarks,
+            recentPaths = userPrefs.recentFolderPaths,
             onDismiss = { compressTargetPaths = null },
-            onConfirm = { name -> compressTargetPaths = null; onCompress(paths, name) }
+            onConfirm = { name, destDir, level, fmt ->
+                compressTargetPaths = null
+                if (fmt == ArchiveOutputFormat.SEVEN_ZIP || fmt == ArchiveOutputFormat.TAR_BZ2 || fmt == ArchiveOutputFormat.TAR_XZ) {
+                    onCompressExtended?.invoke(paths, destDir, name, fmt)
+                        ?: onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
+                } else {
+                    onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
+                }
+            }
         )
     }
 
@@ -767,12 +1130,173 @@ fun BrowserScreen(
     }
 
     propertiesTarget?.let { item ->
+        val copiedLabel = stringResource(R.string.checksum_copied)
         PropertiesDialog(
             item = item,
             sha256 = propertiesSha,
             onDismiss = { propertiesTarget = null },
             useBinaryUnits = userPrefs.sizeUnitBinary,
-            dateFormatStyle = userPrefs.dateFormatStyle
+            dateFormatStyle = userPrefs.dateFormatStyle,
+            isBookmarked = item.path in userPrefs.bookmarks,
+            onToggleBookmark = { onToggleBookmark(item.path) },
+            metadataEntries = propertiesMetadata,
+            onOpenChecksums = if (!item.isDirectory && onComputeChecksums != null && onParseChecksumFile != null) {
+                {
+                    val target = item
+                    propertiesTarget = null
+                    checksumTarget = target
+                }
+            } else null,
+            onOpenHexViewer = if (!item.isDirectory && onOpenHexViewer != null) {
+                {
+                    val targetPath = item.path
+                    propertiesTarget = null
+                    onOpenHexViewer(targetPath)
+                }
+            } else null,
+            onOpenCompare = if (onOpenCompare != null) {
+                {
+                    val targetPath = item.path
+                    propertiesTarget = null
+                    onOpenCompare(targetPath, null)
+                }
+            } else null,
+            onEditAudioTags = if (!item.isDirectory && item.kind == FileKind.AUDIO) {
+                {
+                    val target = item
+                    propertiesTarget = null
+                    audioTagsTarget = target
+                }
+            } else null,
+            onAddToPlaylist = if (!item.isDirectory && item.kind == FileKind.AUDIO) {
+                {
+                    val targetPath = item.path
+                    propertiesTarget = null
+                    pendingPlaylistTrack = targetPath
+                    showPlaylistsDialog = true
+                }
+            } else null,
+            onCopied = { onNotify(copiedLabel) }
+        )
+    }
+
+    audioTagsTarget?.let { target ->
+        AudioMetadataDialog(
+            filePath = target.path,
+            onSaved = { savedPath -> onAudioTagsSaved(savedPath) },
+            onNotify = onNotify,
+            onDismiss = { audioTagsTarget = null }
+        )
+    }
+
+    if (showPlaylistsDialog) {
+        PlaylistDialog(
+            playlists = userPrefs.playlists,
+            pendingTrackToAdd = pendingPlaylistTrack,
+            volumes = uiState.volumes,
+            bookmarks = userPrefs.bookmarks,
+            recentPaths = userPrefs.recentFolderPaths,
+            onSavePlaylists = onSavePlaylists,
+            onPlayQueue = onPlayQueue,
+            onNotify = onNotify,
+            onDismiss = {
+                showPlaylistsDialog = false
+                pendingPlaylistTrack = null
+            }
+        )
+    }
+
+    checksumTarget?.let { target ->
+        if (onComputeChecksums != null && onParseChecksumFile != null) {
+            ChecksumsDialog(
+                file = File(target.path),
+                onCompute = onComputeChecksums,
+                onParseChecksumFile = onParseChecksumFile,
+                onNotify = onNotify,
+                volumes = uiState.volumes,
+                bookmarks = userPrefs.bookmarks,
+                recentPaths = userPrefs.recentFolderPaths,
+                onDismiss = { checksumTarget = null }
+            )
+        }
+    }
+
+    batchRenameTargets?.let { targets ->
+        BatchRenameDialog(
+            items = targets,
+            onDismiss = { batchRenameTargets = null },
+            onApply = { spec ->
+                batchRenameTargets = null
+                onBatchRename(targets, spec)
+            }
+        )
+    }
+
+    if (showSelectByFilterDialog) {
+        SelectByFilterDialog(
+            onSelectByExtension = { extFilter -> onSelectByExtension(items, extFilter) },
+            onSelectByCategory = { kind -> onSelectByCategory(items, kind) },
+            onDismiss = { showSelectByFilterDialog = false }
+        )
+    }
+
+    if (showCustomizeDialog) {
+        DisplayCustomizationDialog(
+            globalSettings = userPrefs.displaySettings,
+            folderPath = path,
+            folderOverride = folderOverride,
+            previewItems = items,
+            onApply = onUpdateDisplaySettings,
+            onReset = onResetDisplaySettings,
+            onDismiss = { showCustomizeDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun groupSectionLabel(kind: FileKind?, dateBucket: DateGroupBucket?): String {
+    return when {
+        kind != null -> when (kind) {
+            FileKind.FOLDER -> stringResource(R.string.drawer_tab_folders)
+            FileKind.IMAGE -> stringResource(R.string.cat_images)
+            FileKind.VIDEO -> stringResource(R.string.cat_videos)
+            FileKind.AUDIO -> stringResource(R.string.cat_audio)
+            FileKind.DOCUMENT -> stringResource(R.string.cat_documents)
+            FileKind.PDF -> "PDF"
+            FileKind.TEXT -> stringResource(R.string.group_text)
+            FileKind.ARCHIVE -> stringResource(R.string.cat_archives)
+            FileKind.APK -> stringResource(R.string.cat_apks)
+            FileKind.UNKNOWN -> stringResource(R.string.cat_other)
+        }
+        dateBucket != null -> when (dateBucket) {
+            DateGroupBucket.TODAY -> stringResource(R.string.search_date_today)
+            DateGroupBucket.THIS_WEEK -> stringResource(R.string.search_date_7d)
+            DateGroupBucket.THIS_MONTH -> stringResource(R.string.search_date_30d)
+            DateGroupBucket.OLDER -> stringResource(R.string.search_date_old)
+        }
+        else -> ""
+    }
+}
+
+@Composable
+private fun GroupSectionHeader(label: String, count: Int) {
+    val ext = LocalTodFilesColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = TodFilesColors.SettingsTeal,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = ext.mutedText
         )
     }
 }

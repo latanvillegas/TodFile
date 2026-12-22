@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.core.fs.ArchivePasswordRequiredException
+import com.example.core.fs.ArchiveWrongPasswordException
 import com.example.core.fs.FileOpError
 import com.example.core.fs.FileOperationException
 import java.io.FileNotFoundException
@@ -11,12 +13,14 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Translates typed [FileOpError] values and low-level I/O exceptions into localized,
- * user-safe messages without exposing sensitive filesystem paths or stack details.
+ * user-safe messages without exposing sensitive filesystem paths, passwords, or stack traces.
  */
 object FileOpErrorMapper {
 
     fun toError(throwable: Throwable): FileOpError = when (throwable) {
         is FileOperationException -> throwable.error
+        is ArchiveWrongPasswordException -> FileOpError.WrongPassword
+        is ArchivePasswordRequiredException -> FileOpError.WrongPassword
         is CancellationException -> FileOpError.Cancelled
         is SecurityException -> FileOpError.PermissionDenied
         is FileNotFoundException -> FileOpError.NotFound
@@ -26,6 +30,8 @@ object FileOpErrorMapper {
             when {
                 "enospc" in msg || "no space" in msg -> FileOpError.InsufficientSpace
                 "eacces" in msg || "eperm" in msg || "permission denied" in msg || "read-only" in msg -> FileOpError.PermissionDenied
+                "enodev" in msg || "eio" in msg || "unmount" in msg || "disconnected" in msg || "volume" in msg -> FileOpError.VolumeDisconnected
+                "unsupported" in msg -> FileOpError.UnsupportedFormat
                 else -> FileOpError.IoFailure
             }
         }
@@ -51,6 +57,9 @@ object FileOpErrorMapper {
             FileOpError.TrashItemMissing -> R.string.err_trash_item_missing
             FileOpError.DeleteFailed -> R.string.msg_delete_failed
             FileOpError.RenameFailed -> R.string.msg_rename_failed
+            FileOpError.WrongPassword -> R.string.archive_password_wrong
+            FileOpError.VolumeDisconnected -> R.string.err_volume_disconnected
+            FileOpError.UnsupportedFormat -> R.string.err_unsupported_format
             FileOpError.IoFailure -> R.string.err_io_failure
         }
         return context.getString(resId)

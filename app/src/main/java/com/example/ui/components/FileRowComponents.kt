@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -72,11 +73,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
 import com.example.core.fs.ConflictAction
 import com.example.core.fs.DateFormatStyle
+import com.example.core.fs.DisplayLayoutMath
+import com.example.core.fs.DisplaySettings
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.core.fs.MetadataEntry
+import com.example.core.fs.MetadataStatus
+import com.example.core.fs.ViewMode
 import com.example.data.MediaThumbnailLoader
 import com.example.service.AudioPlaybackState
 import com.example.ui.theme.JetBrainsMono
@@ -84,6 +99,8 @@ import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 fun kindVisual(kind: FileKind): Pair<ImageVector, Color> = when (kind) {
@@ -103,16 +120,23 @@ fun kindVisual(kind: FileKind): Pair<ImageVector, Color> = when (kind) {
 fun FileIconOrThumbnail(
     item: FileItem,
     modifier: Modifier = Modifier,
-    size: Dp = 46.dp
+    size: Dp = 46.dp,
+    reqThumbnailPx: Int = 192
 ) {
     val context = LocalContext.current
-    var bitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
+    val density = LocalDensity.current.density
+    val safeReqPx = remember(reqThumbnailPx, size, density) {
+        DisplayLayoutMath.effectiveThumbnailPx(size.value, density).coerceAtLeast(reqThumbnailPx.coerceIn(128, 640))
+    }
+    var bitmap by remember(item.path, item.lastModified, item.size) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(item.path, item.kind) {
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, safeReqPx) {
         val targetPath = item.path
         val loaded = when (item.kind) {
-            FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, 192, context)
+            FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, safeReqPx, context)
             FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
+            FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, safeReqPx)
+            FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, safeReqPx)
             else -> null
         }
         if (item.path == targetPath) {
@@ -121,7 +145,8 @@ fun FileIconOrThumbnail(
     }
 
     val (icon, tint) = kindVisual(item.kind)
-    val squircle = RoundedCornerShape(size * 0.30f)
+    val squircle = RoundedCornerShape((size * 0.30f).coerceIn(6.dp, 28.dp))
+    val activeBitmap = bitmap?.takeIf { !it.isRecycled }
 
     if (item.isDirectory) {
         BadgedFolderIcon(
@@ -129,9 +154,9 @@ fun FileIconOrThumbnail(
             size = size,
             modifier = modifier
         )
-    } else if (bitmap != null) {
+    } else if (activeBitmap != null) {
         Image(
-            bitmap = bitmap!!.asImageBitmap(),
+            bitmap = activeBitmap.asImageBitmap(),
             contentDescription = item.name,
             contentScale = ContentScale.Crop,
             modifier = modifier
@@ -147,6 +172,60 @@ fun FileIconOrThumbnail(
             size = size,
             modifier = modifier
         )
+    }
+}
+
+@Composable
+private fun FilePreviewSurface(
+    item: FileItem,
+    reqThumbnailPx: Int,
+    iconSize: Dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var bitmap by remember(item.path, item.lastModified, item.size) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, reqThumbnailPx) {
+        val targetPath = item.path
+        val loaded = when (item.kind) {
+            FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, reqThumbnailPx, context)
+            FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
+            FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqThumbnailPx)
+            FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, reqThumbnailPx)
+            else -> null
+        }
+        if (item.path == targetPath) {
+            bitmap = loaded
+        }
+    }
+
+    val (icon, tint) = kindVisual(item.kind)
+    val activeBitmap = bitmap?.takeIf { !it.isRecycled }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier.background(
+            if (activeBitmap != null) Color.Black
+            else tint.copy(alpha = 0.12f)
+        )
+    ) {
+        if (item.isDirectory) {
+            BadgedFolderIcon(folderName = item.name, size = iconSize)
+        } else if (activeBitmap != null) {
+            Image(
+                bitmap = activeBitmap.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            HyperOsSquircleBadge(
+                icon = icon,
+                color = tint,
+                contentDescription = item.kind.name,
+                size = iconSize
+            )
+        }
     }
 }
 
@@ -202,76 +281,121 @@ fun FileListRow(
     modifier: Modifier = Modifier,
     showDetailedMeta: Boolean = false,
     useBinaryUnits: Boolean = true,
-    dateFormatStyle: com.example.core.fs.DateFormatStyle = com.example.core.fs.DateFormatStyle.MEDIUM
+    dateFormatStyle: DateFormatStyle = DateFormatStyle.MEDIUM,
+    displaySettings: DisplaySettings? = null
 ) {
     val ext = LocalTodFilesColors.current
+    val density = LocalDensity.current.density
+    val mode = displaySettings?.viewMode
+        ?: if (showDetailedMeta) ViewMode.DETAILED else ViewMode.EXTENDED_LIST
+    val isCompact = mode == ViewMode.COMPACT_LIST
+    val isDetailed = mode == ViewMode.DETAILED || showDetailedMeta
+    val effectiveSettings = displaySettings ?: DisplaySettings(viewMode = mode)
+    val iconSizeDp = if (displaySettings != null) {
+        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(20f, 120f).dp
+    } else if (isDetailed) {
+        38.dp
+    } else {
+        44.dp
+    }
+    val textScale = DisplayLayoutMath.effectiveTextScale(effectiveSettings)
+    val rowMinHeight = if (displaySettings != null) {
+        DisplayLayoutMath.effectiveRowHeightDp(effectiveSettings).dp
+    } else {
+        0.dp
+    }
+    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(iconSizeDp.value, density)
     val bg by animateColorAsState(
         targetValue = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
         animationSpec = TodFilesMotion.snappySpring(),
         label = "rowSelBg"
     )
     val leftMeta = if (item.isDirectory) {
-        androidx.compose.ui.res.pluralStringResource(R.plurals.item_count, item.childCount, item.childCount)
+        pluralStringResource(R.plurals.item_count, item.childCount, item.childCount)
     } else {
         FileTypeClassifier.formatBytes(item.size, useBinaryUnits)
     }
     val dateMeta = FileTypeClassifier.formatDate(item.lastModified, dateFormatStyle)
+    val verticalPad = when {
+        isCompact -> 5.dp
+        isDetailed -> 8.dp
+        else -> 10.dp
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .then(if (rowMinHeight > 0.dp) Modifier.heightIn(min = rowMinHeight) else Modifier)
             .background(bg)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = if (showDetailedMeta) 8.dp else 10.dp)
+            .padding(horizontal = 14.dp, vertical = verticalPad)
             .testTag("file_row_${item.name}")
     ) {
-        FileIconOrThumbnail(item = item, size = if (showDetailedMeta) 38.dp else 44.dp)
-        Spacer(Modifier.width(14.dp))
+        FileIconOrThumbnail(
+            item = item,
+            size = iconSizeDp,
+            reqThumbnailPx = reqThumbPx
+        )
+        Spacer(Modifier.width(if (isCompact) 10.dp else 14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = displayFileName(item.name, item.isDirectory, showExtensions),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = ((if (isCompact) 13.5f else 14.5f) * textScale).sp
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
-            if (showDetailedMeta) {
-                Text(
-                    text = dateMeta,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+            if (!isCompact) {
+                Spacer(Modifier.height(3.dp))
+                if (isDetailed) {
                     Text(
-                        text = leftMeta,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = dateMeta,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = (12f * textScale).sp),
                         color = ext.mutedText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = dateMeta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ext.mutedText,
-                        maxLines = 1
-                    )
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = leftMeta,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (12f * textScale).sp),
+                            color = ext.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = dateMeta,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (12f * textScale).sp),
+                            color = ext.mutedText,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
-        if (showDetailedMeta) {
+        if (isCompact) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = if (item.isDirectory) "${item.childCount}" else FileTypeClassifier.formatBytes(item.size, useBinaryUnits),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (11f * textScale).sp),
+                color = ext.mutedText,
+                maxLines = 1
+            )
+        }
+        if (isDetailed) {
+            Text(
+                text = if (item.isDirectory) "${item.childCount}" else FileTypeClassifier.formatBytes(item.size, useBinaryUnits),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (11f * textScale).sp),
                 color = ext.mutedText,
                 maxLines = 1,
                 modifier = Modifier.width(68.dp)
@@ -282,7 +406,7 @@ fun FileListRow(
                     append(if (item.canWrite) "W" else "-")
                     append(if (item.canExecute) "X" else "-")
                 },
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (11f * textScale).sp),
                 color = ext.mutedText,
                 modifier = Modifier.width(38.dp)
             )
@@ -308,17 +432,29 @@ fun FileGridTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    useBinaryUnits: Boolean = true
+    useBinaryUnits: Boolean = true,
+    displaySettings: DisplaySettings? = null
 ) {
     val ext = LocalTodFilesColors.current
+    val density = LocalDensity.current.density
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(20.dp)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
+    val effectiveSettings = displaySettings ?: DisplaySettings(viewMode = ViewMode.GRID)
+    val iconSizeDp = if (displaySettings != null) {
+        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(30f, 160f).dp
+    } else {
+        58.dp
+    }
+    val textScale = DisplayLayoutMath.effectiveTextScale(effectiveSettings)
+    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(iconSizeDp.value, density)
+    val minHeight = if (effectiveSettings.rowHeightDp > 0) effectiveSettings.rowHeightDp.dp else 0.dp
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
+            .then(if (minHeight > 0.dp) Modifier.heightIn(min = minHeight) else Modifier)
             .hyperOsPressScale(interaction)
             .clip(shape)
             .border(1.dp, borderColor, shape)
@@ -332,10 +468,14 @@ fun FileGridTile(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(12.dp)
+            .padding(10.dp)
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            FileIconOrThumbnail(item = item, size = 58.dp)
+            FileIconOrThumbnail(
+                item = item,
+                size = iconSizeDp,
+                reqThumbnailPx = reqThumbPx
+            )
             if (isSelected) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
@@ -348,10 +488,13 @@ fun FileGridTile(
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = displayFileName(item.name, item.isDirectory, showExtensions),
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (12f * textScale).sp
+            ),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -360,9 +503,184 @@ fun FileGridTile(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = FileTypeClassifier.formatBytes(item.size, useBinaryUnits),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (10.5f * textScale).sp),
                 color = ext.mutedText,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FileGalleryCard(
+    item: FileItem,
+    isSelected: Boolean,
+    showExtensions: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    useBinaryUnits: Boolean = true,
+    displaySettings: DisplaySettings = DisplaySettings(viewMode = ViewMode.GALLERY)
+) {
+    val ext = LocalTodFilesColors.current
+    val density = LocalDensity.current.density
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(18.dp)
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
+    val textScale = DisplayLayoutMath.effectiveTextScale(displaySettings)
+    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(36f, 96f).dp
+    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(
+        (DisplayLayoutMath.baseIconSizeDp(ViewMode.GALLERY) * displaySettings.iconScalePercent / 100f),
+        density
+    )
+    val minHeight = if (displaySettings.rowHeightDp > 0) displaySettings.rowHeightDp.dp else 0.dp
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (minHeight > 0.dp) Modifier.heightIn(min = minHeight) else Modifier)
+            .hyperOsPressScale(interaction)
+            .clip(shape)
+            .border(1.dp, borderColor, shape)
+            .background(
+                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surface
+            )
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 3f)
+        ) {
+            FilePreviewSurface(
+                item = item,
+                reqThumbnailPx = reqThumbPx,
+                iconSize = iconSize,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = stringResource(R.string.cd_selected),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface)
+                )
+            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                text = displayFileName(item.name, item.isDirectory, showExtensions),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = (12.5f * textScale).sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (item.isDirectory) {
+                    pluralStringResource(R.plurals.item_count, item.childCount, item.childCount)
+                } else {
+                    FileTypeClassifier.formatBytes(item.size, useBinaryUnits)
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (10.5f * textScale).sp),
+                color = ext.mutedText,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FileMosaicTile(
+    item: FileItem,
+    isSelected: Boolean,
+    showExtensions: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    displaySettings: DisplaySettings = DisplaySettings(viewMode = ViewMode.MOSAIC)
+) {
+    val ext = LocalTodFilesColors.current
+    val density = LocalDensity.current.density
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(10.dp)
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
+    val textScale = DisplayLayoutMath.effectiveTextScale(displaySettings)
+    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(28f, 76f).dp
+    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(
+        (DisplayLayoutMath.baseIconSizeDp(ViewMode.MOSAIC) * displaySettings.iconScalePercent / 100f),
+        density
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .hyperOsPressScale(interaction)
+            .clip(shape)
+            .border(1.dp, borderColor, shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    ) {
+        FilePreviewSurface(
+            item = item,
+            reqThumbnailPx = reqThumbPx,
+            iconSize = iconSize,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                    )
+                )
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = displayFileName(item.name, item.isDirectory, showExtensions),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = (10f * textScale).sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = stringResource(R.string.cd_selected),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
             )
         }
     }
@@ -389,11 +707,19 @@ fun MiniAudioPlayerBar(
         onRegisterProgressConsumer()
         onDispose { onUnregisterProgressConsumer() }
     }
-    var artwork by remember(audio.currentPath) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(audio.currentPath) {
+    var artwork by remember(audio.currentPath, audio.artworkKey) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(audio.currentPath, audio.artworkKey) {
         val targetPath = audio.currentPath
-        val loaded = targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context) }
-        if (audio.currentPath == targetPath) {
+        val targetKey = audio.artworkKey
+        val bytes = audio.artworkBytes
+        val loaded = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            }
+        } else {
+            targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 128) }
+        }
+        if (audio.currentPath == targetPath && audio.artworkKey == targetKey) {
             artwork = loaded
         }
     }
@@ -591,8 +917,18 @@ fun PropertiesDialog(
     sha256: String?,
     onDismiss: () -> Unit,
     useBinaryUnits: Boolean = true,
-    dateFormatStyle: DateFormatStyle = DateFormatStyle.MEDIUM
+    dateFormatStyle: DateFormatStyle = DateFormatStyle.MEDIUM,
+    isBookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
+    metadataEntries: List<MetadataEntry> = emptyList(),
+    onOpenChecksums: (() -> Unit)? = null,
+    onOpenHexViewer: (() -> Unit)? = null,
+    onOpenCompare: (() -> Unit)? = null,
+    onEditAudioTags: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onCopied: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val file = File(item.path)
     val perms = buildList {
         if (file.canRead()) add(stringResource(R.string.perm_read))
@@ -600,14 +936,24 @@ fun PropertiesDialog(
         if (file.canExecute()) add(stringResource(R.string.perm_execute))
     }.joinToString(" · ").ifBlank { stringResource(R.string.perm_none) }
 
+    val copyValue: (String, String) -> Unit = { label, value ->
+        copyToClipboard(context, label, value)
+        onCopied?.invoke()
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = TodFilesRadius.OneUiCard,
         title = { Text(stringResource(R.string.action_properties), style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PropRow(stringResource(R.string.prop_name), item.name)
-                PropRow(stringResource(R.string.prop_path), item.path, mono = true)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                PropRow(stringResource(R.string.prop_name), item.name, onClick = { copyValue("name", item.name) })
+                PropRow(stringResource(R.string.prop_path), item.path, mono = true, onClick = { copyValue("path", item.path) })
                 PropRow(
                     stringResource(R.string.prop_size),
                     if (item.isDirectory) {
@@ -626,11 +972,65 @@ fun PropertiesDialog(
                     PropRow(
                         stringResource(R.string.prop_sha256),
                         sha256 ?: stringResource(R.string.prop_calculating),
-                        mono = true
+                        mono = true,
+                        onClick = sha256?.let { hash -> { copyValue("sha256", hash) } }
                     )
+                }
+                metadataEntries.forEach { entry ->
+                    val statusTint = when (entry.status) {
+                        MetadataStatus.VERIFIED -> null
+                        MetadataStatus.UNAVAILABLE -> LocalTodFilesColors.current.mutedText
+                        MetadataStatus.UNSUPPORTED -> TodFilesColors.FolderAmber
+                    }
+                    PropRow(
+                        label = entry.label,
+                        value = entry.value,
+                        mono = entry.mono,
+                        valueColor = statusTint,
+                        onClick = { copyValue(entry.label, entry.value) }
+                    )
+                }
+
+                if (onOpenChecksums != null || onOpenHexViewer != null || onOpenCompare != null ||
+                    onEditAudioTags != null || onAddToPlaylist != null
+                ) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    ) {
+                        if (!item.isDirectory && onEditAudioTags != null) {
+                            TextButton(onClick = onEditAudioTags) { Text(stringResource(R.string.audio_tags_title)) }
+                        }
+                        if (!item.isDirectory && onAddToPlaylist != null) {
+                            TextButton(onClick = onAddToPlaylist) { Text(stringResource(R.string.playlist_add_action)) }
+                        }
+                        if (!item.isDirectory && onOpenChecksums != null) {
+                            TextButton(onClick = onOpenChecksums) { Text(stringResource(R.string.checksum_title)) }
+                        }
+                        if (!item.isDirectory && onOpenHexViewer != null) {
+                            TextButton(onClick = onOpenHexViewer) { Text("HEX") }
+                        }
+                        if (onOpenCompare != null) {
+                            TextButton(onClick = onOpenCompare) { Text(stringResource(R.string.compare_title)) }
+                        }
+                    }
                 }
             }
         },
+        dismissButton = if (onToggleBookmark != null) {
+            {
+                TextButton(onClick = onToggleBookmark) {
+                    Text(
+                        stringResource(
+                            if (isBookmarked) R.string.action_remove_bookmark
+                            else R.string.action_add_bookmark
+                        ),
+                        color = TodFilesColors.SettingsTeal
+                    )
+                }
+            }
+        } else null,
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_close))
@@ -640,8 +1040,19 @@ fun PropertiesDialog(
 }
 
 @Composable
-private fun PropRow(label: String, value: String, mono: Boolean = false) {
-    Column {
+private fun PropRow(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    valueColor: Color? = null,
+    onClick: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 1.dp)
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
@@ -652,7 +1063,7 @@ private fun PropRow(label: String, value: String, mono: Boolean = false) {
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = if (mono) JetBrainsMono else MaterialTheme.typography.bodySmall.fontFamily
             ),
-            color = MaterialTheme.colorScheme.onSurface
+            color = valueColor ?: MaterialTheme.colorScheme.onSurface
         )
     }
 }

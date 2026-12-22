@@ -20,9 +20,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
@@ -75,7 +77,9 @@ fun TodFilesDrawerSheet(
     onOpenDownloads: () -> Unit,
     onToggleBookmark: (String) -> Unit,
     onClearHistory: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenBookmark: (String) -> Unit = onOpenFolder,
+    onRemoveHistoryItem: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
     var activeTab by remember { mutableIntStateOf(0) }
@@ -149,12 +153,13 @@ fun TodFilesDrawerSheet(
                 )
                 1 -> BookmarksDrawerTab(
                     bookmarks = userPrefs.bookmarks,
-                    onOpenFolder = onOpenFolder,
+                    onOpenBookmark = onOpenBookmark,
                     onRemoveBookmark = onToggleBookmark
                 )
                 else -> HistoryDrawerTab(
                     recentPaths = userPrefs.recentFolderPaths,
                     onOpenFolder = onOpenFolder,
+                    onRemoveItem = onRemoveHistoryItem,
                     onClearHistory = onClearHistory
                 )
             }
@@ -415,7 +420,7 @@ private fun FoldersDrawerTab(
 @Composable
 private fun BookmarksDrawerTab(
     bookmarks: List<String>,
-    onOpenFolder: (String) -> Unit,
+    onOpenBookmark: (String) -> Unit,
     onRemoveBookmark: (String) -> Unit
 ) {
     val ext = LocalTodFilesColors.current
@@ -434,15 +439,25 @@ private fun BookmarksDrawerTab(
         LazyColumn(modifier = Modifier.fillMaxWidth()) {
             items(bookmarks, key = { it }) { path ->
                 val f = File(path)
+                val isDir = f.isDirectory || !f.exists()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenFolder(path) }
+                        .clickable { onOpenBookmark(path) }
                         .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
-                        BadgedFolderIcon(folderName = f.name, size = 28.dp)
+                        if (isDir) {
+                            BadgedFolderIcon(folderName = f.name, size = 28.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.InsertDriveFile,
+                                contentDescription = null,
+                                tint = TodFilesColors.SettingsTeal,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -478,6 +493,7 @@ private fun BookmarksDrawerTab(
 private fun HistoryDrawerTab(
     recentPaths: List<String>,
     onOpenFolder: (String) -> Unit,
+    onRemoveItem: (String) -> Unit,
     onClearHistory: () -> Unit
 ) {
     val ext = LocalTodFilesColors.current
@@ -522,7 +538,7 @@ private fun HistoryDrawerTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onOpenFolder(path) }
-                            .padding(horizontal = 16.dp, vertical = 11.dp)
+                            .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
                             BadgedFolderIcon(folderName = f.name, size = 28.dp)
@@ -541,6 +557,17 @@ private fun HistoryDrawerTab(
                                 color = ext.mutedText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemoveItem(path) },
+                            modifier = Modifier.testTag("history_remove_${path.hashCode()}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.cd_remove_recent),
+                                tint = ext.mutedText,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

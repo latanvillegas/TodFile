@@ -8,6 +8,9 @@ composeBom = "2026.09.00"
 coroutines = "1.11.0"
 documentFile = "1.1.0"
 media3 = "1.12.0-rc02"
+commonsCompress = "1.28.0"
+xzJava = "1.13"
+junrar = "8.1.2"
 junit = "4.13.2"
 
 [libraries]
@@ -28,9 +31,13 @@ androidx-compose-material3 = { group = "androidx.compose.material3", name = "mat
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentFile" }
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+androidx-media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xzJava" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

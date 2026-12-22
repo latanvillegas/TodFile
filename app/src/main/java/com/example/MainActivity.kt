@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -60,9 +61,16 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
 import android.content.res.Configuration
 import androidx.compose.runtime.mutableStateOf
+import com.example.core.fs.AudioDspRuntimeStatus
+import com.example.core.fs.AudioDspScope
+import com.example.core.fs.DisplayLayoutMath
+import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.ViewMode
+import com.example.data.StartLocation
+import com.example.ui.components.ArchivePasswordDialog
 import com.example.ui.components.ConflictDialog
 import com.example.ui.components.MiniAudioPlayerBar
+import com.example.ui.components.PackageInspectorDialog
 import com.example.ui.components.TodFilesDrawerSheet
 import com.example.ui.screens.AnalysisScreen
 import com.example.ui.screens.AppsScreen
@@ -70,8 +78,12 @@ import com.example.ui.screens.ArchiveViewerScreen
 import com.example.ui.screens.AudioPlayerScreen
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.CategoryScreen
+import com.example.ui.screens.CompareScreen
+import com.example.ui.screens.EpubViewerScreen
+import com.example.ui.screens.HexViewerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageViewerScreen
+import com.example.ui.screens.OfficePreviewScreen
 import com.example.ui.screens.PdfViewerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextEditorScreen
@@ -82,23 +94,30 @@ import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
 import com.example.ui.theme.TodFilesTheme
 import com.example.viewmodel.BrowserViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
     private val isInPipModeState = mutableStateOf(false)
+    private var isColdLaunch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        isColdLaunch = savedInstanceState == null &&
+            (intent?.action == Intent.ACTION_MAIN || intent?.action == null)
         handleIncomingIntent(intent)
 
         setContent {
             val prefs by viewModel.userPrefs.collectAsStateWithLifecycle()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val audioState by viewModel.audioState.collectAsStateWithLifecycle()
+            val audioDspStatus by viewModel.audioDspStatus.collectAsStateWithLifecycle()
+            val installState by viewModel.installState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
@@ -113,6 +132,14 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.StartActivityForResult()
             ) {
                 viewModel.refreshPermissionAndHome()
+            }
+
+            val safTreeLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri ->
+                if (treeUri != null) {
+                    viewModel.persistSafTree(treeUri)
+                }
             }
 
             val requestStoragePermission: () -> Unit = {
@@ -138,6 +165,29 @@ class MainActivity : ComponentActivity() {
                 if (msg != null) {
                     snackbarHostState.showSnackbar(msg)
                     viewModel.consumeToast()
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                if (isColdLaunch) {
+                    isColdLaunch = false
+                    if (uiState.hasStoragePermission && uiState.screen is AppScreen.Home) {
+                        val targetPath = withContext(Dispatchers.IO) {
+                            when (prefs.startLocation) {
+                                StartLocation.HOME -> null
+                                StartLocation.INTERNAL_STORAGE ->
+                                    Environment.getExternalStorageDirectory().absolutePath
+                                        .takeIf { File(it).isDirectory }
+                                StartLocation.LAST_FOLDER ->
+                                    prefs.recentFolderPaths.firstOrNull { File(it).isDirectory }
+                                StartLocation.FAVORITE_FOLDER ->
+                                    prefs.startFavoritePath?.takeIf { File(it).exists() }
+                            }
+                        }
+                        if (targetPath != null && uiState.screen is AppScreen.Home) {
+                            viewModel.openBookmark(targetPath)
+                        }
+                    }
                 }
             }
 
@@ -188,7 +238,12 @@ class MainActivity : ComponentActivity() {
                                 viewModel.navigateTo(AppScreen.Category(MediaCategory.DOWNLOADS))
                             },
                             onToggleBookmark = { path -> viewModel.toggleBookmark(path) },
-                            onClearHistory = { viewModel.prefs.clearRecentFolders() }
+                            onClearHistory = { viewModel.prefs.clearRecentFolders() },
+                            onRemoveHistoryItem = { path -> viewModel.prefs.removeRecentFolder(path) },
+                            onOpenBookmark = { path ->
+                                scope.launch { drawerState.close() }
+                                viewModel.openBookmark(path)
+                            }
                         )
                     }
                 ) {
@@ -223,9 +278,11 @@ class MainActivity : ComponentActivity() {
                                         uiState = uiState,
                                         prefs = prefs,
                                         audioState = audioState,
+                                        audioDspStatus = audioDspStatus,
                                         viewModel = viewModel,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
                                         onRequestPermission = requestStoragePermission,
+                                        onAddSafTree = { safTreeLauncher.launch(null) },
                                         isInPipMode = isInPipModeState.value,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -290,6 +347,63 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismiss = {
                             viewModel.resolveConflict(com.example.core.fs.ConflictAction.SKIP, false)
+                        }
+                    )
+                }
+
+                uiState.inspectingPackage?.let { summary ->
+                    PackageInspectorDialog(
+                        summary = summary,
+                        installState = installState,
+                        canRequestInstalls = viewModel.canRequestPackageInstalls(),
+                        useBinaryUnits = prefs.sizeUnitBinary,
+                        onDismiss = { viewModel.dismissPackageInspector() },
+                        onInstallLegacyApk = { viewModel.installLegacyApk(it) },
+                        onInstallSplitContainer = { viewModel.installSplitContainer(it) },
+                        onCancelInstall = { viewModel.cancelSplitInstall() },
+                        onRequestInstallPermission = { viewModel.requestUnknownSourcesPermission() }
+                    )
+                }
+
+                uiState.archivePasswordPrompt?.let { prompt ->
+                    ArchivePasswordDialog(
+                        archiveName = prompt.archiveName,
+                        isWrongPassword = prompt.isWrongPassword,
+                        onSubmit = { chars -> viewModel.submitArchivePassword(chars) },
+                        onDismiss = { viewModel.dismissArchivePassword() }
+                    )
+                }
+
+                uiState.pendingOpenChoice?.let { choice ->
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissOpenChoice() },
+                        shape = TodFilesRadius.OneUiCard,
+                        title = { Text(stringResource(R.string.open_choice_title)) },
+                        text = { Text(choice.item.name) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    viewModel.dismissOpenChoice()
+                                    viewModel.openItem(choice.item, choice.siblings, bypassAssociation = true)
+                                }
+                            ) {
+                                Text(stringResource(R.string.open_choice_internal))
+                            }
+                        },
+                        dismissButton = {
+                            Row {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.dismissOpenChoice()
+                                        viewModel.openExternally(choice.item.path)
+                                    }
+                                ) {
+                                    Text(stringResource(R.string.open_choice_external))
+                                }
+                                TextButton(onClick = { viewModel.dismissOpenChoice() }) {
+                                    Text(stringResource(R.string.action_cancel))
+                                }
+                            }
                         }
                     )
                 }
@@ -358,9 +472,11 @@ private fun ScreenRouter(
     uiState: com.example.viewmodel.BrowserUiState,
     prefs: com.example.data.UserPrefs,
     audioState: com.example.service.AudioPlaybackState,
+    audioDspStatus: AudioDspRuntimeStatus,
     viewModel: BrowserViewModel,
     onOpenDrawer: () -> Unit,
     onRequestPermission: () -> Unit,
+    onAddSafTree: () -> Unit,
     isInPipMode: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -380,7 +496,12 @@ private fun ScreenRouter(
             },
             onRefresh = { viewModel.refreshPermissionAndHome() },
             onToggleTheme = { viewModel.prefs.setThemeMode(it) },
-            modifier = modifier
+            modifier = modifier,
+            onOpenPinnedPath = { viewModel.openBookmark(it) },
+            onSaveHomeCustomization = { hidden, order, cols, scale, pinned, startLoc, startFav ->
+                viewModel.prefs.setHomeCustomization(hidden, order, cols, scale, pinned, startLoc, startFav)
+            },
+            onResetHomeCustomization = { viewModel.prefs.resetHomeCustomization() }
         )
         is AppScreen.Browser -> BrowserScreen(
             path = screen.path,
@@ -398,8 +519,10 @@ private fun ScreenRouter(
             onClearSelection = { viewModel.clearSelection() },
             onSetSearchOpen = { viewModel.setSearchOpen(it) },
             onSearchQuery = { viewModel.updateSearchQuery(it) },
-            onSetSort = { field, order -> viewModel.setSort(field, order) },
-            onSetViewMode = { viewModel.setViewMode(it) },
+            onSetSort = { field, order -> viewModel.setSort(field, order, screen.path) },
+            onSetViewMode = { mode, folderPath -> viewModel.setViewMode(mode, folderPath) },
+            onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
+            onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
             onSetShowHidden = { viewModel.setShowHidden(it) },
             onToggleBookmark = { viewModel.toggleBookmark(it) },
             onOpenSettings = { viewModel.navigateTo(AppScreen.Settings) },
@@ -413,7 +536,38 @@ private fun ScreenRouter(
             onCompress = { paths, name -> viewModel.compressItems(paths, name) },
             onShare = { viewModel.shareItems(it) },
             onComputeSha256 = { viewModel.computeSha256(it) },
-            modifier = modifier
+            modifier = modifier,
+            onSearchFilterChange = { viewModel.updateSearchFilter(it) },
+            onSearchSubmit = { viewModel.submitSearchQuery(it) },
+            onCancelSearch = { viewModel.cancelSearch() },
+            onRemoveSearchHistory = { viewModel.removeSearchHistoryItem(it) },
+            onClearSearchHistory = { viewModel.clearSearchHistory() },
+            onInvertSelection = { viewModel.invertSelection(it) },
+            onSelectByExtension = { list, ext -> viewModel.selectByExtension(list, ext) },
+            onSelectByCategory = { list, kind -> viewModel.selectByCategory(list, kind) },
+            onBatchRename = { list, spec -> viewModel.executeBatchRename(list, spec) },
+            onResetFolderSort = { viewModel.resetFolderSort(it) },
+            onSetGroupMode = { viewModel.setGroupMode(it) },
+            onSaveScrollPosition = { p, idx, off -> viewModel.saveScrollPosition(p, idx, off) },
+            onGetScrollPosition = { p -> viewModel.getScrollPosition(p) },
+            onCompressAdvanced = { paths, dest, name, level, tarContainer ->
+                viewModel.compressItemsAdvanced(paths, dest, name, level, tarContainer)
+            },
+            onCopyMoveTo = { paths, destDir, move ->
+                viewModel.copyOrMoveItemsTo(paths, destDir, move)
+            },
+            onComputeChecksums = { f, algs, prog -> viewModel.computeChecksums(f, algs, prog) },
+            onParseChecksumFile = { f -> viewModel.parseChecksumFile(f) },
+            onInspectMetadata = { item -> viewModel.inspectAdvancedMetadata(item) },
+            onOpenHexViewer = { p -> viewModel.openHexViewer(p) },
+            onOpenCompare = { left, right -> viewModel.openCompare(left, right) },
+            onCompressExtended = { paths, dest, name, fmt ->
+                viewModel.compressItemsExtended(paths, dest, name, fmt)
+            },
+            onAudioTagsSaved = { path -> viewModel.invalidateAudioArtworkAndRefresh(path) },
+            onSavePlaylists = { playlists -> viewModel.savePlaylists(playlists) },
+            onPlayQueue = { paths, idx -> viewModel.playAudioQueue(paths, idx) },
+            onNotify = { viewModel.showToast(it) }
         )
         is AppScreen.Category -> CategoryScreen(
             category = screen.category,
@@ -422,9 +576,10 @@ private fun ScreenRouter(
             onBack = { viewModel.handleBack() },
             onOpenItem = { item, list -> viewModel.openItem(item, list) },
             onToggleViewMode = {
-                val next = if (prefs.viewMode == ViewMode.GRID) ViewMode.LIST else ViewMode.GRID
-                viewModel.setViewMode(next)
+                viewModel.setViewMode(DisplayLayoutMath.nextViewMode(prefs.viewMode))
             },
+            onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
+            onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
             onRefresh = { viewModel.loadCategory(screen.category) },
             modifier = modifier
         )
@@ -432,6 +587,9 @@ private fun ScreenRouter(
             uiState = uiState,
             onBack = { viewModel.handleBack() },
             onRefresh = { viewModel.loadApps(force = true) },
+            onLoadPackageFiles = { force -> viewModel.loadPackageFiles(force) },
+            onInspectInstalledApp = { viewModel.inspectInstalledApp(it) },
+            onInspectPackageFile = { viewModel.inspectPackageFile(it) },
             onLaunch = { viewModel.launchApp(it) },
             onBackup = { viewModel.backupAppApk(it) },
             onInfo = { viewModel.openAppInfo(it) },
@@ -447,7 +605,9 @@ private fun ScreenRouter(
             onOpenFile = { viewModel.openItem(it, uiState.analysisReport?.largestFiles.orEmpty()) },
             onOpenFolder = { viewModel.openFolderInBrowser(it) },
             onCleanEmpty = { viewModel.cleanEmptyFolders(it) },
-            modifier = modifier
+            modifier = modifier,
+            onCancelAnalysis = { viewModel.cancelAnalysis() },
+            onDeleteItems = { paths, perm -> viewModel.deleteAnalysisItems(paths, perm) }
         )
         is AppScreen.Trash -> TrashScreen(
             uiState = uiState,
@@ -463,7 +623,9 @@ private fun ScreenRouter(
             cacheBytes = uiState.cacheBytes,
             onBack = { viewModel.handleBack() },
             onThemeChange = { viewModel.prefs.setThemeMode(it) },
-            onViewModeChange = { viewModel.prefs.setViewMode(it) },
+            onViewModeChange = { viewModel.setViewMode(it) },
+            onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
+            onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
             onShowHiddenChange = { viewModel.setShowHidden(it) },
             onShowExtensionsChange = { viewModel.prefs.setShowExtensions(it) },
             onMoveToTrashChange = { viewModel.prefs.setMoveToTrashByDefault(it) },
@@ -475,6 +637,36 @@ private fun ScreenRouter(
             onShowBookmarkMenuChange = { viewModel.prefs.setShowBookmarkMenu(it) },
             onShowQuickBarChange = { viewModel.prefs.setShowQuickCommandsBar(it) },
             onClearCache = { viewModel.clearThumbnailCache() },
+            thumbnailCacheBytes = uiState.thumbnailCacheBytes,
+            cacheBreakdown = uiState.cacheBreakdown,
+            onClearOrphanCache = { viewModel.clearOrphanCache() },
+            onClearRecoverableCache = { viewModel.clearRecoverableCache() },
+            onClearThumbnailCacheOnly = { viewModel.clearThumbnailCacheOnly() },
+            onSaveSlideshowDefaults = { interval, shuffle, repeat ->
+                viewModel.prefs.setSlideshowDefaults(interval, shuffle, repeat)
+            },
+            onSaveVideoDefaultFit = { mode -> viewModel.prefs.setVideoDefaultFitMode(mode) },
+            onSaveReaderPrefs = { fs, ls, mg, theme ->
+                viewModel.prefs.setReaderPrefs(fs, ls, mg, theme)
+            },
+            onSaveHexDefaultBpr = { bpr -> viewModel.prefs.setHexDefaultBytesPerRow(bpr) },
+            onSetFileAssociation = { cat, mode -> viewModel.prefs.setFileAssociation(cat, mode) },
+            onResetFileAssociations = { viewModel.prefs.resetFileAssociations() },
+            onAddSafTree = onAddSafTree,
+            onRemoveSafTree = { uri -> viewModel.removeSafTree(uri) },
+            onApplyBackupSnapshot = {
+                viewModel.prefs.applySnapshotPreservingSaf(it)
+                viewModel.reloadMusicDsp()
+            },
+            onResetPrefsCategory = {
+                viewModel.prefs.resetCategory(it)
+                viewModel.reloadMusicDsp()
+            },
+            onChangeMediaEfficiencyMode = { mode ->
+                viewModel.prefs.setMediaEfficiencyMode(mode)
+                viewModel.reloadMusicDsp()
+            },
+            onNotify = { viewModel.showToast(it) },
             modifier = modifier
         )
         is AppScreen.ArchiveViewer -> ArchiveViewerScreen(
@@ -482,7 +674,13 @@ private fun ScreenRouter(
             uiState = uiState,
             onBack = { viewModel.handleBack() },
             onExtract = { intoSub -> viewModel.extractArchive(screen.path, intoSub) },
-            modifier = modifier
+            modifier = modifier,
+            onExtractTo = { dest, selected, conflict ->
+                viewModel.extractArchiveTo(screen.path, dest, selected, conflict)
+            },
+            onOpenEntry = { entryName -> viewModel.openArchiveEntry(screen.path, entryName) },
+            bookmarks = prefs.bookmarks,
+            recentPaths = prefs.recentFolderPaths
         )
         is AppScreen.ImageViewer -> ImageViewerScreen(
             paths = screen.paths,
@@ -490,14 +688,50 @@ private fun ScreenRouter(
             onBack = { viewModel.handleBack() },
             onShare = { viewModel.shareItems(listOf(it)) },
             onOpenExternal = { viewModel.openExternally(it) },
+            slideshowIntervalSec = prefs.slideshowIntervalSec,
+            slideshowShuffle = prefs.slideshowShuffle,
+            slideshowRepeat = prefs.slideshowRepeat,
             modifier = modifier
         )
         is AppScreen.VideoPlayer -> VideoPlayerScreen(
             path = screen.path,
             onBack = { viewModel.handleBack() },
+            queuePaths = screen.queuePaths,
+            initialIndex = screen.initialIndex,
             isInPipMode = isInPipMode,
+            defaultAspectMode = prefs.videoDefaultFitMode,
+            efficiencyMode = prefs.mediaEfficiencyMode,
+            videoDspProfile = prefs.videoDspProfile,
+            customVideoAudioPresets = prefs.customAudioPresetsFor(AudioDspScope.VIDEO),
+            videoVisualProfile = prefs.videoVisualProfile,
+            customVideoPresets = prefs.customVideoPresets,
+            subtitleStylePrefs = prefs.subtitleStylePrefs,
+            videoBehaviorPrefs = prefs.videoBehaviorPrefs,
+            savedPositionMs = { p -> prefs.videoPositionFor(p) },
+            onSaveVideoPosition = { p, pos, dur -> viewModel.prefs.saveVideoPosition(p, pos, dur) },
+            onChangeEfficiencyMode = { mode ->
+                viewModel.prefs.setMediaEfficiencyMode(mode)
+                viewModel.reloadMusicDsp()
+            },
+            onSaveVideoDspProfile = { profile -> viewModel.prefs.setAudioDspProfile(AudioDspScope.VIDEO, profile) },
+            onResetVideoDspProfile = { viewModel.prefs.resetAudioDspProfile(AudioDspScope.VIDEO) },
+            onSaveCustomVideoAudioPreset = { name, profile -> viewModel.prefs.saveCustomAudioPreset(AudioDspScope.VIDEO, name, profile) },
+            onRenameCustomVideoAudioPreset = { id, name -> viewModel.prefs.renameCustomAudioPreset(id, name) },
+            onDeleteCustomVideoAudioPreset = { id -> viewModel.prefs.deleteCustomAudioPreset(id) },
+            onSaveVideoVisualProfile = { profile -> viewModel.prefs.setVideoVisualProfile(profile) },
+            onResetVideoVisualProfile = { viewModel.prefs.resetVideoVisualProfile() },
+            onSaveCustomVideoPreset = { name, profile -> viewModel.prefs.saveCustomVideoPreset(name, profile) },
+            onRenameCustomVideoPreset = { id, name -> viewModel.prefs.renameCustomVideoPreset(id, name) },
+            onDeleteCustomVideoPreset = { id -> viewModel.prefs.deleteCustomVideoPreset(id) },
+            onSaveSubtitleStyle = { style -> viewModel.prefs.setSubtitleStylePrefs(style) },
+            onResetSubtitleStyle = { viewModel.prefs.resetSubtitleStylePrefs() },
+            onSaveVideoBehavior = { behavior -> viewModel.prefs.setVideoBehaviorPrefs(behavior) },
+            onHandoffToBackgroundAudio = { p, pos, spd, keepPitch ->
+                viewModel.handoffVideoToBackgroundAudio(p, pos, spd, keepPitch)
+            },
             onPauseBackgroundAudio = { viewModel.pauseAudioIfActive() },
             onOpenExternal = { viewModel.openExternally(it) },
+            onNotify = { viewModel.showToast(it) },
             modifier = modifier
         )
         is AppScreen.AudioPlayer -> AudioPlayerScreen(
@@ -513,6 +747,28 @@ private fun ScreenRouter(
             onPlayQueueItem = { idx -> viewModel.playAudioQueueItem(idx) },
             onRegisterProgressConsumer = { viewModel.registerAudioProgressConsumer() },
             onUnregisterProgressConsumer = { viewModel.unregisterAudioProgressConsumer() },
+            efficiencyMode = prefs.mediaEfficiencyMode,
+            musicDspProfile = prefs.musicDspProfile,
+            dspStatus = audioDspStatus,
+            customMusicPresets = prefs.customAudioPresetsFor(AudioDspScope.MUSIC),
+            onChangeEfficiencyMode = { mode ->
+                viewModel.prefs.setMediaEfficiencyMode(mode)
+                viewModel.reloadMusicDsp()
+            },
+            onSaveMusicDspProfile = { profile ->
+                viewModel.prefs.setAudioDspProfile(AudioDspScope.MUSIC, profile)
+                viewModel.reloadMusicDsp()
+            },
+            onResetMusicDspProfile = {
+                viewModel.prefs.resetAudioDspProfile(AudioDspScope.MUSIC)
+                viewModel.reloadMusicDsp()
+            },
+            onSaveCustomMusicPreset = { name, profile -> viewModel.prefs.saveCustomAudioPreset(AudioDspScope.MUSIC, name, profile) },
+            onRenameCustomMusicPreset = { id, name -> viewModel.prefs.renameCustomAudioPreset(id, name) },
+            onDeleteCustomMusicPreset = { id -> viewModel.prefs.deleteCustomAudioPreset(id) },
+            onSetSleepTimer = { mode, minutes -> viewModel.setAudioSleepTimer(mode, minutes) },
+            onCancelSleepTimer = { viewModel.cancelAudioSleepTimer() },
+            onNotify = { viewModel.showToast(it) },
             modifier = modifier
         )
         is AppScreen.TextEditor -> TextEditorScreen(
@@ -521,13 +777,73 @@ private fun ScreenRouter(
             onSave = { f, c -> viewModel.saveTextFile(f, c) },
             onNotify = { viewModel.showToast(it) },
             onBack = { viewModel.handleBack() },
-            modifier = modifier
+            modifier = modifier,
+            onLoadDocument = { f, enc -> viewModel.loadTextDocument(f, enc) },
+            onSaveDocument = { f, txt, enc, eol, snap, force ->
+                viewModel.saveTextDocumentAtomic(f, txt, enc, eol, snap, force)
+            },
+            onOpenHexViewer = { p -> viewModel.openHexViewer(p) },
+            onReadTextChunk = { f, off, len, enc, known ->
+                viewModel.techTools.readTextChunk(f, off, len, enc, known)
+            },
+            onBuildSparseIndex = { f -> viewModel.techTools.buildSparseLineIndex(f) },
+            onSearchLargeText = { f, q, off, enc ->
+                viewModel.techTools.searchTextInLargeFile(f, q, off, enc)
+            },
+            volumes = uiState.volumes,
+            bookmarks = prefs.bookmarks,
+            recentPaths = prefs.recentFolderPaths
         )
         is AppScreen.PdfViewer -> PdfViewerScreen(
             path = screen.path,
             onBack = { viewModel.handleBack() },
             onOpenExternal = { viewModel.openExternally(it) },
+            initialPage = prefs.documentPositionFor(screen.path),
+            bookmarks = prefs.documentBookmarksFor(screen.path),
+            onSavePage = { page -> viewModel.prefs.saveDocumentPosition(screen.path, page) },
+            onToggleBookmark = { page -> viewModel.prefs.toggleDocumentBookmark(screen.path, page) },
             modifier = modifier
+        )
+        is AppScreen.EpubViewer -> EpubViewerScreen(
+            path = screen.path,
+            initialChapterIndex = prefs.documentPositionFor(screen.path),
+            bookmarks = prefs.documentBookmarksFor(screen.path),
+            fontSizeSp = prefs.readerFontSizeSp,
+            lineSpacingPct = prefs.readerLineSpacingPct,
+            marginDp = prefs.readerMarginDp,
+            readerTheme = prefs.readerTheme,
+            onSaveChapter = { ch -> viewModel.prefs.saveDocumentPosition(screen.path, ch) },
+            onToggleBookmark = { ch -> viewModel.prefs.toggleDocumentBookmark(screen.path, ch) },
+            onUpdateReaderPrefs = { fs, ls, mg, theme ->
+                viewModel.prefs.setReaderPrefs(fs, ls, mg, theme)
+            },
+            onBack = { viewModel.handleBack() },
+            onOpenExternal = { viewModel.openExternally(it) },
+            modifier = modifier
+        )
+        is AppScreen.OfficePreview -> OfficePreviewScreen(
+            path = screen.path,
+            onBack = { viewModel.handleBack() },
+            onOpenExternal = { viewModel.openExternally(it) },
+            modifier = modifier
+        )
+        is AppScreen.HexViewer -> HexViewerScreen(
+            sourcePath = screen.path,
+            techTools = viewModel.techTools,
+            onNotify = { viewModel.showToast(it) },
+            onBack = { viewModel.handleBack() },
+            defaultBytesPerRow = prefs.hexDefaultBytesPerRow,
+            modifier = modifier
+        )
+        is AppScreen.Compare -> CompareScreen(
+            leftPath = screen.leftPath,
+            initialRightPath = screen.rightPath,
+            techTools = viewModel.techTools,
+            onBack = { viewModel.handleBack() },
+            modifier = modifier,
+            volumes = uiState.volumes,
+            bookmarks = prefs.bookmarks,
+            recentPaths = prefs.recentFolderPaths
         )
     }
 }

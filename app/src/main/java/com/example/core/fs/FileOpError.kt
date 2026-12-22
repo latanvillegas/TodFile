@@ -35,6 +35,9 @@ sealed class FileOpError {
     data object TrashItemMissing : FileOpError()
     data object DeleteFailed : FileOpError()
     data object RenameFailed : FileOpError()
+    data object WrongPassword : FileOpError()
+    data object VolumeDisconnected : FileOpError()
+    data object UnsupportedFormat : FileOpError()
 }
 
 class FileOperationException(
@@ -44,11 +47,16 @@ class FileOperationException(
 
 data class BatchOperationSummary(
     val succeeded: Int,
-    val skipped: Int,
-    val failedPaths: List<String>,
-    val firstError: FileOpError? = null
+    val skipped: Int = 0,
+    val failedPaths: List<String> = emptyList(),
+    val firstError: FileOpError? = null,
+    val total: Int = succeeded + skipped + failedPaths.size,
+    val cancelledCount: Int = 0
 ) {
     val failedCount: Int get() = failedPaths.size
+    val hasFailures: Boolean get() = failedPaths.isNotEmpty()
+    val wasCancelled: Boolean get() = cancelledCount > 0 || firstError == FileOpError.Cancelled
+    val isPartial: Boolean get() = succeeded > 0 && (failedPaths.isNotEmpty() || skipped > 0 || wasCancelled)
 }
 
 /**

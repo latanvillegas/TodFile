@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -59,6 +61,11 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,19 +91,44 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
+import com.example.core.fs.AnalysisGroupBy
+import com.example.core.fs.AnalysisPhase
 import com.example.core.fs.AppEntry
 import com.example.core.fs.DateFormatStyle
+import java.io.File
+import com.example.core.fs.DisplayLayoutMath
+import com.example.core.fs.DisplaySettings
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
+import com.example.core.fs.MediaEfficiencyMode
+import com.example.core.fs.PackageBadgeResolver
+import com.example.core.fs.PackageInspectionSummary
 import com.example.core.fs.ThemeMode
 import com.example.core.fs.TrashEntry
+import com.example.core.fs.VideoAspectMode
 import com.example.core.fs.ViewMode
+import com.example.data.FileAssociationKey
+import com.example.data.FileOpenMode
 import com.example.data.MediaThumbnailLoader
+import com.example.data.PrefsResetCategory
+import com.example.data.ReaderTheme
+import com.example.data.TempFileManager
 import com.example.data.UserPrefs
+import com.example.ui.components.DisplayCustomizationDialog
+import com.example.ui.components.FileAssociationsDialog
+import com.example.ui.components.FileGalleryCard
 import com.example.ui.components.FileGridTile
 import com.example.ui.components.FileListRow
+import com.example.ui.components.FileMosaicTile
+import com.example.ui.components.PreferencesBackupDialog
+import com.example.ui.components.SupportedFormatsDialog
+import com.example.ui.components.ViewerDefaultsDialog
+import com.example.ui.components.FluentDetailedTableHeader
 import com.example.ui.components.HyperOsSquircleBadge
+import com.example.ui.components.PackageBadgeRow
+import com.example.ui.components.viewModeIcon
+import com.example.ui.components.viewModeLabelRes
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
@@ -141,12 +173,17 @@ fun CategoryScreen(
     onBack: () -> Unit,
     onOpenItem: (FileItem, List<FileItem>) -> Unit,
     onToggleViewMode: () -> Unit,
+    onUpdateDisplaySettings: (DisplaySettings, String?) -> Unit,
+    onResetDisplaySettings: (String?) -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTodFilesColors.current
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
+    val display = userPrefs.displaySettings
+    val spacingDp = DisplayLayoutMath.effectiveSpacingDp(display).dp
 
     val title = when (category) {
         MediaCategory.IMAGES -> stringResource(R.string.cat_images)
@@ -177,9 +214,12 @@ fun CategoryScreen(
                 }
                 IconButton(onClick = onToggleViewMode) {
                     Icon(
-                        imageVector = if (userPrefs.viewMode == ViewMode.GRID) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-                        contentDescription = stringResource(R.string.settings_default_view)
+                        imageVector = viewModeIcon(display.viewMode),
+                        contentDescription = stringResource(viewModeLabelRes(display.viewMode))
                     )
+                }
+                IconButton(onClick = { showCustomizeDialog = true }) {
+                    Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
                 }
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
@@ -198,6 +238,10 @@ fun CategoryScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
+        if (display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
+            FluentDetailedTableHeader()
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
@@ -207,43 +251,90 @@ fun CategoryScreen(
                     color = ext.mutedText,
                     modifier = Modifier.align(Alignment.Center)
                 )
-                userPrefs.viewMode == ViewMode.GRID -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 114.dp),
-                        contentPadding = PaddingValues(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(filtered, key = { it.path }) { item ->
-                            FileGridTile(
-                                item = item,
-                                isSelected = false,
-                                showExtensions = userPrefs.showExtensions,
-                                useBinaryUnits = userPrefs.sizeUnitBinary,
-                                onClick = { onOpenItem(item, filtered) },
-                                onLongClick = { onOpenItem(item, filtered) }
-                            )
+                DisplayLayoutMath.isGridMode(display.viewMode) -> {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val cols = DisplayLayoutMath.resolveGridColumns(
+                            mode = display.viewMode,
+                            availableWidthDp = (maxWidth.value - 24f).coerceAtLeast(240f),
+                            iconScalePercent = display.iconScalePercent,
+                            spacingDp = display.itemSpacingDp,
+                            manualColumns = display.manualColumns
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(cols),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                            verticalArrangement = Arrangement.spacedBy(spacingDp)
+                        ) {
+                            items(filtered, key = { it.path }) { item ->
+                                when (display.viewMode) {
+                                    ViewMode.GALLERY -> FileGalleryCard(
+                                        item = item,
+                                        isSelected = false,
+                                        showExtensions = userPrefs.showExtensions,
+                                        useBinaryUnits = userPrefs.sizeUnitBinary,
+                                        displaySettings = display,
+                                        onClick = { onOpenItem(item, filtered) },
+                                        onLongClick = { onOpenItem(item, filtered) }
+                                    )
+                                    ViewMode.MOSAIC -> FileMosaicTile(
+                                        item = item,
+                                        isSelected = false,
+                                        showExtensions = userPrefs.showExtensions,
+                                        displaySettings = display,
+                                        onClick = { onOpenItem(item, filtered) },
+                                        onLongClick = { onOpenItem(item, filtered) }
+                                    )
+                                    else -> FileGridTile(
+                                        item = item,
+                                        isSelected = false,
+                                        showExtensions = userPrefs.showExtensions,
+                                        useBinaryUnits = userPrefs.sizeUnitBinary,
+                                        displaySettings = display,
+                                        onClick = { onOpenItem(item, filtered) },
+                                        onLongClick = { onOpenItem(item, filtered) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 else -> {
-                    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(
+                            if (display.viewMode == ViewMode.COMPACT_LIST) (spacingDp * 0.25f) else (spacingDp * 0.5f)
+                        )
+                    ) {
                         items(filtered, key = { it.path }) { item ->
                             FileListRow(
                                 item = item,
                                 isSelected = false,
                                 selectionMode = false,
                                 showExtensions = userPrefs.showExtensions,
+                                showDetailedMeta = display.viewMode == ViewMode.DETAILED,
                                 useBinaryUnits = userPrefs.sizeUnitBinary,
                                 dateFormatStyle = userPrefs.dateFormatStyle,
+                                displaySettings = display,
                                 onClick = { onOpenItem(item, filtered) },
                                 onLongClick = { onOpenItem(item, filtered) }
                             )
+                            HorizontalDivider(thickness = 1.dp, color = ext.border)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCustomizeDialog) {
+        DisplayCustomizationDialog(
+            globalSettings = display,
+            previewItems = filtered,
+            onApply = onUpdateDisplaySettings,
+            onReset = onResetDisplaySettings,
+            onDismiss = { showCustomizeDialog = false }
+        )
     }
 }
 
@@ -252,6 +343,9 @@ fun AppsScreen(
     uiState: BrowserUiState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onLoadPackageFiles: (Boolean) -> Unit,
+    onInspectInstalledApp: (AppEntry) -> Unit,
+    onInspectPackageFile: (String) -> Unit,
     onLaunch: (AppEntry) -> Unit,
     onBackup: (AppEntry) -> Unit,
     onInfo: (AppEntry) -> Unit,
@@ -264,6 +358,12 @@ fun AppsScreen(
     var query by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
 
+    LaunchedEffect(tabIndex) {
+        if (tabIndex == 3 && !uiState.packageFilesLoaded && !uiState.packageFilesLoading) {
+            onLoadPackageFiles(false)
+        }
+    }
+
     val filtered = remember(uiState.apps, tabIndex, query) {
         uiState.apps.filter { app ->
             val tabMatch = when (tabIndex) {
@@ -273,6 +373,15 @@ fun AppsScreen(
             }
             val qMatch = query.isBlank() || app.label.contains(query, true) || app.packageName.contains(query, true)
             tabMatch && qMatch
+        }
+    }
+
+    val filteredPackages = remember(uiState.packageFiles, query) {
+        uiState.packageFiles.filter { pkg ->
+            query.isBlank() ||
+                pkg.displayName.contains(query, true) ||
+                pkg.appLabel.orEmpty().contains(query, true) ||
+                pkg.packageName.orEmpty().contains(query, true)
         }
     }
 
@@ -288,7 +397,9 @@ fun AppsScreen(
                 IconButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" }) {
                     Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
                 }
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = {
+                    if (tabIndex == 3) onLoadPackageFiles(true) else onRefresh()
+                }) {
                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
                 }
             }
@@ -298,11 +409,23 @@ fun AppsScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.primary
         ) {
-            listOf(R.string.apps_tab_user, R.string.apps_tab_system, R.string.apps_tab_all).forEachIndexed { idx, resId ->
+            listOf(
+                R.string.apps_tab_user,
+                R.string.apps_tab_system,
+                R.string.apps_tab_all,
+                R.string.apps_tab_apks
+            ).forEachIndexed { idx, resId ->
                 Tab(
                     selected = tabIndex == idx,
                     onClick = { tabIndex = idx },
-                    text = { Text(stringResource(resId), style = MaterialTheme.typography.labelLarge) }
+                    text = {
+                        Text(
+                            text = stringResource(resId),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
             }
         }
@@ -319,21 +442,133 @@ fun AppsScreen(
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (uiState.isLoading) {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-            } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                    items(filtered, key = { it.packageName }) { app ->
-                        AppListRow(
-                            app = app,
-                            useBinaryUnits = useBinaryUnits,
-                            onLaunch = { onLaunch(app) },
-                            onBackup = { onBackup(app) },
-                            onInfo = { onInfo(app) },
-                            onUninstall = { onUninstall(app) }
-                        )
+            when {
+                tabIndex == 3 && uiState.packageFilesLoading -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+                tabIndex == 3 && filteredPackages.isEmpty() -> {
+                    Text(
+                        text = stringResource(if (showSearch) R.string.empty_search else R.string.pkg_no_files_found),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.mutedText,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                tabIndex == 3 -> {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(filteredPackages, key = { it.sourcePath }) { pkg ->
+                            PackageFileRow(
+                                pkg = pkg,
+                                useBinaryUnits = useBinaryUnits,
+                                onClick = { onInspectPackageFile(pkg.sourcePath) }
+                            )
+                            HorizontalDivider(thickness = 1.dp, color = ext.border)
+                        }
                     }
                 }
+                uiState.isLoading -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+                else -> {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            AppListRow(
+                                app = app,
+                                useBinaryUnits = useBinaryUnits,
+                                onInspect = { onInspectInstalledApp(app) },
+                                onLaunch = { onLaunch(app) },
+                                onBackup = { onBackup(app) },
+                                onInfo = { onInfo(app) },
+                                onUninstall = { onUninstall(app) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PackageFileRow(
+    pkg: PackageInspectionSummary,
+    useBinaryUnits: Boolean,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalTodFilesColors.current
+    var iconBitmap by remember(pkg.sourcePath) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(pkg.sourcePath) {
+        if (pkg.sourcePath.lowercase().endsWith(".apk")) {
+            iconBitmap = MediaThumbnailLoader.loadPackageFileIcon(pkg.sourcePath, context, 128)
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("pkg_row_${pkg.displayName}")
+    ) {
+        if (iconBitmap != null && !iconBitmap!!.isRecycled) {
+            Image(
+                bitmap = iconBitmap!!.asImageBitmap(),
+                contentDescription = pkg.appLabel ?: pkg.displayName,
+                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
+            )
+        } else {
+            HyperOsSquircleBadge(
+                icon = Icons.Filled.Android,
+                color = TodFilesColors.ApkGreen,
+                contentDescription = null,
+                size = 46.dp,
+                solidFill = true
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = pkg.appLabel?.takeIf { it.isNotBlank() } ?: pkg.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+            if (pkg.badges.isNotEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                PackageBadgeRow(badges = pkg.badges, maxVisible = 2)
+            }
+            Spacer(Modifier.height(2.dp))
+            val meta = buildString {
+                pkg.versionName?.takeIf { it.isNotBlank() }?.let { append("v$it · ") }
+                append(FileTypeClassifier.formatBytes(pkg.fileSizeBytes, useBinaryUnits))
+                if (pkg.splits.isNotEmpty()) {
+                    append(" · ${pkg.splits.size} splits")
+                }
+            }
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!pkg.packageName.isNullOrBlank()) {
+                Text(
+                    text = pkg.packageName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ext.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -343,6 +578,7 @@ fun AppsScreen(
 private fun AppListRow(
     app: AppEntry,
     useBinaryUnits: Boolean,
+    onInspect: () -> Unit,
     onLaunch: () -> Unit,
     onBackup: () -> Unit,
     onInfo: () -> Unit,
@@ -352,6 +588,9 @@ private fun AppListRow(
     val ext = LocalTodFilesColors.current
     var iconBitmap by remember(app.packageName) { mutableStateOf<Bitmap?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val resolvedBadges = remember(app) {
+        if (app.badges.isNotEmpty()) app.badges else PackageBadgeResolver.resolveForInstalledApp(app)
+    }
 
     LaunchedEffect(app.packageName) {
         iconBitmap = MediaThumbnailLoader.loadAppIcon(context, app.packageName)
@@ -361,8 +600,9 @@ private fun AppListRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { menuExpanded = true }
+            .clickable { onInspect() }
             .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("app_row_${app.packageName}")
     ) {
         if (iconBitmap != null) {
             Image(
@@ -381,9 +621,23 @@ private fun AppListRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(app.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                text = "v${app.versionName} · ${FileTypeClassifier.formatBytes(app.apkSize, useBinaryUnits)}",
+                text = app.label,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (resolvedBadges.isNotEmpty()) {
+                Spacer(Modifier.height(3.dp))
+                PackageBadgeRow(badges = resolvedBadges, maxVisible = 2)
+            }
+            Spacer(Modifier.height(2.dp))
+            val meta = buildString {
+                append("v${app.versionName} · ${FileTypeClassifier.formatBytes(app.apkSize, useBinaryUnits)}")
+                if (app.splitCount > 0) append(" · +${app.splitCount} split")
+            }
+            Text(
+                text = meta,
                 style = MaterialTheme.typography.labelSmall,
                 color = ext.mutedText,
                 maxLines = 1
@@ -401,6 +655,11 @@ private fun AppListRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more))
             }
             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_properties)) },
+                    leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                    onClick = { menuExpanded = false; onInspect() }
+                )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.app_launch)) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Launch, contentDescription = null) },
@@ -437,10 +696,21 @@ fun AnalysisScreen(
     onOpenFile: (FileItem) -> Unit,
     onOpenFolder: (String) -> Unit,
     onCleanEmpty: (List<FileItem>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCancelAnalysis: () -> Unit = {},
+    onDeleteItems: (List<String>, Boolean) -> Unit = { _, _ -> }
 ) {
     val ext = LocalTodFilesColors.current
     val report = uiState.analysisReport
+    val progress = uiState.analysisProgress
+    var activeTab by remember { mutableIntStateOf(0) }
+    var groupBy by remember { mutableStateOf(AnalysisGroupBy.SIZE) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmPermanent by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { onCancelAnalysis() }
+    }
 
     fun colorForKey(key: String): Color = when (key) {
         "images" -> TodFilesColors.CategoryImages
@@ -462,6 +732,16 @@ fun AnalysisScreen(
         else -> R.string.cat_other
     }
 
+    fun toggleSelect(path: String) {
+        selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
+    }
+
+    fun sortForAnalysis(list: List<FileItem>): List<FileItem> = when (groupBy) {
+        AnalysisGroupBy.SIZE -> list.sortedByDescending { it.size }
+        AnalysisGroupBy.CATEGORY -> list.sortedWith(compareBy({ it.kind.name }, { -it.size }))
+        AnalysisGroupBy.LOCATION -> list.sortedWith(compareBy({ File(it.path).parent.orEmpty() }, { -it.size }))
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -469,9 +749,20 @@ fun AnalysisScreen(
     ) {
         SimpleTopBar(
             title = stringResource(R.string.cat_analysis),
-            onBack = onBack,
+            onBack = {
+                onCancelAnalysis()
+                onBack()
+            },
             actions = {
-                IconButton(onClick = onRescan) {
+                if (selectedPaths.isNotEmpty()) {
+                    TextButton(onClick = { selectedPaths = emptySet() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                }
+                IconButton(onClick = {
+                    selectedPaths = emptySet()
+                    onRescan()
+                }) {
                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.analysis_rescan))
                 }
             }
@@ -481,11 +772,42 @@ fun AnalysisScreen(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().padding(32.dp)
                 ) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(12.dp))
-                    Text(stringResource(R.string.analysis_scanning), style = MaterialTheme.typography.bodyMedium, color = ext.mutedText)
+                    CircularProgressIndicator(color = TodFilesColors.SettingsTeal)
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = if (progress.phase == AnalysisPhase.HASHING_DUPLICATES) {
+                            stringResource(
+                                R.string.analysis_hashing_progress,
+                                progress.duplicateCandidatesChecked,
+                                progress.duplicateCandidatesTotal
+                            )
+                        } else {
+                            stringResource(
+                                R.string.analysis_scan_progress,
+                                progress.scannedFiles,
+                                FileTypeClassifier.formatBytes(progress.scannedBytes, userPrefs.sizeUnitBinary)
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.mutedText
+                    )
+                    if (progress.phase == AnalysisPhase.HASHING_DUPLICATES && progress.duplicateCandidatesTotal > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = {
+                                (progress.duplicateCandidatesChecked.toFloat() / progress.duplicateCandidatesTotal.toFloat()).coerceIn(0f, 1f)
+                            },
+                            color = TodFilesColors.SettingsTeal,
+                            trackColor = ext.border,
+                            modifier = Modifier.fillMaxWidth(0.75f)
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    TextButton(onClick = onCancelAnalysis, modifier = Modifier.testTag("analysis_cancel_btn")) {
+                        Text(stringResource(R.string.action_cancel), color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
             report == null -> {
@@ -494,152 +816,400 @@ fun AnalysisScreen(
                 }
             }
             else -> {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(TodFilesRadius.OneUiCard)
-                                .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
-                                .padding(18.dp)
-                        ) {
-                            Text(stringResource(R.string.analysis_breakdown), style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(4.dp))
+                TabRow(selectedTabIndex = activeTab, containerColor = MaterialTheme.colorScheme.background) {
+                    Tab(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        text = { Text(stringResource(R.string.analysis_tab_overview), maxLines = 1) }
+                    )
+                    Tab(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        text = {
                             Text(
-                                text = stringResource(
-                                    R.string.analysis_summary,
-                                    FileTypeClassifier.formatBytes(report.totalScannedBytes, userPrefs.sizeUnitBinary),
-                                    report.totalFileCount,
-                                    report.totalFolderCount
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
+                                "${stringResource(R.string.analysis_tab_duplicates)} (${report.duplicateGroups.size})",
+                                maxLines = 1
                             )
-                            Spacer(Modifier.height(16.dp))
-                            val total = report.totalScannedBytes.coerceAtLeast(1L).toFloat()
-                            Canvas(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(20.dp)
-                                    .clip(TodFilesRadius.Pill)
-                                    .background(ext.border)
-                            ) {
-                                var startX = 0f
-                                report.categoryStats.forEach { stat ->
-                                    val w = (stat.bytes.toFloat() / total) * size.width
-                                    if (w > 1f) {
-                                        drawRoundRect(
-                                            color = colorForKey(stat.colorKey),
-                                            topLeft = Offset(startX, 0f),
-                                            size = Size(w, size.height),
-                                            cornerRadius = CornerRadius(4f, 4f)
-                                        )
-                                        startX += w
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            report.categoryStats.forEach { stat ->
-                                val pct = ((stat.bytes.toFloat() / total) * 100f).toInt()
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
-                                ) {
-                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(colorForKey(stat.colorKey)))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(stringResource(labelResForKey(stat.colorKey)), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Text(
-                                        text = "${stat.fileCount} · ${FileTypeClassifier.formatBytes(stat.bytes, userPrefs.sizeUnitBinary)} ($pct%)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.mutedText
-                                    )
-                                }
-                            }
+                        }
+                    )
+                    Tab(
+                        selected = activeTab == 2,
+                        onClick = { activeTab = 2 },
+                        text = {
+                            val totalEmpty = report.emptyFiles.size + report.emptyFolders.size
+                            Text("${stringResource(R.string.analysis_tab_empty)} ($totalEmpty)", maxLines = 1)
+                        }
+                    )
+                    Tab(
+                        selected = activeTab == 3,
+                        onClick = { activeTab = 3 },
+                        text = { Text("${stringResource(R.string.analysis_tab_old)} (${report.oldFiles.size})", maxLines = 1) }
+                    )
+                }
+
+                if (activeTab == 0 || activeTab == 3) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        listOf(
+                            AnalysisGroupBy.SIZE to R.string.sort_size,
+                            AnalysisGroupBy.CATEGORY to R.string.group_category,
+                            AnalysisGroupBy.LOCATION to R.string.analysis_group_location
+                        ).forEach { (mode, labelRes) ->
+                            FilterChip(
+                                selected = groupBy == mode,
+                                onClick = { groupBy = mode },
+                                label = { Text(stringResource(labelRes), maxLines = 1) }
+                            )
                         }
                     }
+                }
 
-                    if (report.emptyFolders.isNotEmpty()) {
+                when (activeTab) {
+                    0 -> LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
                         item {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(TodFilesRadius.OneUiCard)
                                     .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
-                                    .padding(16.dp)
+                                    .padding(18.dp)
+                            ) {
+                                Text(stringResource(R.string.analysis_breakdown), style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.analysis_summary,
+                                        FileTypeClassifier.formatBytes(report.totalScannedBytes, userPrefs.sizeUnitBinary),
+                                        report.totalFileCount,
+                                        report.totalFolderCount
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                                if (report.scannedVolumeLabels.isNotEmpty()) {
+                                    Text(
+                                        text = report.scannedVolumeLabels.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TodFilesColors.SettingsTeal
+                                    )
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                val total = report.totalScannedBytes.coerceAtLeast(1L).toFloat()
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(20.dp)
+                                        .clip(TodFilesRadius.Pill)
+                                        .background(ext.border)
+                                ) {
+                                    var startX = 0f
+                                    report.categoryStats.forEach { stat ->
+                                        val w = (stat.bytes.toFloat() / total) * size.width
+                                        if (w > 1f) {
+                                            drawRoundRect(
+                                                color = colorForKey(stat.colorKey),
+                                                topLeft = Offset(startX, 0f),
+                                                size = Size(w, size.height),
+                                                cornerRadius = CornerRadius(4f, 4f)
+                                            )
+                                            startX += w
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                report.categoryStats.forEach { stat ->
+                                    val pct = ((stat.bytes.toFloat() / total) * 100f).toInt()
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                                    ) {
+                                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(colorForKey(stat.colorKey)))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(stringResource(labelResForKey(stat.colorKey)), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${stat.fileCount} · ${FileTypeClassifier.formatBytes(stat.bytes, userPrefs.sizeUnitBinary)} ($pct%)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item { Text(stringResource(R.string.analysis_largest_folders), style = MaterialTheme.typography.titleMedium) }
+                        items(report.largestFolders, key = { it.path }) { folder ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenFolder(folder.path) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
                             ) {
                                 HyperOsSquircleBadge(
-                                    icon = Icons.Filled.CleaningServices,
-                                    color = TodFilesColors.CategoryAnalysis,
+                                    icon = Icons.Filled.Folder,
+                                    color = TodFilesColors.FolderAmber,
                                     contentDescription = null,
-                                    size = 42.dp,
-                                    solidFill = true
+                                    size = 40.dp
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(R.string.analysis_empty_folders), style = MaterialTheme.typography.titleSmall)
+                                    Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        pluralStringResource(R.plurals.item_count, report.emptyFolders.size, report.emptyFolders.size),
+                                        pluralStringResource(R.plurals.file_count, folder.fileCount, folder.fileCount),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ext.mutedText
                                     )
                                 }
-                                TextButton(onClick = { onCleanEmpty(report.emptyFolders) }) {
-                                    Text(stringResource(R.string.analysis_clean_empty))
+                                Text(FileTypeClassifier.formatBytes(folder.size, userPrefs.sizeUnitBinary), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        item { Text(stringResource(R.string.analysis_largest_files), style = MaterialTheme.typography.titleMedium) }
+                        items(sortForAnalysis(report.largestFiles), key = { it.path }) { fileItem ->
+                            FileListRow(
+                                item = fileItem,
+                                isSelected = fileItem.path in selectedPaths,
+                                selectionMode = selectedPaths.isNotEmpty(),
+                                showExtensions = true,
+                                useBinaryUnits = userPrefs.sizeUnitBinary,
+                                dateFormatStyle = userPrefs.dateFormatStyle,
+                                onClick = {
+                                    if (selectedPaths.isNotEmpty()) toggleSelect(fileItem.path) else onOpenFile(fileItem)
+                                },
+                                onLongClick = { toggleSelect(fileItem.path) }
+                            )
+                        }
+                    }
+
+                    1 -> if (report.duplicateGroups.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(stringResource(R.string.analysis_no_duplicates), color = ext.mutedText)
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            items(report.duplicateGroups, key = { it.sha256 }) { group ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(TodFilesRadius.OneUiCard)
+                                        .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        .padding(12.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.analysis_dup_group_title,
+                                                group.files.size,
+                                                FileTypeClassifier.formatBytes(group.fileSize, userPrefs.sizeUnitBinary)
+                                            ),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.analysis_reclaimable,
+                                                FileTypeClassifier.formatBytes(group.reclaimableBytes, userPrefs.sizeUnitBinary)
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TodFilesColors.SettingsTeal
+                                        )
+                                    }
+                                    Text(
+                                        text = "SHA-256: ${group.sha256.take(16)}…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.mutedText
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    group.files.forEach { file ->
+                                        FileListRow(
+                                            item = file,
+                                            isSelected = file.path in selectedPaths,
+                                            selectionMode = true,
+                                            showExtensions = true,
+                                            useBinaryUnits = userPrefs.sizeUnitBinary,
+                                            dateFormatStyle = userPrefs.dateFormatStyle,
+                                            onClick = { toggleSelect(file.path) },
+                                            onLongClick = { onOpenFile(file) }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    item { Text(stringResource(R.string.analysis_largest_folders), style = MaterialTheme.typography.titleMedium) }
-                    items(report.largestFolders, key = { it.path }) { folder ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenFolder(folder.path) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            HyperOsSquircleBadge(
-                                icon = Icons.Filled.Folder,
-                                color = TodFilesColors.FolderAmber,
-                                contentDescription = null,
-                                size = 40.dp
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(folder.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    pluralStringResource(R.plurals.file_count, folder.fileCount, folder.fileCount),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = ext.mutedText
+                    2 -> LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) {
+                        if (report.emptyFolders.isNotEmpty()) {
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(TodFilesRadius.OneUiCard)
+                                        .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        .padding(14.dp)
+                                ) {
+                                    HyperOsSquircleBadge(
+                                        icon = Icons.Filled.CleaningServices,
+                                        color = TodFilesColors.CategoryAnalysis,
+                                        contentDescription = null,
+                                        size = 40.dp,
+                                        solidFill = true
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.analysis_empty_folders), style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            pluralStringResource(R.plurals.item_count, report.emptyFolders.size, report.emptyFolders.size),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                    TextButton(onClick = { onCleanEmpty(report.emptyFolders) }) {
+                                        Text(stringResource(R.string.analysis_clean_empty))
+                                    }
+                                }
+                            }
+                            items(report.emptyFolders, key = { it.path }) { folder ->
+                                FileListRow(
+                                    item = folder,
+                                    isSelected = folder.path in selectedPaths,
+                                    selectionMode = selectedPaths.isNotEmpty(),
+                                    showExtensions = true,
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                    onClick = {
+                                        if (selectedPaths.isNotEmpty()) toggleSelect(folder.path) else onOpenFolder(folder.path)
+                                    },
+                                    onLongClick = { toggleSelect(folder.path) }
                                 )
                             }
-                            Text(FileTypeClassifier.formatBytes(folder.size, userPrefs.sizeUnitBinary), style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (report.emptyFiles.isNotEmpty()) {
+                            item {
+                                Text(stringResource(R.string.analysis_empty_files), style = MaterialTheme.typography.titleMedium)
+                            }
+                            items(report.emptyFiles, key = { it.path }) { file ->
+                                FileListRow(
+                                    item = file,
+                                    isSelected = file.path in selectedPaths,
+                                    selectionMode = true,
+                                    showExtensions = true,
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                    onClick = { toggleSelect(file.path) },
+                                    onLongClick = { onOpenFile(file) }
+                                )
+                            }
+                        }
+                        if (report.emptyFolders.isEmpty() && report.emptyFiles.isEmpty()) {
+                            item {
+                                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                    Text(stringResource(R.string.analysis_no_empty), color = ext.mutedText)
+                                }
+                            }
                         }
                     }
 
-                    item { Text(stringResource(R.string.analysis_largest_files), style = MaterialTheme.typography.titleMedium) }
-                    items(report.largestFiles, key = { it.path }) { fileItem ->
-                        FileListRow(
-                            item = fileItem,
-                            isSelected = false,
-                            selectionMode = false,
-                            showExtensions = true,
-                            useBinaryUnits = userPrefs.sizeUnitBinary,
-                            dateFormatStyle = userPrefs.dateFormatStyle,
-                            onClick = { onOpenFile(fileItem) },
-                            onLongClick = { onOpenFile(fileItem) }
+                    else -> if (report.oldFiles.isEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(stringResource(R.string.analysis_no_old), color = ext.mutedText)
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            items(sortForAnalysis(report.oldFiles), key = { it.path }) { file ->
+                                FileListRow(
+                                    item = file,
+                                    isSelected = file.path in selectedPaths,
+                                    selectionMode = true,
+                                    showExtensions = true,
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                    onClick = { toggleSelect(file.path) },
+                                    onLongClick = { onOpenFile(file) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Explicit review bar — never auto-deletes any file.
+                if (selectedPaths.isNotEmpty()) {
+                    HorizontalDivider(thickness = 1.dp, color = ext.border)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = pluralStringResource(R.plurals.selected_count, selectedPaths.size, selectedPaths.size),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = {
+                            val list = selectedPaths.toList()
+                            selectedPaths = emptySet()
+                            onDeleteItems(list, false)
+                        }) {
+                            Text(stringResource(R.string.action_move_to_trash), color = TodFilesColors.SettingsTeal)
+                        }
+                        TextButton(onClick = { confirmPermanent = true }) {
+                            Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (confirmPermanent && selectedPaths.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmPermanent = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_delete_permanently)) },
+            text = {
+                Text(pluralStringResource(R.plurals.confirm_delete_permanently, selectedPaths.size, selectedPaths.size))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val list = selectedPaths.toList()
+                    confirmPermanent = false
+                    selectedPaths = emptySet()
+                    onDeleteItems(list, true)
+                }) {
+                    Text(stringResource(R.string.action_delete_permanently), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmPermanent = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 
@@ -746,6 +1316,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
+    onUpdateDisplaySettings: (DisplaySettings, String?) -> Unit,
+    onResetDisplaySettings: (String?) -> Unit,
     onShowHiddenChange: (Boolean) -> Unit,
     onShowExtensionsChange: (Boolean) -> Unit,
     onMoveToTrashChange: (Boolean) -> Unit,
@@ -757,13 +1329,36 @@ fun SettingsScreen(
     onShowBookmarkMenuChange: (Boolean) -> Unit,
     onShowQuickBarChange: (Boolean) -> Unit,
     onClearCache: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    thumbnailCacheBytes: Long = 0L,
+    cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
+    onClearOrphanCache: () -> Unit = {},
+    onClearRecoverableCache: () -> Unit = {},
+    onClearThumbnailCacheOnly: () -> Unit = {},
+    onSaveSlideshowDefaults: (Int, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSaveVideoDefaultFit: (VideoAspectMode) -> Unit = {},
+    onSaveReaderPrefs: (Int, Int, Int, ReaderTheme) -> Unit = { _, _, _, _ -> },
+    onSaveHexDefaultBpr: (Int) -> Unit = {},
+    onSetFileAssociation: (FileAssociationKey, FileOpenMode) -> Unit = { _, _ -> },
+    onResetFileAssociations: () -> Unit = {},
+    onAddSafTree: () -> Unit = {},
+    onRemoveSafTree: (String) -> Unit = {},
+    onApplyBackupSnapshot: (UserPrefs) -> Unit = {},
+    onResetPrefsCategory: (PrefsResetCategory) -> Unit = {},
+    onChangeMediaEfficiencyMode: (MediaEfficiencyMode) -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
     var showThemeDialog by remember { mutableStateOf(false) }
     var showViewDialog by remember { mutableStateOf(false) }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
     var showSizeUnitDialog by remember { mutableStateOf(false) }
     var showDateFormatDialog by remember { mutableStateOf(false) }
+    var showViewerDefaultsDialog by remember { mutableStateOf(false) }
+    var showAssociationsDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showFormatsDialog by remember { mutableStateOf(false) }
+    var showMediaEfficiencyDialog by remember { mutableStateOf(false) }
     val sampleDate = remember { System.currentTimeMillis() }
 
     val themeLabel = when (userPrefs.themeMode) {
@@ -771,11 +1366,7 @@ fun SettingsScreen(
         ThemeMode.LIGHT -> stringResource(R.string.theme_light)
         ThemeMode.DARK_AMOLED -> stringResource(R.string.theme_amoled)
     }
-    val viewLabel = when (userPrefs.viewMode) {
-        ViewMode.LIST -> stringResource(R.string.action_view_list)
-        ViewMode.GRID -> stringResource(R.string.action_view_grid)
-        ViewMode.DETAILED -> stringResource(R.string.action_view_detailed)
-    }
+    val viewLabel = stringResource(viewModeLabelRes(userPrefs.viewMode))
     val sizeUnitLabel = stringResource(
         if (userPrefs.sizeUnitBinary) R.string.settings_size_binary else R.string.settings_size_decimal
     )
@@ -829,6 +1420,14 @@ fun SettingsScreen(
                 )
             }
             item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_customize_display),
+                    subtitle = stringResource(R.string.settings_customize_display_sub),
+                    onClick = { showCustomizeDialog = true },
+                    modifier = Modifier.testTag("settings_customize_display_row")
+                )
+            }
+            item {
                 SettingsCheckboxRow(
                     title = stringResource(R.string.settings_show_hidden),
                     checked = userPrefs.showHidden,
@@ -844,14 +1443,132 @@ fun SettingsScreen(
             }
             item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
 
-            // Archivos temporales
+            // Archivos temporales (P1 CacheBreakdown + selective safe cleanup)
             item { SettingsSectionHeader(stringResource(R.string.settings_temp_files)) }
+            item {
+                val b = userPrefs.sizeUnitBinary
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.cache_breakdown_line,
+                            stringResource(R.string.cache_label_thumbnails),
+                            FileTypeClassifier.formatBytes(thumbnailCacheBytes, b)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.cache_breakdown_line,
+                            stringResource(R.string.cache_label_active_protected),
+                            FileTypeClassifier.formatBytes(cacheBreakdown.activeBytes, b)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.cache_breakdown_line,
+                            stringResource(R.string.cache_label_shared),
+                            FileTypeClassifier.formatBytes(cacheBreakdown.sharedBytes, b)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.cache_breakdown_line,
+                            stringResource(R.string.cache_label_recoverable),
+                            FileTypeClassifier.formatBytes(cacheBreakdown.recoverableBytes, b)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.cache_breakdown_line,
+                            stringResource(R.string.cache_label_orphans),
+                            FileTypeClassifier.formatBytes(cacheBreakdown.orphanBytes, b)
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.mutedText
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onClearOrphanCache,
+                            label = { Text(stringResource(R.string.cache_clean_orphans)) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onClearRecoverableCache,
+                            label = { Text(stringResource(R.string.cache_clean_recoverable)) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onClearThumbnailCacheOnly,
+                            label = { Text(stringResource(R.string.cache_clean_thumbs)) }
+                        )
+                    }
+                }
+            }
             item {
                 SettingsValueRow(
                     title = stringResource(R.string.settings_clear_cache),
                     subtitle = FileTypeClassifier.formatBytes(cacheBytes, userPrefs.sizeUnitBinary),
                     onClick = onClearCache
                 )
+            }
+            item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
+
+            // P9 Viewer Defaults & P10 File Associations & P0 SAF Folders
+            item { SettingsSectionHeader(stringResource(R.string.settings_media_and_docs)) }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_viewer_defaults),
+                    subtitle = stringResource(R.string.settings_viewer_defaults_sub),
+                    onClick = { showViewerDefaultsDialog = true }
+                )
+            }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_file_associations),
+                    subtitle = stringResource(R.string.settings_file_associations_sub),
+                    onClick = { showAssociationsDialog = true }
+                )
+            }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_saf_add),
+                    subtitle = stringResource(R.string.settings_saf_count, userPrefs.safTreeUris.size),
+                    onClick = onAddSafTree
+                )
+            }
+            userPrefs.safTreeUris.forEach { uriStr ->
+                item(key = "saf_$uriStr") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+                    ) {
+                        Text(
+                            text = android.net.Uri.parse(uriStr).lastPathSegment?.substringAfterLast(':') ?: uriStr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { onRemoveSafTree(uriStr) }) {
+                            Text(stringResource(R.string.action_remove), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
             }
             item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
 
@@ -909,10 +1626,31 @@ fun SettingsScreen(
                 )
             }
             item {
+                val effLabel = when (userPrefs.mediaEfficiencyMode) {
+                    MediaEfficiencyMode.ORIGINAL -> stringResource(R.string.media_mode_original)
+                    MediaEfficiencyMode.CUSTOM -> stringResource(R.string.media_mode_custom)
+                    MediaEfficiencyMode.SAVING -> stringResource(R.string.media_mode_saving)
+                }
+                SettingsValueRow(
+                    title = stringResource(R.string.media_efficiency_mode_label),
+                    subtitle = effLabel,
+                    onClick = { showMediaEfficiencyDialog = true },
+                    modifier = Modifier.testTag("settings_media_efficiency_row")
+                )
+            }
+            item {
                 SettingsValueRow(
                     title = stringResource(R.string.settings_date_format),
                     subtitle = dateSampleLabel,
                     onClick = { showDateFormatDialog = true }
+                )
+            }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_backup_title),
+                    subtitle = stringResource(R.string.settings_backup_sub),
+                    onClick = { showBackupDialog = true },
+                    modifier = Modifier.testTag("settings_backup_row")
                 )
             }
             item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
@@ -963,6 +1701,14 @@ fun SettingsScreen(
                     }
                 }
             }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_formats_title),
+                    subtitle = stringResource(R.string.settings_formats_sub),
+                    onClick = { showFormatsDialog = true },
+                    modifier = Modifier.testTag("settings_formats_row")
+                )
+            }
         }
     }
 
@@ -983,14 +1729,21 @@ fun SettingsScreen(
     if (showViewDialog) {
         SingleChoiceSettingsDialog(
             title = stringResource(R.string.settings_default_view),
-            options = listOf(
-                ViewMode.LIST to stringResource(R.string.action_view_list),
-                ViewMode.GRID to stringResource(R.string.action_view_grid),
-                ViewMode.DETAILED to stringResource(R.string.action_view_detailed)
-            ),
+            options = ViewMode.entries.map { mode ->
+                mode to stringResource(viewModeLabelRes(mode))
+            },
             selected = userPrefs.viewMode,
             onSelect = { onViewModeChange(it); showViewDialog = false },
             onDismiss = { showViewDialog = false }
+        )
+    }
+
+    if (showCustomizeDialog) {
+        DisplayCustomizationDialog(
+            globalSettings = userPrefs.displaySettings,
+            onApply = onUpdateDisplaySettings,
+            onReset = onResetDisplaySettings,
+            onDismiss = { showCustomizeDialog = false }
         )
     }
 
@@ -1016,6 +1769,59 @@ fun SettingsScreen(
             selected = userPrefs.dateFormatStyle,
             onSelect = { onDateFormatChange(it); showDateFormatDialog = false },
             onDismiss = { showDateFormatDialog = false }
+        )
+    }
+
+    if (showViewerDefaultsDialog) {
+        ViewerDefaultsDialog(
+            userPrefs = userPrefs,
+            onSaveSlideshow = onSaveSlideshowDefaults,
+            onSaveVideoFit = onSaveVideoDefaultFit,
+            onSaveReaderPrefs = onSaveReaderPrefs,
+            onSaveHexBpr = onSaveHexDefaultBpr,
+            onDismiss = { showViewerDefaultsDialog = false }
+        )
+    }
+
+    if (showAssociationsDialog) {
+        FileAssociationsDialog(
+            associations = userPrefs.fileAssociations,
+            onChange = onSetFileAssociation,
+            onResetAll = onResetFileAssociations,
+            onDismiss = { showAssociationsDialog = false }
+        )
+    }
+
+    if (showBackupDialog) {
+        PreferencesBackupDialog(
+            userPrefs = userPrefs,
+            onApplySnapshot = onApplyBackupSnapshot,
+            onResetCategory = onResetPrefsCategory,
+            onNotify = onNotify,
+            onDismiss = { showBackupDialog = false }
+        )
+    }
+
+    if (showFormatsDialog) {
+        SupportedFormatsDialog(
+            onDismiss = { showFormatsDialog = false }
+        )
+    }
+
+    if (showMediaEfficiencyDialog) {
+        SingleChoiceSettingsDialog(
+            title = stringResource(R.string.media_efficiency_mode_label),
+            options = listOf(
+                MediaEfficiencyMode.ORIGINAL to stringResource(R.string.media_mode_original),
+                MediaEfficiencyMode.CUSTOM to stringResource(R.string.media_mode_custom),
+                MediaEfficiencyMode.SAVING to stringResource(R.string.media_mode_saving)
+            ),
+            selected = userPrefs.mediaEfficiencyMode,
+            onSelect = {
+                onChangeMediaEfficiencyMode(it)
+                showMediaEfficiencyDialog = false
+            },
+            onDismiss = { showMediaEfficiencyDialog = false }
         )
     }
 }

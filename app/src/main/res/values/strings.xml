@@ -93,8 +93,36 @@
     <string name="action_restore">Restore</string>
     <string name="action_empty_trash">Empty Recycle bin</string>
     <string name="action_view_list">List view</string>
-    <string name="action_view_grid">Grid view</string>
-    <string name="action_view_detailed">Detailed view</string>
+    <string name="action_view_detailed">Detailed list</string>
+    <string name="action_view_compact">Compact list</string>
+    <string name="action_view_extended">Extended list</string>
+    <string name="action_view_grid">Grid</string>
+    <string name="action_view_gallery">Gallery</string>
+    <string name="action_view_mosaic">Mosaic</string>
+    <string name="action_customize_view">Customize view &amp; sizes…</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_revert_global">Use global</string>
+    <string name="display_custom_title">View &amp; size customization</string>
+    <string name="display_scope_global">Global</string>
+    <string name="display_scope_folder">This folder</string>
+    <string name="display_folder_custom_badge">Custom folder layout active</string>
+    <string name="display_preview_label">Live preview</string>
+    <string name="display_view_mode_label">View mode</string>
+    <string name="display_icon_scale">Icon &amp; thumbnail scale</string>
+    <string name="display_text_scale">Text size</string>
+    <string name="display_row_height">Row height</string>
+    <string name="display_spacing">Item spacing</string>
+    <string name="display_columns">Columns</string>
+    <string name="display_auto">Auto</string>
+    <string name="display_percent_value">%1$d%%</string>
+    <string name="display_dp_value">%1$d dp</string>
+    <string name="display_columns_value">%1$d</string>
+    <string name="display_sample_folder">Vacation</string>
+    <string name="display_sample_photo">IMG_2048.jpg</string>
+    <string name="display_sample_doc">Notes.txt</string>
+    <string name="settings_customize_display">Customize view &amp; sizes</string>
+    <string name="settings_customize_display_sub" formatted="false">Icons 50–250%, text, rows, spacing &amp; columns</string>
     <string name="action_sort">Sort</string>
     <string name="sort_name">Name</string>
     <string name="sort_date">Date</string>
@@ -258,6 +286,10 @@
     <string name="msg_partial_result">%1$s · %2$d failed: %3$s</string>
     <string name="msg_skipped_suffix">%1$s · %2$d skipped</string>
     <string name="media_open_failed">Unable to open or decode this media file</string>
+    <string name="media_err_not_found">Image file was not found or is no longer available</string>
+    <string name="media_err_permission">Access to this image was denied or is restricted</string>
+    <string name="media_err_corrupt">Image is corrupted, truncated, or uses an unsupported format</string>
+    <string name="media_err_memory">Not enough memory to decode this image</string>
     <string name="msg_provider_unavailable">External file provider is unavailable</string>
     <string name="msg_received_partial">Saved %1$d shared file(s) · %2$s</string>
     <string name="pdf_page_indicator">Page %1$d of %2$d</string>
@@ -338,4 +370,533 @@
         <item quantity="one">Permanently delete %d item?</item>
         <item quantity="other">Permanently delete %d items?</item>
     </plurals>
+    <string name="apps_tab_apks">APK files</string>
+    <string name="pkg_no_files_found">No APK, APKS, XAPK, APKM, or AAB files found</string>
+    <string name="pkg_badge_split">Split</string>
+    <string name="pkg_badge_system">System</string>
+    <string name="pkg_badge_system_updated">System · Upd.</string>
+    <string name="pkg_badge_disabled">Disabled</string>
+    <string name="pkg_badge_suspended">Suspended</string>
+    <string name="pkg_badge_archived">Archived</string>
+    <string name="pkg_badge_debug">Debug</string>
+    <string name="pkg_badge_preview">Preview</string>
+    <string name="pkg_badge_obb">OBB</string>
+    <string name="pkg_badge_apk">APK</string>
+    <string name="pkg_badge_apk_base">Base APK</string>
+    <string name="pkg_badge_split_module">Split Module</string>
+    <string name="pkg_badge_apks">APKS</string>
+    <string name="pkg_badge_xapk">XAPK</string>
+    <string name="pkg_badge_apkm">APKM</string>
+    <string name="pkg_badge_aab">AAB</string>
+    <string name="pkg_badge_installed">Installed</string>
+    <string name="pkg_badge_update">Update</string>
+    <string name="pkg_badge_older">Older</string>
+    <string name="pkg_badge_signature_mismatch">Signature mismatch</string>
+    <string name="pkg_badge_incomplete">Incomplete</string>
+    <string name="pkg_badge_incompatible">Incompatible</string>
+    <string name="pkg_badge_corrupt">Damaged</string>
+    <string name="pkg_format">Format</string>
+    <string name="pkg_format_unknown">Unknown</string>
+    <string name="pkg_version">Version</string>
+    <string name="pkg_sdk">SDK</string>
+    <string name="pkg_abis">ABIs</string>
+    <string name="pkg_code_size">APK code size</string>
+    <string name="pkg_data_cache_size">Data &amp; cache</string>
+    <string name="pkg_data_cache_value">Data %1$s · Cache %2$s</string>
+    <string name="pkg_relation">Status</string>
+    <string name="pkg_rel_not_installed">Not installed</string>
+    <string name="pkg_installed_ver">Installed: %1$s (%2$d)</string>
+    <string name="pkg_cert_rotation_note">Compatible via verified certificate rotation history.</string>
+    <string name="pkg_signer_sha256">Signer SHA-256</string>
+    <string name="pkg_splits_count">Split modules (%1$d)</string>
+    <string name="pkg_json_info_only">Informational metadata only: %1$s</string>
+    <string name="pkg_install_apk">Install APK</string>
+    <string name="pkg_install_split">Install Split</string>
+    <string name="pkg_allow_unknown_sources">Allow installs</string>
+    <string name="pkg_install_preparing">Preparing split package…</string>
+    <string name="pkg_install_waiting_confirm">Confirm installation in system dialog…</string>
+    <string name="pkg_install_succeeded">Installation completed</string>
+    <string name="pkg_install_cancelled">Installation cancelled</string>
+
+    <!-- P0: Advanced Search -->
+    <string name="search_scope_current">This folder</string>
+    <string name="search_scope_subfolders">Subfolders</string>
+    <string name="search_scope_all">All storage</string>
+    <string name="search_filters_toggle">Filters</string>
+    <string name="search_exact_name">Exact</string>
+    <string name="search_include_hidden">Hidden</string>
+    <string name="search_extension_hint">Extensions (e.g. jpg, pdf)</string>
+    <string name="search_category_label">Category</string>
+    <string name="search_filter_any">Any</string>
+    <string name="search_size_label">Size</string>
+    <string name="search_size_empty">Empty (0 B)</string>
+    <string name="search_size_small">&lt; 1 MB</string>
+    <string name="search_size_medium">1–50 MB</string>
+    <string name="search_size_large">50–500 MB</string>
+    <string name="search_size_huge">&gt; 500 MB</string>
+    <string name="search_date_label">Modified</string>
+    <string name="search_date_today">Today</string>
+    <string name="search_date_7d">Last 7 days</string>
+    <string name="search_date_30d">Last 30 days</string>
+    <string name="search_date_old">Older (&gt; 180d)</string>
+    <string name="search_status_scanning">Found %1$d · Scanned %2$d…</string>
+    <string name="search_status_done">%1$d results · Scanned %2$d</string>
+    <string name="search_status_truncated">%1$d results (limit reached · %2$d scanned)</string>
+    <string name="search_history_title">Recent searches</string>
+    <string name="search_history_clear">Clear search history</string>
+
+    <!-- P1: Batch Rename -->
+    <plurals name="batch_rename_title">
+        <item quantity="one">Rename %d item</item>
+        <item quantity="other">Batch rename (%d items)</item>
+    </plurals>
+    <plurals name="batch_renamed_count">
+        <item quantity="one">Renamed %d item</item>
+        <item quantity="other">Renamed %d items</item>
+    </plurals>
+    <string name="batch_rename_running">Renaming…</string>
+    <string name="batch_rename_prefix">Prefix</string>
+    <string name="batch_rename_suffix">Suffix</string>
+    <string name="batch_rename_find">Find</string>
+    <string name="batch_rename_replace">Replace</string>
+    <string name="batch_rename_case">Letter case</string>
+    <string name="batch_case_none">Keep</string>
+    <string name="batch_case_lower">lower</string>
+    <string name="batch_case_upper">UPPER</string>
+    <string name="batch_case_title">Title</string>
+    <string name="batch_rename_preserve_ext">Keep file extensions</string>
+    <string name="batch_rename_numbering">Add sequential numbering</string>
+    <string name="batch_rename_start">Start</string>
+    <string name="batch_rename_padding">Digits</string>
+    <string name="batch_rename_sep">Sep</string>
+    <string name="batch_rename_preview">Preview</string>
+    <string name="batch_err_empty">Resulting name is empty</string>
+    <string name="batch_err_duplicate">Duplicate target name in batch</string>
+    <string name="batch_err_collision">Conflicts with an existing item</string>
+    <string name="batch_rename_err_blocking">Resolve highlighted rename conflicts first</string>
+    <string name="batch_rename_rolled_back">Rename failed — restored %1$d items (%2$s)</string>
+
+    <!-- P2: Selection Filters -->
+    <string name="action_invert_selection">Invert selection</string>
+    <string name="action_select_by_filter">Select by filter</string>
+
+    <!-- P3: Smart Storage Analysis -->
+    <string name="analysis_tab_overview">Overview</string>
+    <string name="analysis_tab_duplicates">Duplicates</string>
+    <string name="analysis_tab_empty">Empty</string>
+    <string name="analysis_tab_old">Old</string>
+    <string name="analysis_group_location">Location</string>
+    <string name="analysis_scan_progress">Scanning… %1$d files (%2$s)</string>
+    <string name="analysis_hashing_progress">Verifying duplicates… %1$d / %2$d</string>
+    <string name="analysis_no_duplicates">No verified duplicates found</string>
+    <string name="analysis_dup_group_title">%1$d copies · %2$s each</string>
+    <string name="analysis_reclaimable">Save %1$s</string>
+    <string name="analysis_empty_files">Empty files (0 B)</string>
+    <string name="analysis_no_empty">No empty files or folders found</string>
+    <string name="analysis_no_old">No old files (&gt; 180 days) found</string>
+
+    <!-- P4: Per-folder Sort & Grouping -->
+    <string name="sort_reset_folder">Reset folder sort</string>
+    <string name="group_none">No grouping</string>
+    <string name="group_category">Group by category</string>
+    <string name="group_date">Group by date</string>
+    <string name="group_text">Text &amp; code</string>
+
+    <!-- Archives, Editor & Technical Tools -->
+    <string name="archive_search_hint">Search inside archive…</string>
+    <string name="archive_sort_compressed">Compressed size</string>
+    <string name="archive_sort_ratio">Compression ratio</string>
+    <string name="archive_extract_btn">Extract…</string>
+    <string name="archive_extract_selected">Extract (%1$d)</string>
+    <string name="archive_extract_to_title">Extract archive to…</string>
+    <string name="archive_extract_custom">Custom folder</string>
+    <string name="archive_conflict_policy">If file exists</string>
+    <string name="archive_unsupported_format">Format detected: %1$s. Extraction is not supported natively.</string>
+    <string name="archive_gzip_notice">GZIP single-stream archive. Use Extract to decompress.</string>
+    <string name="compress_advanced_title">Create archive</string>
+    <string name="compress_format_label">Format</string>
+    <string name="compress_archive_name">Archive name</string>
+    <string name="compress_destination">Destination folder</string>
+    <string name="compress_level_label">Compression level</string>
+    <string name="compress_level_store">Store</string>
+    <string name="compress_level_fast">Fast</string>
+    <string name="compress_level_balanced">Balanced</string>
+    <string name="compress_level_max">Maximum</string>
+
+    <string name="editor_undo">Undo</string>
+    <string name="editor_redo">Redo</string>
+    <string name="editor_find_replace">Find &amp; replace</string>
+    <string name="editor_replace_hint">Replace with…</string>
+    <string name="editor_replace_all">Replace all</string>
+    <string name="editor_encoding_eol">Encoding &amp; line endings</string>
+    <string name="editor_encoding_label">Character encoding</string>
+    <string name="editor_eol_label">Line ending</string>
+    <string name="editor_goto_line">Go to line</string>
+    <string name="editor_word_wrap">Word wrap</string>
+    <string name="editor_font_size">Font size</string>
+    <string name="editor_save_as">Save as…</string>
+    <string name="editor_binary_warning">Binary file detected. Editing is disabled.</string>
+    <string name="editor_large_readonly">Large file — opened in read-only preview mode.</string>
+    <string name="editor_ext_mod_title">File changed externally</string>
+    <string name="editor_ext_mod_body">This file was modified outside TodFiles. Overwrite it or reload the latest version?</string>
+    <string name="action_open_hex">Open in Hex viewer</string>
+
+    <string name="hex_jump_hint">Offset (decimal or 0x hex)</string>
+    <string name="hex_search_not_found">Sequence not found</string>
+    <string name="hex_invalid_pattern">Invalid hex or text pattern</string>
+
+    <string name="checksum_title">Checksums</string>
+    <string name="checksum_calculate">Calculate selected</string>
+    <string name="checksum_copied">Copied to clipboard</string>
+    <string name="checksum_legacy_warning">MD5, SHA-1, and CRC32 are for legacy comparison only — not cryptographic security.</string>
+    <string name="checksum_legacy_tag">Legacy</string>
+    <string name="checksum_compare_hint">Paste expected hash to compare</string>
+    <string name="checksum_match">Matches %1$s</string>
+    <string name="checksum_mismatch">Hash does not match</string>
+    <string name="checksum_load_file_hint">Checksum file path (.sha256/.sha512)</string>
+    <string name="checksum_file_empty">No valid checksum entries found</string>
+
+    <string name="compare_title">Compare</string>
+    <string name="compare_readonly_note">Read-only comparison (never modifies files)</string>
+    <string name="compare_target_hint">Second file or folder path</string>
+    <string name="compare_run">Compare</string>
+    <string name="compare_identical">Files are identical (SHA-256 verified)</string>
+    <string name="compare_different">Files differ</string>
+    <string name="compare_type_mismatch">Cannot compare a file with a folder</string>
+    <string name="compare_truncated">Output truncated for performance</string>
+    <string name="compare_load_more_diffs">Load more differences</string>
+    <string name="compare_loading_more">Loading differences…</string>
+
+    <!-- Universal Picker, Navigation & Large Files -->
+    <string name="action_clear">Clear</string>
+    <string name="action_create">Create</string>
+    <string name="action_select">Select</string>
+    <string name="action_copy_to">Copy to…</string>
+    <string name="action_move_to">Move to…</string>
+    <string name="cd_parent_folder">Parent folder</string>
+    <string name="cd_sort_mode">Change sort order</string>
+    <string name="cd_remove_recent">Remove from history</string>
+
+    <string name="picker_browse_button">Browse</string>
+    <string name="picker_use_saf">System</string>
+    <string name="picker_tab_browse">Browse</string>
+    <string name="picker_tab_favorites">Favorites</string>
+    <string name="picker_tab_recents">Recents</string>
+    <string name="picker_filter_hint">Filter items…</string>
+    <string name="picker_empty_dir">Empty folder</string>
+    <string name="picker_dir_missing">Location no longer exists</string>
+    <string name="picker_dir_unreadable">Cannot read this folder</string>
+    <string name="picker_dir_restricted">Restricted by Android</string>
+    <string name="picker_status_writable">Writable</string>
+    <string name="picker_status_readonly">Read-only</string>
+    <string name="picker_status_restricted">Restricted</string>
+    <string name="picker_status_unavailable">Unavailable</string>
+    <string name="picker_folder_invalid">Invalid folder name</string>
+    <string name="picker_folder_exists">Folder already exists</string>
+    <string name="picker_folder_create_failed">Could not create folder</string>
+    <string name="picker_advanced_manual_path">Advanced: enter path manually</string>
+    <string name="picker_go">Go</string>
+    <string name="picker_select_this_folder">Use this folder</string>
+    <string name="picker_selected_count">%1$d selected</string>
+
+    <string name="editor_jump_offset">Jump</string>
+    <string name="editor_search_next_file">Find next in file</string>
+
+    <string name="hex_rows_selected">%1$d rows</string>
+    <string name="hex_copy_hex">Copy HEX</string>
+    <string name="hex_copy_ascii">Copy ASCII</string>
+    <string name="hex_jump_start">Start</string>
+    <string name="hex_jump_end">End</string>
+
+    <!-- Common Actions -->
+    <string name="action_play">Play</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_search">Search</string>
+
+    <!-- P0: SAF / SD / USB -->
+    <string name="settings_saf_add">Add authorized folder (SAF)</string>
+    <string name="settings_saf_count">%1$d authorized folder(s)</string>
+    <string name="settings_saf_added">Folder authorized: %1$s</string>
+
+    <!-- P1: Cache Breakdown & Selective Cleanup -->
+    <string name="cache_breakdown_line">%1$s: %2$s</string>
+    <string name="cache_label_thumbnails">Thumbnails</string>
+    <string name="cache_label_active_protected">Active (protected)</string>
+    <string name="cache_label_shared">Shared exports</string>
+    <string name="cache_label_recoverable">Recoverable</string>
+    <string name="cache_label_orphans">Orphans</string>
+    <string name="cache_clean_orphans">Clean orphans</string>
+    <string name="cache_clean_recoverable">Clean recoverable</string>
+    <string name="cache_clean_thumbs">Clean thumbnails</string>
+
+    <!-- P3: Encrypted Archives -->
+    <string name="archive_password_title">Password required</string>
+    <string name="archive_password_wrong">Incorrect password. Please try again.</string>
+    <string name="archive_password_hint">Archive password</string>
+    <string name="archive_password_toggle">Show or hide password</string>
+    <string name="archive_password_note">Passwords are held only in memory for this action and never saved or logged.</string>
+
+    <!-- P4: EPUB Reader & Office Preview -->
+    <string name="reader_bookmark_toggle">Toggle bookmark</string>
+    <string name="reader_toc_title">Table of contents</string>
+    <string name="reader_appearance">Reader appearance</string>
+    <string name="reader_font_size">Font size: %1$d sp</string>
+    <string name="reader_line_spacing">Line spacing: %1$d%%</string>
+    <string name="reader_margins">Margins: %1$d dp</string>
+    <string name="reader_theme_label">Reading theme</string>
+    <string name="reader_theme_sepia">Sepia</string>
+    <string name="epub_drm_protected">This EPUB is DRM-protected</string>
+    <string name="epub_drm_protected_sub">TodFiles respects DRM and cannot open encrypted books.</string>
+    <string name="epub_corrupted_error">This EPUB file is corrupted or unreadable</string>
+    <string name="epub_unsupported_error">Unsupported EPUB structure</string>
+    <string name="office_preview_badge">Text preview</string>
+    <string name="office_preview_disclaimer">Read-only plain-text preview. Formatting, layout, formulas, and embedded media are not rendered.</string>
+    <string name="office_preview_error">Unable to read Office document preview</string>
+    <string name="office_preview_empty">No readable text found in this document</string>
+
+    <!-- P5: PDF Viewer Enhancements -->
+    <string name="pdf_thumbnails_toggle">Toggle page thumbnails</string>
+    <string name="pdf_search_api35_notice">In-document PDF text search requires Android 15 (API 35) or newer.</string>
+    <string name="pdf_search_hint">Text to find</string>
+    <string name="pdf_search_no_results">No matches found</string>
+    <plurals name="pdf_search_matches">
+        <item quantity="one">%d match found</item>
+        <item quantity="other">%d matches found</item>
+    </plurals>
+
+    <!-- P6: Image Viewer Rotation & Slideshow -->
+    <string name="image_rotate_visual">Rotate view 90°</string>
+    <string name="image_rotation_temp_note">Visual rotation %1$d° (temporary, does not modify file)</string>
+    <string name="slideshow_toggle">Slideshow</string>
+    <string name="slideshow_interval_label">Slideshow interval: %1$d s</string>
+    <string name="slideshow_shuffle">Shuffle slideshow</string>
+    <string name="slideshow_repeat">Repeat slideshow</string>
+
+    <!-- P7: Audio Metadata & ID3v2 Tags -->
+    <string name="audio_tags_title">Audio tags</string>
+    <string name="audio_tags_read_only_notice">Read-only metadata for this format. Safe tag editing is supported for MP3 (ID3v2).</string>
+    <string name="audio_tags_artwork">Cover art</string>
+    <string name="audio_tags_replace_art">Replace cover</string>
+    <string name="audio_tags_remove_art">Remove cover</string>
+    <string name="audio_tag_cover_too_large">Cover image exceeds maximum allowed size (5 MB)</string>
+    <string name="audio_tag_title">Title</string>
+    <string name="audio_tag_artist">Artist</string>
+    <string name="audio_tag_album">Album</string>
+    <string name="audio_tag_album_artist">Album artist</string>
+    <string name="audio_tag_genre">Genre</string>
+    <string name="audio_tag_year">Year</string>
+    <string name="audio_tag_track">Track</string>
+    <string name="audio_tag_disc">Disc</string>
+    <string name="audio_tag_composer">Composer</string>
+    <string name="audio_tags_saved">Audio tags saved</string>
+    <string name="audio_tags_save_error">Unable to save audio tags</string>
+
+    <!-- P8: Local M3U / M3U8 Playlists -->
+    <string name="playlist_title">Playlists</string>
+    <string name="playlist_new">New playlist</string>
+    <string name="playlist_import">Import M3U/M3U8</string>
+    <string name="playlist_export">Export M3U8</string>
+    <string name="playlist_add_track_hint">Tap a playlist to add %1$s</string>
+    <string name="playlist_add_action">Add to playlist</string>
+    <string name="playlist_empty">No local playlists yet</string>
+    <string name="playlist_hls_rejected">HLS streaming playlists (#EXT-X-*) are not supported offline</string>
+    <string name="playlist_import_empty">No valid local tracks found in playlist</string>
+    <string name="playlist_import_summary">Imported %1$d tracks (%2$d remote rejected, %3$d missing)</string>
+    <string name="playlist_exported">Exported to %1$s</string>
+    <string name="playlist_export_error">Unable to export playlist</string>
+    <string name="playlist_track_added">Added to %1$s</string>
+    <string name="playlist_missing_all">All tracks in this playlist are missing</string>
+    <string name="playlist_name_hint">Playlist name</string>
+    <plurals name="playlist_track_count">
+        <item quantity="one">%d track</item>
+        <item quantity="other">%d tracks</item>
+    </plurals>
+
+    <!-- P9 & P10: Viewer Defaults & File Associations -->
+    <string name="settings_media_and_docs">Media &amp; documents</string>
+    <string name="settings_viewer_defaults">Viewer defaults</string>
+    <string name="settings_viewer_defaults_sub">Slideshow, video aspect, reader &amp; hex defaults</string>
+    <string name="video_default_fit_label">Default video aspect ratio</string>
+    <string name="hex_default_bpr_label">Default hex bytes per row</string>
+    <string name="settings_file_associations">File associations</string>
+    <string name="settings_file_associations_sub">Choose in-app, external, or ask per format</string>
+    <string name="assoc_subtitle">Choose how TodFiles opens supported formats without changing system defaults.</string>
+    <string name="assoc_mode_native">In-app</string>
+    <string name="assoc_mode_external">External</string>
+    <string name="assoc_mode_ask">Ask</string>
+    <string name="assoc_cat_pdf">PDF documents</string>
+    <string name="assoc_cat_epub">EPUB books</string>
+    <string name="assoc_cat_text">Text &amp; code files</string>
+    <string name="assoc_cat_office">Office previews</string>
+    <string name="open_choice_title">Open file with…</string>
+    <string name="open_choice_internal">TodFiles</string>
+    <string name="open_choice_external">External app</string>
+
+    <!-- P3: Home Customization -->
+    <string name="home_customize_title">Customize Home</string>
+    <string name="home_start_location">Start location</string>
+    <string name="home_start_last">Last folder</string>
+    <string name="home_item_scale">Item scale: %1$d%%</string>
+    <string name="home_tiles_order">Tiles visibility &amp; order</string>
+    <string name="home_pinned_favorites">Pinned favorites</string>
+
+    <!-- P5: Preferences Backup & Reset -->
+    <string name="settings_backup_title">Backup &amp; reset preferences</string>
+    <string name="settings_backup_sub">Export, import JSON settings or reset safely</string>
+    <string name="backup_security_note">Offline JSON backup excludes passwords, tokens, SAF URI grants, and temporary files.</string>
+    <string name="backup_export_section">Include optional data</string>
+    <string name="backup_export_action">Export JSON</string>
+    <string name="backup_import_action">Import JSON</string>
+    <string name="backup_export_done">Preferences exported</string>
+    <string name="backup_export_error">Unable to export preferences</string>
+    <string name="backup_import_done">Preferences imported</string>
+    <string name="backup_import_error">Unable to apply preferences backup</string>
+    <string name="backup_preview_title">Backup preview (schema v%1$d)</string>
+    <string name="backup_empty_preview">No recognized sections in backup</string>
+    <string name="backup_unknown_keys">Ignored %1$d unknown keys for forward compatibility</string>
+    <string name="backup_mode_merge">Merge</string>
+    <string name="backup_mode_replace">Replace</string>
+    <string name="backup_reset_section">Reset preferences</string>
+    <string name="backup_reset_safe_note">Resetting preferences never deletes your files or Trash contents.</string>
+    <string name="backup_reset_all">Reset all preferences</string>
+    <string name="backup_reset_done">Preferences reset</string>
+
+    <!-- P6: Supported Formats & Capabilities -->
+    <string name="settings_formats_title">Supported formats &amp; capabilities</string>
+    <string name="settings_formats_sub">Real engine support for archives, media &amp; documents</string>
+    <string name="format_support_full">Full</string>
+    <string name="format_support_partial">Partial</string>
+    <string name="format_support_none">Unsupported</string>
+
+    <!-- P7: Unified Error Messages -->
+    <string name="err_volume_disconnected">Storage volume is disconnected or unavailable</string>
+    <string name="err_unsupported_format">This file format is not supported</string>
+
+    <!-- Multimedia DSP, Video GPU Effects, Subtitles & Controls -->
+    <string name="settings_media_dsp_title">Multimedia &amp; DSP</string>
+    <string name="media_efficiency_mode_label">Media processing mode</string>
+    <string name="media_mode_original">Original (no effects)</string>
+    <string name="media_mode_custom">Custom (DSP / visual)</string>
+    <string name="media_mode_saving">Power saving (bypass)</string>
+
+    <string name="dsp_title_music">Music equalizer &amp; DSP</string>
+    <string name="dsp_title_video">Video audio DSP</string>
+    <string name="dsp_master_switch">Enable audio processing</string>
+    <string name="dsp_master_switch_sub">Disabled by default to preserve original signal and save power</string>
+    <string name="dsp_mode_overrides_switch">Bypassed by current media processing mode</string>
+    <string name="dsp_engine_dynamics">Engine: DynamicsProcessing (10-band + MBC + Limiter)</string>
+    <string name="dsp_engine_eq_fallback">Engine: Equalizer fallback (limited features)</string>
+    <string name="dsp_engine_failed">DSP engine unavailable on this session</string>
+    <string name="dsp_engine_inactive">DSP inactive (original audio path)</string>
+    <string name="dsp_offload_disabled_note">Audio Offload temporarily disabled while internal DSP is active</string>
+    <string name="dsp_offload_permitted_note">Audio Offload permitted by policy (hardware activation depends on route/codec)</string>
+    <string name="dsp_presets_label">Presets</string>
+    <string name="dsp_custom_presets_label">Custom presets</string>
+    <string name="dsp_save_preset_title">Save custom preset</string>
+    <string name="dsp_preset_name_hint">Preset name</string>
+    <string name="dsp_preamp">Preamp</string>
+    <string name="dsp_bass_boost">Bass boost</string>
+    <string name="dsp_treble_boost">Treble boost</string>
+    <string name="dsp_voice_boost">Voice clarity boost</string>
+    <string name="dsp_balance">L / R balance</string>
+    <string name="dsp_not_supported">Not supported</string>
+    <string name="dsp_not_supported_fallback">Unavailable in Equalizer fallback mode</string>
+    <string name="dsp_limiter">Peak limiter</string>
+    <string name="dsp_limiter_sub">Mitigates clipping on strong boosts (does not guarantee zero distortion)</string>
+    <string name="dsp_normalization">Volume leveling (MBC)</string>
+    <string name="dsp_normalization_sub">Gentle multiband compression to reduce loud/quiet jumps</string>
+    <string name="dsp_night_mode">Night mode compression</string>
+    <string name="dsp_night_mode_sub">Stronger dynamic range compression for late-night listening</string>
+    <string name="dsp_fallback_note">This device fell back to Equalizer; preamp, balance, MBC, and limiter are disabled.</string>
+    <string name="dsp_system_panel">System audio effects panel</string>
+    <string name="dsp_system_panel_unavailable">No compatible system audio effects panel found</string>
+    <string name="dsp_system_panel_note">OEM panels (e.g. Dolby/equalizers) vary by device and may double-process if internal DSP is also enabled.</string>
+
+    <string name="preset_flat">Flat</string>
+    <string name="preset_bass">Bass</string>
+    <string name="preset_treble">Treble</string>
+    <string name="preset_rock">Rock</string>
+    <string name="preset_pop">Pop</string>
+    <string name="preset_jazz">Jazz</string>
+    <string name="preset_classical">Classical</string>
+    <string name="preset_electronic">Electronic</string>
+    <string name="preset_acoustic">Acoustic</string>
+    <string name="preset_vocal">Vocal</string>
+    <string name="preset_original">Original</string>
+    <string name="preset_cinema">Cinema</string>
+    <string name="preset_dialogue">Dialogue</string>
+    <string name="preset_action">Action</string>
+    <string name="preset_music">Music</string>
+    <string name="preset_night">Night</string>
+    <string name="preset_vivid">Vivid</string>
+    <string name="preset_natural">Natural</string>
+    <string name="preset_warm">Warm</string>
+    <string name="preset_cool">Cool</string>
+    <string name="preset_black_white">B&amp;W</string>
+    <string name="preset_custom">Custom</string>
+
+    <string name="video_image_settings_title">Video image adjustments</string>
+    <string name="video_visual_enable">Enable real-time GPU adjustments</string>
+    <string name="video_visual_enable_sub">Single-pass Media3 color matrix and geometry transform</string>
+    <string name="video_visual_status_active">GPU effects active</string>
+    <string name="video_visual_status_original">Original (zero extra GPU passes)</string>
+    <string name="video_visual_status_drm">Disabled for DRM-protected stream</string>
+    <string name="video_visual_status_fallback">Reverted to Original after GPU pipeline error</string>
+    <string name="video_adj_brightness">Brightness</string>
+    <string name="video_adj_contrast">Contrast</string>
+    <string name="video_adj_saturation">Saturation</string>
+    <string name="video_adj_temperature">Color temperature</string>
+    <string name="video_adj_hue">Hue</string>
+    <string name="video_adj_grayscale">Grayscale</string>
+    <string name="video_adj_rotation">Rotation</string>
+    <string name="video_adj_flip_h">Flip horizontal</string>
+    <string name="video_adj_flip_v">Flip vertical</string>
+    <string name="video_visual_honest_exclusion_note">Non-affine gamma and spatial sharpness are excluded because Media3 effect does not include built-in passes for them without custom shaders.</string>
+
+    <string name="subtitle_style_title">Subtitle appearance</string>
+    <string name="subtitle_style_short">Style</string>
+    <string name="subtitle_text_size">Text size</string>
+    <string name="subtitle_text_color">Text color</string>
+    <string name="subtitle_bg_opacity">Background opacity</string>
+    <string name="subtitle_edge_type">Edge style</string>
+    <string name="subtitle_edge_none">None</string>
+    <string name="subtitle_edge_outline">Outline</string>
+    <string name="subtitle_edge_shadow">Shadow</string>
+    <string name="subtitle_position">Bottom position</string>
+    <string name="subtitle_embedded_styles">Apply embedded styles</string>
+    <string name="subtitle_offset_limitation_note">Manual subtitle time offset is not available with the standard Media3 TextRenderer.</string>
+
+    <string name="sleep_timer_title">Sleep timer</string>
+    <string name="sleep_timer_end_of_item">End of current item</string>
+    <string name="sleep_timer_remaining">Remaining: %1$s</string>
+    <string name="sleep_timer_custom_hint">Minutes (1–720)</string>
+    <string name="sleep_timer_note">Uses monotonic clock in memory without WakeLocks or AlarmManager. Playback pauses on expiry.</string>
+
+    <string name="video_audio_only">Audio-only mode</string>
+    <string name="video_audio_only_active">Audio-only mode active (video decoder released)</string>
+    <string name="video_audio_only_artist">Video audio</string>
+    <string name="video_return_to_video">Return to video</string>
+    <string name="video_continue_background">Continue in background</string>
+    <string name="video_lock_controls">Lock controls</string>
+    <string name="video_unlock_controls">Unlock controls</string>
+    <string name="video_controls_locked">Controls locked</string>
+    <string name="video_hud_brightness">Brightness</string>
+    <string name="video_hud_volume">Volume</string>
+    <string name="video_orientation_label">Orientation: %1$s</string>
+    <string name="video_seek_step_label">Skip step: ±%1$ds</string>
+    <string name="video_seek_step_title">Skip interval</string>
+    <string name="video_preserve_pitch">Preserve audio pitch</string>
+    <string name="video_repeat_one">Repeat current video</string>
+    <string name="video_ab_set_a">A–B repeat: Set A</string>
+    <string name="video_ab_set_b">A–B repeat: Set B</string>
+    <string name="video_ab_clear">A–B repeat: Clear</string>
+    <string name="video_tech_info_title">Technical info</string>
+    <string name="video_info_resolution">Resolution</string>
+    <string name="video_info_video_codec">Video codec</string>
+    <string name="video_info_audio_codec">Audio codec</string>
+    <string name="video_info_mode">Playback mode</string>
+    <string name="video_info_mode_video">Video + Audio</string>
+    <string name="action_apply">Apply</string>
+    <string name="label_name">Name</string>
+    <string name="label_size">Size</string>
 </resources>

@@ -13,9 +13,24 @@ enum class SortOrder {
 }
 
 enum class ViewMode {
-    LIST,
+    DETAILED,
+    COMPACT_LIST,
+    EXTENDED_LIST,
     GRID,
-    DETAILED
+    GALLERY,
+    MOSAIC;
+
+    companion object {
+        fun fromStored(raw: String?): ViewMode = when (raw?.trim()?.uppercase()) {
+            "DETAILED" -> DETAILED
+            "COMPACT_LIST", "COMPACT" -> COMPACT_LIST
+            "EXTENDED_LIST", "LIST", "EXTENDED" -> EXTENDED_LIST
+            "GRID" -> GRID
+            "GALLERY" -> GALLERY
+            "MOSAIC" -> MOSAIC
+            else -> EXTENDED_LIST
+        }
+    }
 }
 
 enum class ThemeMode {
@@ -101,8 +116,20 @@ data class AppEntry(
     val sourceDir: String,
     val apkSize: Long,
     val isSystemApp: Boolean,
-    val lastUpdateTime: Long
-)
+    val lastUpdateTime: Long,
+    val splitSourceDirs: List<String> = emptyList(),
+    val isUpdatedSystemApp: Boolean = false,
+    val isDisabled: Boolean = false,
+    val isSuspended: Boolean = false,
+    val isArchived: Boolean = false,
+    val isDebuggable: Boolean = false,
+    val isPreviewIdentity: Boolean = false,
+    val hasVerifiedObb: Boolean = false,
+    val storageUsage: AppStorageUsage = AppStorageUsage(codeBytes = apkSize),
+    val badges: List<PackageBadge> = emptyList()
+) {
+    val splitCount: Int get() = splitSourceDirs.size
+}
 
 data class CategoryStat(
     val label: String,
@@ -125,7 +152,11 @@ data class AnalysisReport(
     val categoryStats: List<CategoryStat>,
     val largestFiles: List<FileItem>,
     val largestFolders: List<FolderSizeItem>,
-    val emptyFolders: List<FileItem>
+    val emptyFolders: List<FileItem>,
+    val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val emptyFiles: List<FileItem> = emptyList(),
+    val oldFiles: List<FileItem> = emptyList(),
+    val scannedVolumeLabels: List<String> = emptyList()
 )
 
 sealed interface AppScreen {
@@ -138,10 +169,18 @@ sealed interface AppScreen {
     data object Settings : AppScreen
     data class ArchiveViewer(val path: String) : AppScreen
     data class ImageViewer(val paths: List<String>, val initialIndex: Int) : AppScreen
-    data class VideoPlayer(val path: String) : AppScreen
+    data class VideoPlayer(
+        val path: String,
+        val queuePaths: List<String> = emptyList(),
+        val initialIndex: Int = 0
+    ) : AppScreen
     data class AudioPlayer(val queuePaths: List<String>, val initialIndex: Int) : AppScreen
     data class TextEditor(val path: String) : AppScreen
     data class PdfViewer(val path: String) : AppScreen
+    data class HexViewer(val path: String) : AppScreen
+    data class Compare(val leftPath: String, val rightPath: String? = null) : AppScreen
+    data class EpubViewer(val path: String) : AppScreen
+    data class OfficePreview(val path: String) : AppScreen
 }
 
 data class DetailedColumnsConfig(

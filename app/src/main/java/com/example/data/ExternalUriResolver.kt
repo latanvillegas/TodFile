@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.example.core.fs.ActiveFileTracker
 import com.example.core.fs.AtomicFileOps
@@ -10,6 +11,7 @@ import com.example.core.fs.FileConflictResolver
 import com.example.core.fs.FileOpError
 import com.example.core.fs.FileOperationException
 import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.ImageFormatSniffer
 import com.example.core.fs.SafePathGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -26,6 +28,18 @@ data class ResolvedExternalMeta(
     val displayName: String,
     val mimeType: String,
     val sizeBytes: Long
+)
+
+data class UriCapabilities(
+    val canRead: Boolean,
+    val canWrite: Boolean,
+    val isSeekable: Boolean,
+    val canDelete: Boolean,
+    val canRename: Boolean,
+    val displayName: String?,
+    val sizeBytes: Long,
+    val isProviderAvailable: Boolean,
+    val isRestricted: Boolean = false
 )
 
 /**
@@ -49,6 +63,134 @@ object ExternalUriResolver {
     fun isSupportedScheme(uri: Uri?): Boolean {
         val scheme = uri?.scheme?.lowercase() ?: return false
         return scheme == "content" || scheme == "file"
+    }
+
+    /**
+     * Queries effective capabilities of a content:// or file:// URI (read/write/seekable/delete/
+     * rename/provider availability) without assuming physical paths or bypassing Android restrictions.
+     */
+    fun queryCapabilities(context: Context, uri: Uri): UriCapabilities {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "file") {
+            val path = uri.path ?: return UriCapabilities(
+                canRead = false, canWrite = false, isSeekable = false,
+                canDelete = false, canRename = false, displayName = null,
+                sizeBytes = -1L, isProviderAvailable = false
+            )
+            val restricted = SafePathGuard.isRestrictedAndroidPath(path)
+            if (restricted) {
+                return UriCapabilities(
+                    canRead = false, canWrite = false, isSeekable = false,
+                    canDelete = false, canRename = false, displayName = File(path).name,
+                    sizeBytes = -1L, isProviderAvailable = true, isRestricted = true
+                )
+            }
+            val file = File(path)
+            val exists = runCatching { file.exists() }.getOrDefault(false)
+            val canRead = exists && runCatching { file.canRead() }.getOrDefault(false)
+            val canWrite = exists && runCatching { file.canWrite() }.getOrDefault(false)
+            val parentWritable = file.parentFile?.let { runCatching { it.canWrite() }.getOrDefault(false) } ?: false
+            return UriCapabilities(
+                canRead = canRead,
+                canWrite = canWrite,
+                isSeekable = canRead && file.isFile,
+                canDelete = exists && parentWritable,
+                canRename = exists && parentWritable,
+                displayName = file.name.ifBlank { null },
+                sizeBytes = if (exists && file.isFile) file.length() else -1L,
+                isProviderAvailable = exists,
+                isRestricted = false
+            )
+        }
+        if (scheme != "content") {
+            return UriCapabilities(
+                canRead = false, canWrite = false, isSeekable = false,
+                canDelete = false, canRename = false, displayName = null,
+                sizeBytes = -1L, isProviderAvailable = false
+            )
+        }
+
+        val authority = uri.authority
+        val providerAvailable = if (authority.isNullOrBlank()) {
+            false
+        } else {
+            runCatching {
+                context.packageManager.resolveContentProvider(authority, 0) != null
+            }.getOrDefault(false)
+        }
+        if (!providerAvailable) {
+            return UriCapabilities(
+                canRead = false, canWrite = false, isSeekable = false,
+                canDelete = false, canRename = false, displayName = null,
+                sizeBytes = -1L, isProviderAvailable = false
+            )
+        }
+
+        var name: String? = null
+        var size = -1L
+        var docFlags = 0
+        var hasDocFlags = false
+        val isDocument = runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)
+        val projection = if (isDocument) {
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_FLAGS)
+        } else {
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        }
+        runCatching {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                    if (isDocument) {
+                        val flagsIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                        if (flagsIdx >= 0 && !cursor.isNull(flagsIdx)) {
+                            docFlags = cursor.getInt(flagsIdx)
+                            hasDocFlags = true
+                        }
+                    }
+                }
+            }
+        }
+
+        var canRead = false
+        var isSeekable = false
+        runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                canRead = true
+                if (pfd.statSize >= 0L) {
+                    isSeekable = true
+                    if (size < 0L) size = pfd.statSize
+                }
+            }
+        }.onFailure {
+            canRead = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { true } ?: false
+            }.getOrDefault(false)
+        }
+
+        val canWrite = if (hasDocFlags) {
+            (docFlags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+        } else {
+            runCatching {
+                context.contentResolver.openFileDescriptor(uri, "wa")?.use { true } ?: false
+            }.getOrDefault(false)
+        }
+        val canDelete = hasDocFlags && (docFlags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0
+        val canRename = hasDocFlags && (docFlags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0
+
+        return UriCapabilities(
+            canRead = canRead,
+            canWrite = canWrite,
+            isSeekable = isSeekable,
+            canDelete = canDelete,
+            canRename = canRename,
+            displayName = name,
+            sizeBytes = size.coerceAtLeast(-1L),
+            isProviderAvailable = true,
+            isRestricted = false
+        )
     }
 
     fun queryMeta(context: Context, uri: Uri, hintMime: String?): ResolvedExternalMeta {
@@ -86,13 +228,25 @@ object ExternalUriResolver {
             }
         }
 
-        val resolvedMime = runCatching {
-            val crType = if (scheme == "content") context.contentResolver.getType(uri) else null
-            crType?.takeIf { it.isNotBlank() && it != "*/*" }
+        val rawCrType = runCatching {
+            if (scheme == "content") context.contentResolver.getType(uri) else null
         }.getOrNull()
-            ?: hintMime?.takeIf { it.isNotBlank() && it != "*/*" }
-            ?: name?.let { FileTypeClassifier.mimeTypeFor(it) }
-            ?: "*/*"
+        val candidateMime = ImageFormatSniffer.normalizeImageMime(rawCrType)
+            ?.takeIf { it != "*/*" && it != "application/octet-stream" }
+            ?: ImageFormatSniffer.normalizeImageMime(hintMime)
+                ?.takeIf { it != "*/*" && it != "application/octet-stream" }
+
+        val sniffedFormat = if (candidateMime == null || candidateMime.startsWith("image/") || candidateMime == "*/*") {
+            sniffHeaderFormat(context, uri, scheme)
+        } else {
+            com.example.core.fs.ImageFormat.UNKNOWN
+        }
+
+        val resolvedMime = ImageFormatSniffer.resolveEffectiveMime(
+            reportedMime = candidateMime ?: rawCrType ?: hintMime,
+            fileName = name,
+            sniffedFormat = sniffedFormat
+        )
 
         val sanitized = sanitizeDisplayName(name, resolvedMime)
         return ResolvedExternalMeta(
@@ -101,6 +255,24 @@ object ExternalUriResolver {
             sizeBytes = size.coerceAtLeast(-1L)
         )
     }
+
+    private fun sniffHeaderFormat(
+        context: Context,
+        uri: Uri,
+        scheme: String?
+    ): com.example.core.fs.ImageFormat = runCatching {
+        val buffer = ByteArray(ImageFormatSniffer.HEADER_SNIFF_BYTES)
+        val stream = when (scheme) {
+            "content" -> context.contentResolver.openInputStream(uri)
+            "file" -> uri.path?.takeIf { !SafePathGuard.isRestrictedAndroidPath(it) }?.let { path ->
+                File(path).takeIf { it.exists() && it.isFile }?.let { FileInputStream(it) }
+            }
+            else -> null
+        } ?: return@runCatching com.example.core.fs.ImageFormat.UNKNOWN
+        val read = stream.use { it.read(buffer) }
+        if (read <= 0) com.example.core.fs.ImageFormat.UNKNOWN
+        else ImageFormatSniffer.sniffFormat(buffer, read)
+    }.getOrDefault(com.example.core.fs.ImageFormat.UNKNOWN)
 
     fun sanitizeDisplayName(raw: String?, mimeType: String): String {
         val base = raw
@@ -113,14 +285,15 @@ object ExternalUriResolver {
         if (base.isNotEmpty() && base != "." && base != ".." && SafePathGuard.isValidEntryName(base)) {
             return base
         }
+        val normMime = ImageFormatSniffer.normalizeImageMime(mimeType) ?: mimeType
         val ext = when {
-            mimeType == "application/zip" -> ".zip"
-            mimeType == "application/java-archive" -> ".jar"
-            mimeType == "application/pdf" -> ".pdf"
-            mimeType.startsWith("image/") -> ".jpg"
-            mimeType.startsWith("video/") -> ".mp4"
-            mimeType.startsWith("audio/") -> ".mp3"
-            mimeType.startsWith("text/") -> ".txt"
+            normMime == "application/zip" -> ".zip"
+            normMime == "application/java-archive" -> ".jar"
+            normMime == "application/pdf" -> ".pdf"
+            normMime.startsWith("image/") -> ImageFormatSniffer.extensionForMime(normMime)
+            normMime.startsWith("video/") -> ".mp4"
+            normMime.startsWith("audio/") -> ".mp3"
+            normMime.startsWith("text/") -> ".txt"
             else -> ".bin"
         }
         return "shared_${UUID.randomUUID().toString().take(8)}$ext"
@@ -278,6 +451,6 @@ object ExternalUriResolver {
     }
 
     fun clearStagedCache(context: Context) {
-        cleanOldStagedFiles(File(context.cacheDir, STAGING_DIR_NAME), maxAgeMs = 0L)
+        TempFileManager.clearAllManagedTemp(context)
     }
 }

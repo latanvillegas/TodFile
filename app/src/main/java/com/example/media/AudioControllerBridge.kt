@@ -3,6 +3,8 @@ package com.example.media
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -10,11 +12,17 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.example.R
+import com.example.core.fs.AudioBandSpec
+import com.example.core.fs.AudioDspEngineType
+import com.example.core.fs.AudioDspRuntimeStatus
 import com.example.core.fs.MediaErrorCategory
 import com.example.core.fs.MediaSourceGuard
 import com.example.core.fs.RepeatMode
+import com.example.core.fs.SleepTimerMode
 import com.example.service.AudioPlaybackState
 import com.example.service.TodFilesAudioService
 import com.google.common.util.concurrent.ListenableFuture
@@ -43,6 +51,9 @@ class AudioControllerBridge(private val app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
+
+    private val _dspStatus = MutableStateFlow(AudioDspRuntimeStatus())
+    val dspStatus: StateFlow<AudioDspRuntimeStatus> = _dspStatus.asStateFlow()
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -94,7 +105,10 @@ class AudioControllerBridge(private val app: Application) {
 
     fun registerProgressConsumer() {
         visibleConsumers++
-        controller?.let { syncStateFrom(it) }
+        controller?.let {
+            syncStateFrom(it)
+            queryMediaExt(it)
+        }
         updateProgressLoop()
     }
 
@@ -219,6 +233,69 @@ class AudioControllerBridge(private val app: Application) {
     }
 
     /**
+     * Reuses the existing TodFilesAudioService to hand off video audio-only playback into the
+     * background without creating a second persistent service.
+     */
+    fun playFromVideoHandoff(
+        path: String,
+        positionMs: Long,
+        speed: Float = 1.0f,
+        preservePitch: Boolean = true
+    ): Boolean {
+        if (!MediaSourceGuard.isAllowedSource(path)) return false
+        val fallbackTitle = if (path.startsWith("content://", ignoreCase = true)) {
+            Uri.parse(path).lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                ?.takeIf { it.isNotBlank() } ?: app.getString(R.string.audio_local_artist)
+        } else {
+            File(path).nameWithoutExtension.ifBlank { File(path).name }
+        }
+        val item = OfflineMediaFactory.buildLocalMediaItem(
+            pathOrUri = path,
+            title = fallbackTitle,
+            artist = app.getString(R.string.video_audio_only_artist)
+        ) ?: return false
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+        withController(createIfNeeded = true) { c ->
+            _state.value = _state.value.copy(errorMessage = null)
+            c.setMediaItems(listOf(item), 0, safePos)
+            c.prepare()
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_SET_SPEED_PITCH,
+                Bundle().apply {
+                    putFloat(TodFilesAudioService.EXTRA_SPEED, safeSpeed)
+                    putBoolean(TodFilesAudioService.EXTRA_PRESERVE_PITCH, preservePitch)
+                }
+            )
+            c.play()
+        }
+        return true
+    }
+
+    fun reloadMusicDsp() {
+        val active = controller ?: return
+        sendCustomCommand(active, TodFilesAudioService.CMD_RELOAD_MUSIC_DSP, Bundle.EMPTY)
+    }
+
+    fun setSleepTimer(mode: SleepTimerMode, minutes: Int = 0) {
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_SET_SLEEP_TIMER,
+                Bundle().apply {
+                    putString(TodFilesAudioService.EXTRA_SLEEP_MODE, mode.name)
+                    putInt(TodFilesAudioService.EXTRA_SLEEP_MINUTES, minutes.coerceIn(0, 720))
+                }
+            )
+        }
+    }
+
+    fun cancelSleepTimer() {
+        setSleepTimer(SleepTimerMode.OFF, 0)
+    }
+
+    /**
      * Pauses background audio when another in-app player (e.g. VideoPlayerScreen) starts playback.
      * Never binds or launches TodFilesAudioService if no active MediaController is connected,
      * and never auto-resumes paused audio afterward.
@@ -271,6 +348,7 @@ class AudioControllerBridge(private val app: Application) {
                     controller = built
                     built.addListener(listener)
                     syncStateFrom(built)
+                    queryMediaExt(built)
                     pendingCommand?.invoke(built)
                     pendingCommand = null
                     updateProgressLoop()
@@ -318,6 +396,12 @@ class AudioControllerBridge(private val app: Application) {
         val pos = player.currentPosition.coerceAtLeast(0L).let { p ->
             if (duration > 0L) p.coerceAtMost(duration) else p
         }
+        val artBytes = meta.artworkData?.takeIf { it.isNotEmpty() && it.size <= 512 * 1024 }
+        val artKey = if (artBytes != null) "$currentPath:${artBytes.size}:${artBytes.contentHashCode()}" else null
+        val prev = _state.value
+        val remMs = if (prev.sleepTimerMode == SleepTimerMode.DURATION && prev.sleepTimerEndElapsedMs > 0L) {
+            (prev.sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        } else 0L
         _state.value = AudioPlaybackState(
             queue = queue,
             currentIndex = currentIdx,
@@ -330,12 +414,90 @@ class AudioControllerBridge(private val app: Application) {
             shuffle = player.shuffleModeEnabled,
             repeatMode = mapRepeatMode(player.repeatMode),
             playbackSpeed = player.playbackParameters.speed,
-            errorMessage = if (player.playerError == null) null else _state.value.errorMessage
+            errorMessage = if (player.playerError == null) null else prev.errorMessage,
+            artworkBytes = artBytes,
+            artworkKey = artKey,
+            audioSessionId = prev.audioSessionId,
+            sleepTimerMode = prev.sleepTimerMode,
+            sleepTimerEndElapsedMs = prev.sleepTimerEndElapsedMs,
+            sleepTimerRemainingMs = remMs
         )
     }
 
+    private fun queryMediaExt(c: MediaController) {
+        sendCustomCommand(c, TodFilesAudioService.CMD_QUERY_MEDIA_EXT, Bundle.EMPTY)
+    }
+
+    private fun sendCustomCommand(c: MediaController, action: String, args: Bundle) {
+        val future = c.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
+        future.addListener({
+            runCatching { future.get() }
+                .onSuccess { res ->
+                    if (res.resultCode == SessionResult.RESULT_SUCCESS) {
+                        applyExtBundle(res.extras)
+                    }
+                }
+        }, ContextCompat.getMainExecutor(app))
+    }
+
+    private fun applyExtBundle(extras: Bundle) {
+        val sessionId = extras.getInt(TodFilesAudioService.EXTRA_AUDIO_SESSION_ID, 0)
+        val sleepMode = runCatching {
+            SleepTimerMode.valueOf(extras.getString(TodFilesAudioService.EXTRA_SLEEP_MODE, SleepTimerMode.OFF.name))
+        }.getOrDefault(SleepTimerMode.OFF)
+        val sleepEnd = extras.getLong(TodFilesAudioService.EXTRA_SLEEP_END_ELAPSED, 0L)
+        val sleepRem = if (sleepMode == SleepTimerMode.DURATION && sleepEnd > 0L) {
+            (sleepEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        } else 0L
+
+        _state.value = _state.value.copy(
+            audioSessionId = sessionId,
+            sleepTimerMode = sleepMode,
+            sleepTimerEndElapsedMs = sleepEnd,
+            sleepTimerRemainingMs = sleepRem
+        )
+
+        val engine = runCatching {
+            AudioDspEngineType.valueOf(extras.getString(TodFilesAudioService.EXTRA_DSP_ENGINE, AudioDspEngineType.NONE.name))
+        }.getOrDefault(AudioDspEngineType.NONE)
+        val freqs = extras.getFloatArray(TodFilesAudioService.EXTRA_DSP_BAND_FREQS) ?: FloatArray(0)
+        val mins = extras.getFloatArray(TodFilesAudioService.EXTRA_DSP_BAND_MINS) ?: FloatArray(0)
+        val maxs = extras.getFloatArray(TodFilesAudioService.EXTRA_DSP_BAND_MAXS) ?: FloatArray(0)
+        val gains = extras.getFloatArray(TodFilesAudioService.EXTRA_DSP_BAND_GAINS) ?: FloatArray(0)
+        val bands = freqs.indices.map { i ->
+            AudioBandSpec(
+                index = i,
+                centerFreqHz = freqs[i],
+                minDb = mins.getOrElse(i) { -12f },
+                maxDb = maxs.getOrElse(i) { 12f },
+                effectiveGainDb = gains.getOrElse(i) { 0f }
+            )
+        }
+        _dspStatus.value = AudioDspRuntimeStatus(
+            requestedEnabled = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_REQ_ENABLED, false),
+            effectiveEnabled = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_EFF_ENABLED, false),
+            engineType = engine,
+            attachedSessionId = sessionId,
+            channelCount = extras.getInt(TodFilesAudioService.EXTRA_DSP_CHANNELS, 2),
+            bands = bands,
+            supportsPreamp = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_SUP_PREAMP, false),
+            supportsLimiter = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_SUP_LIMITER, false),
+            limiterEffective = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_EFF_LIMITER, false),
+            supportsBalance = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_SUP_BALANCE, false),
+            balanceEffective = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_EFF_BALANCE, false),
+            supportsMbc = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_SUP_MBC, false),
+            mbcEffective = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_EFF_MBC, false),
+            headroomCompensationDb = extras.getFloat(TodFilesAudioService.EXTRA_DSP_HEADROOM_DB, 0f),
+            offloadDisabledForDsp = extras.getBoolean(TodFilesAudioService.EXTRA_DSP_OFFLOAD_DISABLED, false),
+            errorNote = extras.getString(TodFilesAudioService.EXTRA_DSP_ERROR)
+        )
+        updateProgressLoop()
+    }
+
     private fun updateProgressLoop() {
-        val shouldPoll = visibleConsumers > 0 && controller?.isPlaying == true
+        val hasSleepCountdown = _state.value.sleepTimerMode == SleepTimerMode.DURATION &&
+            _state.value.sleepTimerEndElapsedMs > 0L
+        val shouldPoll = visibleConsumers > 0 && (controller?.isPlaying == true || hasSleepCountdown)
         if (!shouldPoll) {
             progressJob?.cancel()
             progressJob = null
@@ -345,12 +507,23 @@ class AudioControllerBridge(private val app: Application) {
         progressJob = scope.launch {
             while (isActive) {
                 val c = controller ?: break
-                if (!c.isPlaying || visibleConsumers <= 0) break
-                val dur = c.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                val st = _state.value
+                val sleepActive = st.sleepTimerMode == SleepTimerMode.DURATION && st.sleepTimerEndElapsedMs > 0L
+                if (visibleConsumers <= 0 || (!c.isPlaying && !sleepActive)) break
+                val dur = c.duration.takeIf { it > 0L } ?: st.durationMs
                 val pos = c.currentPosition.coerceAtLeast(0L).let { p ->
                     if (dur > 0L) p.coerceAtMost(dur) else p
                 }
-                _state.value = _state.value.copy(positionMs = pos, durationMs = dur)
+                val remMs = if (sleepActive) {
+                    (st.sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                } else 0L
+                val nextMode = if (sleepActive && remMs == 0L) SleepTimerMode.OFF else st.sleepTimerMode
+                _state.value = st.copy(
+                    positionMs = pos,
+                    durationMs = dur,
+                    sleepTimerMode = nextMode,
+                    sleepTimerRemainingMs = remMs
+                )
                 delay(400L)
             }
         }
