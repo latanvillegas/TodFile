@@ -1,0 +1,6 @@
+{
+  "name": "TodFiles",
+  "description": "100% offline native Kotlin & Jetpack Compose file manager with pure AMOLED dark mode, storage analysis, recycle bin, app manager, archive viewer, media viewers, and text editor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

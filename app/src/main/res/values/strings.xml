@@ -1,0 +1,341 @@
+<resources>
+    <string name="app_name">TodFiles</string>
+    <string name="tagline_offline">100% offline · Zero ads · Pure AMOLED</string>
+
+    <!-- Home & Storage -->
+    <string name="storage_section">Storage</string>
+    <string name="main_storage">Main storage</string>
+    <string name="sd_card">SD card</string>
+    <string name="usb_storage">USB storage</string>
+    <string name="used_of_total">%1$s used of %2$s</string>
+    <string name="free_space">%1$s free</string>
+    <string name="categories_section">Categories</string>
+    <string name="recent_files_section">Recent files</string>
+    <string name="no_recent_files">No recent files found yet</string>
+
+    <!-- Categories -->
+    <string name="cat_images">Images</string>
+    <string name="cat_audio">Audio</string>
+    <string name="cat_videos">Videos</string>
+    <string name="cat_documents">Documents</string>
+    <string name="cat_downloads">Downloads</string>
+    <string name="cat_apps">Apps</string>
+    <string name="cat_archives">Archives</string>
+    <string name="cat_new_files">New files</string>
+    <string name="cat_analysis">Storage analysis</string>
+    <string name="cat_trash">Recycle bin</string>
+    <string name="cat_other">Other</string>
+    <string name="cat_apks">APKs</string>
+    <string name="used_percent_short">%1$d%% used</string>
+    <string name="used_percent_badge">%1$d%% USED</string>
+
+    <!-- Navigation Drawer -->
+    <string name="drawer_home">Home</string>
+    <string name="drawer_tab_folders">Folders</string>
+    <string name="drawer_tab_bookmarks">Bookmarks</string>
+    <string name="drawer_tab_history">History</string>
+    <string name="drawer_no_bookmarks">No bookmarks yet. Open any folder and tap ⋮ → Add bookmark.</string>
+    <string name="drawer_no_history">No recent folders yet.</string>
+    <string name="drawer_clear_history">Clear history</string>
+    <string name="action_add_bookmark">Add bookmark</string>
+    <string name="action_remove_bookmark">Remove bookmark</string>
+    <string name="bookmark_added">Added to bookmarks</string>
+    <string name="bookmark_removed">Removed from bookmarks</string>
+    <string name="cd_menu">Open menu</string>
+    <string name="cd_view_sort">View and sort</string>
+    <string name="cd_selected">Selected</string>
+    <string name="cd_not_selected">Not selected</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Storage access needed</string>
+    <string name="perm_body">Grant file access so TodFiles can browse, manage, and analyze your local files offline.</string>
+    <string name="perm_grant">Grant access</string>
+    <string name="perm_denied_notice">Some folders may be hidden until storage permission is granted.</string>
+    <string name="perm_read">Read</string>
+    <string name="perm_write">Write</string>
+    <string name="perm_execute">Execute</string>
+    <string name="perm_none">None</string>
+
+    <!-- Detailed Table Columns -->
+    <string name="col_name">NAME</string>
+    <string name="col_size">SIZE</string>
+    <string name="col_perm">PERM</string>
+
+    <!-- Browser & Actions -->
+    <string name="search_hint">Search files…</string>
+    <string name="empty_folder">This folder is empty</string>
+    <string name="empty_search">No matching files</string>
+    <string name="action_new">New</string>
+    <string name="action_new_folder">New folder</string>
+    <string name="action_new_file">New text file</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_move">Move</string>
+    <string name="action_paste">Paste here</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_move_to_trash">Move to Recycle bin</string>
+    <string name="action_delete_permanently">Delete permanently</string>
+    <string name="action_compress">Compress (ZIP)</string>
+    <string name="action_compress_short">ZIP</string>
+    <string name="action_info_short">Info</string>
+    <string name="action_extract_here">Extract here</string>
+    <string name="action_extract_folder">Extract to folder</string>
+    <string name="action_share">Share</string>
+    <string name="action_select_all">Select all</string>
+    <string name="action_properties">Properties</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_ok">OK</string>
+    <string name="action_close">Close</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_open_with">Open with…</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_empty_trash">Empty Recycle bin</string>
+    <string name="action_view_list">List view</string>
+    <string name="action_view_grid">Grid view</string>
+    <string name="action_view_detailed">Detailed view</string>
+    <string name="action_sort">Sort</string>
+    <string name="sort_name">Name</string>
+    <string name="sort_date">Date</string>
+    <string name="sort_size">Size</string>
+    <string name="sort_type">Type</string>
+    <string name="sort_asc">Ascending</string>
+    <string name="sort_desc">Descending</string>
+
+    <!-- Conflicts -->
+    <string name="conflict_title">Item already exists</string>
+    <string name="conflict_body">\"%1$s\" already exists in the destination folder.</string>
+    <string name="conflict_keep_both">Keep both</string>
+    <string name="conflict_overwrite">Overwrite</string>
+    <string name="conflict_skip">Skip</string>
+    <string name="conflict_apply_all">Apply to all</string>
+
+    <!-- Properties -->
+    <string name="prop_name">Name</string>
+    <string name="prop_path">Path</string>
+    <string name="prop_size">Size</string>
+    <string name="prop_type">MIME type</string>
+    <string name="prop_modified">Modified</string>
+    <string name="prop_permissions">Permissions</string>
+    <string name="prop_sha256">SHA-256</string>
+    <string name="prop_calculating">Calculating…</string>
+
+    <!-- App Manager -->
+    <string name="apps_tab_user">User</string>
+    <string name="apps_tab_system">System</string>
+    <string name="apps_tab_all">All</string>
+    <string name="app_launch">Launch</string>
+    <string name="app_backup">Backup APK</string>
+    <string name="app_info">App info</string>
+    <string name="app_uninstall">Uninstall</string>
+    <string name="app_backup_done">Saved to %1$s</string>
+    <string name="app_no_launcher">No launcher activity</string>
+
+    <!-- Storage Analysis -->
+    <string name="analysis_scanning">Scanning storage…</string>
+    <string name="analysis_breakdown">Usage breakdown</string>
+    <string name="analysis_summary">%1$s · %2$d files · %3$d folders</string>
+    <string name="analysis_largest_files">Largest files</string>
+    <string name="analysis_largest_folders">Largest folders</string>
+    <string name="analysis_empty_folders">Empty folders</string>
+    <string name="analysis_clean_empty">Clean empty folders</string>
+    <string name="analysis_rescan">Rescan</string>
+
+    <!-- Trash -->
+    <string name="trash_empty_title">Recycle bin is empty</string>
+    <string name="trash_empty_body">Deleted items moved to the Recycle bin stay safe here until you restore or permanently delete them.</string>
+    <string name="trash_confirm_empty">Permanently delete all items in Recycle bin?</string>
+    <string name="trash_emptied">Recycle bin emptied</string>
+
+    <!-- Viewers & Editor -->
+    <string name="archive_title">Archive viewer</string>
+    <string name="archive_empty">Archive is empty</string>
+    <string name="editor_title">Text editor</string>
+    <string name="editor_saved">File saved</string>
+    <string name="editor_save_failed">Save failed</string>
+    <string name="editor_unsaved_title">Unsaved changes</string>
+    <string name="editor_unsaved_body">Save changes before closing this file?</string>
+    <string name="editor_discard">Discard</string>
+    <string name="editor_line_numbers">Line numbers</string>
+    <string name="editor_find">Find…</string>
+    <string name="audio_now_playing">Now playing</string>
+    <string name="audio_queue">Queue</string>
+    <string name="audio_local_artist">Local audio</string>
+    <string name="audio_channel_name">Audio playback</string>
+    <string name="audio_channel_desc">Local offline audio player controls</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_general">General settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_amoled">Dark</string>
+    <string name="settings_browsing">Browsing</string>
+    <string name="settings_default_view">Default view mode</string>
+    <string name="settings_show_hidden">Show hidden files</string>
+    <string name="settings_show_extensions">Show file extensions</string>
+    <string name="settings_temp_files">Temporary files</string>
+    <string name="settings_trash_section">Recycle bin settings</string>
+    <string name="settings_use_trash">Use Recycle bin by default</string>
+    <string name="settings_confirm_trash">Show Recycle bin confirmation</string>
+    <string name="settings_notifications">Notification settings</string>
+    <string name="settings_storage_full_title">Storage is almost full</string>
+    <string name="settings_storage_full_sub">Show when storage is over 98% capacity</string>
+    <string name="settings_advanced">Advanced settings</string>
+    <string name="settings_always_drawer">Always show navigation icon (≡)</string>
+    <string name="settings_size_unit">File size unit</string>
+    <string name="settings_size_binary">GiB (1024)</string>
+    <string name="settings_size_decimal">GB (1000)</string>
+    <string name="settings_audio_engine">Music player engine</string>
+    <string name="settings_audio_builtin">Built-in offline player</string>
+    <string name="settings_date_format">Date format</string>
+    <string name="settings_advanced_menus">Show advanced menus</string>
+    <string name="settings_show_bookmark_menu">Add bookmark action</string>
+    <string name="settings_show_quick_bar">Show quick command chips</string>
+    <string name="settings_storage_cache">Cache</string>
+    <string name="settings_clear_cache">Clear thumbnail cache</string>
+    <string name="settings_cache_cleared">Thumbnail cache cleared</string>
+    <string name="settings_about">About TodFiles</string>
+    <string name="settings_offline_badge">100% Offline · No INTERNET permission · No ads</string>
+    <string name="settings_version">Version %1$s</string>
+
+    <!-- Feedback / Toasts -->
+    <string name="msg_folder_created">Folder created</string>
+    <string name="msg_create_folder_failed">Failed to create folder</string>
+    <string name="msg_create_file_failed">Failed to create file</string>
+    <string name="msg_renamed">Renamed</string>
+    <string name="msg_rename_failed">Rename failed</string>
+    <string name="msg_delete_failed">Delete failed</string>
+    <string name="msg_extracting">Extracting…</string>
+    <string name="msg_extract_failed">Extract failed</string>
+    <string name="msg_compressing">Compressing…</string>
+    <string name="msg_compress_failed">Compression failed</string>
+    <string name="msg_created_item">Created %1$s</string>
+    <string name="msg_restored_item">Restored %1$s</string>
+    <string name="msg_restore_failed">Restore failed</string>
+    <string name="msg_empty_trash_failed">Failed to empty Recycle bin</string>
+    <string name="msg_backing_up">Backing up APK…</string>
+    <string name="msg_backup_failed">Backup failed</string>
+    <string name="msg_no_app_to_open">No app available to open this file</string>
+    <string name="msg_cannot_share_folders">Cannot share folders directly</string>
+    <string name="msg_share_failed">Unable to share selected item(s)</string>
+
+    <!-- Misc -->
+    <string name="cd_back">Back</string>
+    <string name="cd_settings">Settings</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_more">More options</string>
+    <string name="cd_play_pause">Play or pause</string>
+    <string name="cd_previous">Previous</string>
+    <string name="cd_next">Next</string>
+    <string name="cd_shuffle">Shuffle</string>
+    <string name="cd_repeat">Repeat</string>
+    <string name="cd_close_player">Stop audio player</string>
+    <string name="cd_mute">Toggle mute</string>
+    <string name="restricted_folder_notice">Android/data and Android/obb are protected by the system.</string>
+    <string name="paste_pending">%1$s · %2$d ready to paste</string>
+    <string name="op_copying">Copying…</string>
+    <string name="op_moving">Moving…</string>
+    <string name="error_generic">Operation failed: %1$s</string>
+    <string name="invalid_name">Invalid file name</string>
+    <string name="err_not_found">Item not found</string>
+    <string name="err_already_exists">An item with that name already exists</string>
+    <string name="err_permission_denied">Permission denied</string>
+    <string name="err_insufficient_space">Insufficient storage space</string>
+    <string name="err_move_into_self">Cannot copy or move a folder into itself</string>
+    <string name="err_type_mismatch">Cannot replace a folder with a file or vice versa</string>
+    <string name="err_file_too_large">File is too large to edit in-app (> 2 MB)</string>
+    <string name="err_archive_unsafe">Archive contains unsafe paths</string>
+    <string name="err_archive_limit">Archive exceeds safe extraction limit</string>
+    <string name="err_archive_corrupted">Archive is corrupted or unsupported</string>
+    <string name="err_dir_not_accessible">Folder is not accessible</string>
+    <string name="err_cancelled">Operation cancelled</string>
+    <string name="err_io_failure">File operation could not be completed</string>
+    <string name="err_trash_item_missing">Recycle bin item is missing</string>
+    <string name="msg_partial_result">%1$s · %2$d failed: %3$s</string>
+    <string name="msg_skipped_suffix">%1$s · %2$d skipped</string>
+    <string name="media_open_failed">Unable to open or decode this media file</string>
+    <string name="msg_provider_unavailable">External file provider is unavailable</string>
+    <string name="msg_received_partial">Saved %1$d shared file(s) · %2$s</string>
+    <string name="pdf_page_indicator">Page %1$d of %2$d</string>
+    <string name="pdf_go_to_page">Go to page</string>
+    <string name="pdf_protected_error">This PDF is password-protected</string>
+    <string name="pdf_corrupted_error">Unable to open this PDF document</string>
+    <string name="pdf_empty_error">This PDF has no pages</string>
+    <string name="msg_audio_bg_restricted">Audio playback was paused by system background limits</string>
+    <string name="audio_playback_error">Unable to play this audio file</string>
+    <string name="audio_speed">Playback speed</string>
+    <string name="audio_track_default">Audio track</string>
+    <string name="subtitle_track_default">Subtitle</string>
+    <string name="video_speed">Playback speed</string>
+    <string name="video_aspect_mode">Aspect ratio</string>
+    <string name="video_fullscreen">Fullscreen</string>
+    <string name="video_audio_tracks">Audio tracks</string>
+    <string name="video_subtitles">Subtitles</string>
+    <string name="video_subtitles_off">Off</string>
+    <string name="video_subtitles_add_external">Load local subtitle…</string>
+    <string name="video_pip">Picture-in-picture</string>
+    <string name="video_error_decoder">Video decoder error on this device</string>
+    <string name="video_error_source">Source unavailable or blocked</string>
+    <string name="video_error_unsupported">Unsupported media format or codec</string>
+
+    <plurals name="item_count">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <plurals name="file_count">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <plurals name="entry_count">
+        <item quantity="one">%d entry</item>
+        <item quantity="other">%d entries</item>
+    </plurals>
+    <plurals name="selected_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <plurals name="deleted_count">
+        <item quantity="one">Moved %d item</item>
+        <item quantity="other">Moved %d items</item>
+    </plurals>
+    <plurals name="trashed_count">
+        <item quantity="one">Moved %d item to Recycle bin</item>
+        <item quantity="other">Moved %d items to Recycle bin</item>
+    </plurals>
+    <plurals name="permanently_deleted_count">
+        <item quantity="one">Deleted %d item</item>
+        <item quantity="other">Deleted %d items</item>
+    </plurals>
+    <plurals name="extracted_count">
+        <item quantity="one">Extracted %d file</item>
+        <item quantity="other">Extracted %d files</item>
+    </plurals>
+    <plurals name="copied_count">
+        <item quantity="one">Copied %d item</item>
+        <item quantity="other">Copied %d items</item>
+    </plurals>
+    <plurals name="cut_count">
+        <item quantity="one">Cut %d item</item>
+        <item quantity="other">Cut %d items</item>
+    </plurals>
+    <plurals name="moved_count">
+        <item quantity="one">Moved %d item</item>
+        <item quantity="other">Moved %d items</item>
+    </plurals>
+    <plurals name="cleaned_empty_count">
+        <item quantity="one">Cleaned %d empty folder</item>
+        <item quantity="other">Cleaned %d empty folders</item>
+    </plurals>
+    <plurals name="confirm_move_to_trash">
+        <item quantity="one">Move %d item to Recycle bin?</item>
+        <item quantity="other">Move %d items to Recycle bin?</item>
+    </plurals>
+    <plurals name="confirm_delete_permanently">
+        <item quantity="one">Permanently delete %d item?</item>
+        <item quantity="other">Permanently delete %d items?</item>
+    </plurals>
+</resources>

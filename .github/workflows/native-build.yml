@@ -1,0 +1,76 @@
+name: TodFiles Native Preview Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: todfiles-native
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Run lint
+        run: gradle lintDebug --no-daemon
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Sign Preview APK (ephemeral RSA 3072 PKCS12) & verify
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT="$(ls -1 "${SDK_ROOT}/build-tools" | sort -V | tail -n 1)"
+          export PATH="${SDK_ROOT}/build-tools/${BT}:$PATH"
+          IN_APK="app/build/outputs/apk/debug/app-debug.apk"
+          OUT_APK="${RUNNER_TEMP}/todfiles-native-preview-signed.apk"
+          ALIGNED_APK="${RUNNER_TEMP}/todfiles-native-preview-aligned.apk"
+          KS="${RUNNER_TEMP}/native-preview.p12"
+          KS_PASS="$(openssl rand -base64 24)"
+
+          zipalign -f -P 16 -v 4 "${IN_APK}" "${ALIGNED_APK}" | tail -n 10
+          keytool -genkeypair -noprompt \
+            -keystore "${KS}" -storetype PKCS12 \
+            -storepass "${KS_PASS}" -keypass "${KS_PASS}" \
+            -alias preview -keyalg RSA -keysize 3072 -validity 1 \
+            -dname "CN=TodFiles Native Preview, O=CI Ephemeral, C=ZZ"
+          apksigner sign \
+            --ks "${KS}" --ks-type PKCS12 \
+            --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KS_PASS}" \
+            --ks-key-alias preview \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out "${OUT_APK}" \
+            "${ALIGNED_APK}"
+          rm -f "${KS}"
+          unset KS_PASS
+
+          ls -lh "${OUT_APK}"
+          sha256sum "${OUT_APK}"
+          apksigner verify --print-certs "${OUT_APK}" | sed -n '1,12p'
+          zipalign -c -P 16 -v 4 "${OUT_APK}" | tail -n 8
+
+      - name: Upload Native Preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: todfiles-native-preview-apk
+          path: ${{ runner.temp }}/todfiles-native-preview-signed.apk
+          retention-days: 7

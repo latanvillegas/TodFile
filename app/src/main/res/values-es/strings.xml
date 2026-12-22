@@ -1,0 +1,341 @@
+<resources>
+    <string name="app_name">TodFiles</string>
+    <string name="tagline_offline">100% sin conexión · Sin anuncios · AMOLED puro</string>
+
+    <!-- Home & Storage -->
+    <string name="storage_section">Almacenamiento</string>
+    <string name="main_storage">Almacenamiento principal</string>
+    <string name="sd_card">Tarjeta SD</string>
+    <string name="usb_storage">Almacenamiento USB</string>
+    <string name="used_of_total">%1$s usados de %2$s</string>
+    <string name="free_space">%1$s libres</string>
+    <string name="categories_section">Categorías</string>
+    <string name="recent_files_section">Archivos recientes</string>
+    <string name="no_recent_files">Aún no hay archivos recientes</string>
+
+    <!-- Categories -->
+    <string name="cat_images">Imágenes</string>
+    <string name="cat_audio">Audio</string>
+    <string name="cat_videos">Videos</string>
+    <string name="cat_documents">Documentos</string>
+    <string name="cat_downloads">Descargas</string>
+    <string name="cat_apps">Apps</string>
+    <string name="cat_archives">Archivos ZIP</string>
+    <string name="cat_new_files">Nuevos archivos</string>
+    <string name="cat_analysis">Análisis de almacenamiento</string>
+    <string name="cat_trash">Papelera de reciclaje</string>
+    <string name="cat_other">Otros</string>
+    <string name="cat_apks">APKs</string>
+    <string name="used_percent_short">%1$d%% utilizado</string>
+    <string name="used_percent_badge">%1$d%% UTILIZADO</string>
+
+    <!-- Navigation Drawer -->
+    <string name="drawer_home">Inicio</string>
+    <string name="drawer_tab_folders">Carpetas</string>
+    <string name="drawer_tab_bookmarks">Marcadores</string>
+    <string name="drawer_tab_history">Historial</string>
+    <string name="drawer_no_bookmarks">Aún no hay marcadores. Abre cualquier carpeta y pulsa ⋮ → Añadir marcador.</string>
+    <string name="drawer_no_history">Aún no hay carpetas recientes.</string>
+    <string name="drawer_clear_history">Limpiar historial</string>
+    <string name="action_add_bookmark">Añadir marcador</string>
+    <string name="action_remove_bookmark">Quitar marcador</string>
+    <string name="bookmark_added">Añadido a marcadores</string>
+    <string name="bookmark_removed">Quitado de marcadores</string>
+    <string name="cd_menu">Abrir menú</string>
+    <string name="cd_view_sort">Vista y orden</string>
+    <string name="cd_selected">Seleccionado</string>
+    <string name="cd_not_selected">No seleccionado</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Se requiere acceso al almacenamiento</string>
+    <string name="perm_body">Concede acceso para explorar, gestionar y analizar tus archivos locales sin conexión.</string>
+    <string name="perm_grant">Conceder acceso</string>
+    <string name="perm_denied_notice">Algunas carpetas permanecerán ocultas hasta conceder permiso.</string>
+    <string name="perm_read">Lectura</string>
+    <string name="perm_write">Escritura</string>
+    <string name="perm_execute">Ejecución</string>
+    <string name="perm_none">Ninguno</string>
+
+    <!-- Detailed Table Columns -->
+    <string name="col_name">NOMBRE</string>
+    <string name="col_size">TAMAÑO</string>
+    <string name="col_perm">PERM</string>
+
+    <!-- Browser & Actions -->
+    <string name="search_hint">Buscar archivos…</string>
+    <string name="empty_folder">Esta carpeta está vacía</string>
+    <string name="empty_search">Sin resultados</string>
+    <string name="action_new">Nuevo</string>
+    <string name="action_new_folder">Nueva carpeta</string>
+    <string name="action_new_file">Nuevo archivo de texto</string>
+    <string name="action_copy">Copiar</string>
+    <string name="action_move">Mover</string>
+    <string name="action_paste">Pegar aquí</string>
+    <string name="action_rename">Renombrar</string>
+    <string name="action_delete">Eliminar</string>
+    <string name="action_move_to_trash">Mover a la papelera</string>
+    <string name="action_delete_permanently">Eliminar permanentemente</string>
+    <string name="action_compress">Comprimir (ZIP)</string>
+    <string name="action_compress_short">ZIP</string>
+    <string name="action_info_short">Info</string>
+    <string name="action_extract_here">Extraer aquí</string>
+    <string name="action_extract_folder">Extraer en carpeta</string>
+    <string name="action_share">Compartir</string>
+    <string name="action_select_all">Seleccionar todo</string>
+    <string name="action_properties">Propiedades</string>
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_save">Guardar</string>
+    <string name="action_ok">Aceptar</string>
+    <string name="action_close">Cerrar</string>
+    <string name="action_refresh">Actualizar</string>
+    <string name="action_open_with">Abrir con…</string>
+    <string name="action_edit">Editar</string>
+    <string name="action_restore">Restaurar</string>
+    <string name="action_empty_trash">Vaciar papelera</string>
+    <string name="action_view_list">Vista de lista</string>
+    <string name="action_view_grid">Vista de cuadrícula</string>
+    <string name="action_view_detailed">Vista detallada</string>
+    <string name="action_sort">Ordenar</string>
+    <string name="sort_name">Nombre</string>
+    <string name="sort_date">Fecha</string>
+    <string name="sort_size">Tamaño</string>
+    <string name="sort_type">Tipo</string>
+    <string name="sort_asc">Ascendente</string>
+    <string name="sort_desc">Descendente</string>
+
+    <!-- Conflicts -->
+    <string name="conflict_title">El elemento ya existe</string>
+    <string name="conflict_body">\"%1$s\" ya existe en la carpeta de destino.</string>
+    <string name="conflict_keep_both">Conservar ambos</string>
+    <string name="conflict_overwrite">Sobrescribir</string>
+    <string name="conflict_skip">Omitir</string>
+    <string name="conflict_apply_all">Aplicar a todos</string>
+
+    <!-- Properties -->
+    <string name="prop_name">Nombre</string>
+    <string name="prop_path">Ruta</string>
+    <string name="prop_size">Tamaño</string>
+    <string name="prop_type">Tipo MIME</string>
+    <string name="prop_modified">Modificado</string>
+    <string name="prop_permissions">Permisos</string>
+    <string name="prop_sha256">SHA-256</string>
+    <string name="prop_calculating">Calculando…</string>
+
+    <!-- App Manager -->
+    <string name="apps_tab_user">Usuario</string>
+    <string name="apps_tab_system">Sistema</string>
+    <string name="apps_tab_all">Todas</string>
+    <string name="app_launch">Abrir</string>
+    <string name="app_backup">Respaldar APK</string>
+    <string name="app_info">Info de app</string>
+    <string name="app_uninstall">Desinstalar</string>
+    <string name="app_backup_done">Guardado en %1$s</string>
+    <string name="app_no_launcher">Sin actividad de inicio</string>
+
+    <!-- Storage Analysis -->
+    <string name="analysis_scanning">Analizando almacenamiento…</string>
+    <string name="analysis_breakdown">Desglose de uso</string>
+    <string name="analysis_summary">%1$s · %2$d archivos · %3$d carpetas</string>
+    <string name="analysis_largest_files">Archivos más grandes</string>
+    <string name="analysis_largest_folders">Carpetas más grandes</string>
+    <string name="analysis_empty_folders">Carpetas vacías</string>
+    <string name="analysis_clean_empty">Limpiar carpetas vacías</string>
+    <string name="analysis_rescan">Volver a analizar</string>
+
+    <!-- Trash -->
+    <string name="trash_empty_title">La papelera está vacía</string>
+    <string name="trash_empty_body">Los elementos movidos a la papelera permanecen seguros hasta restaurarlos o borrarlos definitivamente.</string>
+    <string name="trash_confirm_empty">¿Eliminar definitivamente todos los elementos?</string>
+    <string name="trash_emptied">Papelera vaciada</string>
+
+    <!-- Viewers & Editor -->
+    <string name="archive_title">Visor de archivos ZIP</string>
+    <string name="archive_empty">El archivo está vacío</string>
+    <string name="editor_title">Editor de texto</string>
+    <string name="editor_saved">Archivo guardado</string>
+    <string name="editor_save_failed">Error al guardar</string>
+    <string name="editor_unsaved_title">Cambios sin guardar</string>
+    <string name="editor_unsaved_body">¿Guardar cambios antes de cerrar este archivo?</string>
+    <string name="editor_discard">Descartar</string>
+    <string name="editor_line_numbers">Números de línea</string>
+    <string name="editor_find">Buscar…</string>
+    <string name="audio_now_playing">Reproduciendo</string>
+    <string name="audio_queue">Cola</string>
+    <string name="audio_local_artist">Audio local</string>
+    <string name="audio_channel_name">Reproducción de audio</string>
+    <string name="audio_channel_desc">Controles del reproductor de audio local</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Ajustes</string>
+    <string name="settings_general">Ajustes generales</string>
+    <string name="settings_appearance">Apariencia</string>
+    <string name="settings_theme">Tema</string>
+    <string name="theme_system">Del sistema</string>
+    <string name="theme_light">Claro</string>
+    <string name="theme_amoled">Oscuro</string>
+    <string name="settings_browsing">Exploración</string>
+    <string name="settings_default_view">Vista predeterminada</string>
+    <string name="settings_show_hidden">Mostrar archivos ocultos</string>
+    <string name="settings_show_extensions">Mostrar extensiones</string>
+    <string name="settings_temp_files">Archivos temporales</string>
+    <string name="settings_trash_section">Configuración de la papelera de reciclaje</string>
+    <string name="settings_use_trash">Utilizar la papelera de reciclaje de manera predeterminada</string>
+    <string name="settings_confirm_trash">Mostrar confirmación de reciclaje</string>
+    <string name="settings_notifications">Configuración de notificaciones</string>
+    <string name="settings_storage_full_title">El almacenamiento está lleno</string>
+    <string name="settings_storage_full_sub">Mostrar cuando el almacenamiento esté a más del 98% de su capacidad</string>
+    <string name="settings_advanced">Configuración avanzada</string>
+    <string name="settings_always_drawer">Siempre mostrar el ícono de navegación (≡)</string>
+    <string name="settings_size_unit">Unidad de tamaño de archivo</string>
+    <string name="settings_size_binary">GiB (1024)</string>
+    <string name="settings_size_decimal">GB (1000)</string>
+    <string name="settings_audio_engine">Motor del reproductor de música</string>
+    <string name="settings_audio_builtin">Reproductor local integrado</string>
+    <string name="settings_date_format">Formato de fecha</string>
+    <string name="settings_advanced_menus">Mostrar menús avanzados</string>
+    <string name="settings_show_bookmark_menu">Añadir marcador</string>
+    <string name="settings_show_quick_bar">Mostrar barra de comandos rápidos</string>
+    <string name="settings_storage_cache">Caché</string>
+    <string name="settings_clear_cache">Limpiar caché de miniaturas</string>
+    <string name="settings_cache_cleared">Caché de miniaturas limpiada</string>
+    <string name="settings_about">Acerca de TodFiles</string>
+    <string name="settings_offline_badge">100% sin conexión · Sin permiso INTERNET · Sin anuncios</string>
+    <string name="settings_version">Versión %1$s</string>
+
+    <!-- Feedback / Toasts -->
+    <string name="msg_folder_created">Carpeta creada</string>
+    <string name="msg_create_folder_failed">No se pudo crear la carpeta</string>
+    <string name="msg_create_file_failed">No se pudo crear el archivo</string>
+    <string name="msg_renamed">Renombrado</string>
+    <string name="msg_rename_failed">No se pudo renombrar</string>
+    <string name="msg_delete_failed">No se pudo eliminar</string>
+    <string name="msg_extracting">Extrayendo…</string>
+    <string name="msg_extract_failed">Error al extraer</string>
+    <string name="msg_compressing">Comprimiendo…</string>
+    <string name="msg_compress_failed">Error al comprimir</string>
+    <string name="msg_created_item">Creado %1$s</string>
+    <string name="msg_restored_item">Restaurado %1$s</string>
+    <string name="msg_restore_failed">Error al restaurar</string>
+    <string name="msg_empty_trash_failed">No se pudo vaciar la papelera</string>
+    <string name="msg_backing_up">Respaldando APK…</string>
+    <string name="msg_backup_failed">Error al respaldar</string>
+    <string name="msg_no_app_to_open">No hay aplicación para abrir este archivo</string>
+    <string name="msg_cannot_share_folders">No se pueden compartir carpetas directamente</string>
+    <string name="msg_share_failed">No se pudieron compartir los elementos</string>
+
+    <!-- Misc -->
+    <string name="cd_back">Atrás</string>
+    <string name="cd_settings">Ajustes</string>
+    <string name="cd_search">Buscar</string>
+    <string name="cd_more">Más opciones</string>
+    <string name="cd_play_pause">Reproducir o pausar</string>
+    <string name="cd_previous">Anterior</string>
+    <string name="cd_next">Siguiente</string>
+    <string name="cd_shuffle">Aleatorio</string>
+    <string name="cd_repeat">Repetir</string>
+    <string name="cd_close_player">Detener audio</string>
+    <string name="cd_mute">Silenciar</string>
+    <string name="restricted_folder_notice">Android/data y Android/obb están protegidos por el sistema.</string>
+    <string name="paste_pending">%1$s · %2$d listo(s) para pegar</string>
+    <string name="op_copying">Copiando…</string>
+    <string name="op_moving">Moviendo…</string>
+    <string name="error_generic">Error en la operación: %1$s</string>
+    <string name="invalid_name">Nombre de archivo inválido</string>
+    <string name="err_not_found">Elemento no encontrado</string>
+    <string name="err_already_exists">Ya existe un elemento con ese nombre</string>
+    <string name="err_permission_denied">Permiso denegado</string>
+    <string name="err_insufficient_space">Espacio de almacenamiento insuficiente</string>
+    <string name="err_move_into_self">No se puede copiar o mover una carpeta dentro de sí misma</string>
+    <string name="err_type_mismatch">No se puede reemplazar una carpeta por un archivo ni viceversa</string>
+    <string name="err_file_too_large">El archivo es demasiado grande para editarse aquí (> 2 MB)</string>
+    <string name="err_archive_unsafe">El archivo comprimido contiene rutas no seguras</string>
+    <string name="err_archive_limit">El archivo comprimido excede el límite seguro de extracción</string>
+    <string name="err_archive_corrupted">El archivo comprimido está dañado o no es compatible</string>
+    <string name="err_dir_not_accessible">No se puede acceder a la carpeta</string>
+    <string name="err_cancelled">Operación cancelada</string>
+    <string name="err_io_failure">No se pudo completar la operación</string>
+    <string name="err_trash_item_missing">El elemento de la papelera no existe</string>
+    <string name="msg_partial_result">%1$s · %2$d con error: %3$s</string>
+    <string name="msg_skipped_suffix">%1$s · %2$d omitido(s)</string>
+    <string name="media_open_failed">No se pudo abrir o decodificar este archivo multimedia</string>
+    <string name="msg_provider_unavailable">El proveedor del archivo externo no está disponible</string>
+    <string name="msg_received_partial">Se guardaron %1$d archivo(s) · %2$s</string>
+    <string name="pdf_page_indicator">Página %1$d de %2$d</string>
+    <string name="pdf_go_to_page">Ir a página</string>
+    <string name="pdf_protected_error">Este PDF está protegido con contraseña</string>
+    <string name="pdf_corrupted_error">No se pudo abrir este documento PDF</string>
+    <string name="pdf_empty_error">Este PDF no contiene páginas</string>
+    <string name="msg_audio_bg_restricted">El sistema detuvo la reproducción por restricciones en segundo plano</string>
+    <string name="audio_playback_error">No se pudo reproducir este archivo de audio</string>
+    <string name="audio_speed">Velocidad de reproducción</string>
+    <string name="audio_track_default">Pista de audio</string>
+    <string name="subtitle_track_default">Subtítulo</string>
+    <string name="video_speed">Velocidad de reproducción</string>
+    <string name="video_aspect_mode">Relación de aspecto</string>
+    <string name="video_fullscreen">Pantalla completa</string>
+    <string name="video_audio_tracks">Pistas de audio</string>
+    <string name="video_subtitles">Subtítulos</string>
+    <string name="video_subtitles_off">Desactivados</string>
+    <string name="video_subtitles_add_external">Cargar subtítulo local…</string>
+    <string name="video_pip">Imagen en imagen</string>
+    <string name="video_error_decoder">Error del decodificador de vídeo en este dispositivo</string>
+    <string name="video_error_source">Origen no disponible o bloqueado</string>
+    <string name="video_error_unsupported">Formato o códec multimedia no compatible</string>
+
+    <plurals name="item_count">
+        <item quantity="one">%d elemento</item>
+        <item quantity="other">%d elementos</item>
+    </plurals>
+    <plurals name="file_count">
+        <item quantity="one">%d archivo</item>
+        <item quantity="other">%d archivos</item>
+    </plurals>
+    <plurals name="entry_count">
+        <item quantity="one">%d entrada</item>
+        <item quantity="other">%d entradas</item>
+    </plurals>
+    <plurals name="selected_count">
+        <item quantity="one">%d seleccionado</item>
+        <item quantity="other">%d seleccionados</item>
+    </plurals>
+    <plurals name="deleted_count">
+        <item quantity="one">Se movió %d elemento</item>
+        <item quantity="other">Se movieron %d elementos</item>
+    </plurals>
+    <plurals name="trashed_count">
+        <item quantity="one">Se movió %d elemento a la papelera</item>
+        <item quantity="other">Se movieron %d elementos a la papelera</item>
+    </plurals>
+    <plurals name="permanently_deleted_count">
+        <item quantity="one">Se eliminó %d elemento</item>
+        <item quantity="other">Se eliminaron %d elementos</item>
+    </plurals>
+    <plurals name="extracted_count">
+        <item quantity="one">Se extrajo %d archivo</item>
+        <item quantity="other">Se extrajeron %d archivos</item>
+    </plurals>
+    <plurals name="copied_count">
+        <item quantity="one">Se copió %d elemento</item>
+        <item quantity="other">Se copiaron %d elementos</item>
+    </plurals>
+    <plurals name="cut_count">
+        <item quantity="one">Se cortó %d elemento</item>
+        <item quantity="other">Se cortaron %d elementos</item>
+    </plurals>
+    <plurals name="moved_count">
+        <item quantity="one">Se movió %d elemento</item>
+        <item quantity="other">Se movieron %d elementos</item>
+    </plurals>
+    <plurals name="cleaned_empty_count">
+        <item quantity="one">Se limpió %d carpeta vacía</item>
+        <item quantity="other">Se limpiaron %d carpetas vacías</item>
+    </plurals>
+    <plurals name="confirm_move_to_trash">
+        <item quantity="one">¿Mover %d elemento a la papelera?</item>
+        <item quantity="other">¿Mover %d elementos a la papelera?</item>
+    </plurals>
+    <plurals name="confirm_delete_permanently">
+        <item quantity="one">¿Eliminar definitivamente %d elemento?</item>
+        <item quantity="other">¿Eliminar definitivamente %d elementos?</item>
+    </plurals>
+</resources>

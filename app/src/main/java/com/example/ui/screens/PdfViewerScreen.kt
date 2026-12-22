@@ -1,0 +1,404 @@
+package com.example.ui.screens
+
+import android.app.ActivityManager
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.fs.ActiveFileTracker
+import com.example.ui.theme.LocalTodFilesColors
+import com.example.ui.theme.TodFilesRadius
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.coroutines.coroutineContext
+
+private const val PDF_MAX_RENDER_DIM_STANDARD = 2048
+private const val PDF_MAX_RENDER_DIM_LOW_RAM = 1536
+
+/**
+ * Native offline PDF viewer backed by android.graphics.pdf.PdfRenderer (zero external deps).
+ * - Supports local file paths and content:// URIs safely via ParcelFileDescriptor.
+ * - Serializes PdfRenderer access with a Mutex (single open Page at a time).
+ * - Renders pages on demand into a bounded LRU cache with cancellation.
+ * - Handles password-protected, corrupted, empty, and oversized pages gracefully.
+ */
+@Composable
+fun PdfViewerScreen(
+    path: String,
+    onBack: () -> Unit,
+    onOpenExternal: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val ext = LocalTodFilesColors.current
+    val isContentUri = path.startsWith("content://")
+    val displayName = remember(path) {
+        if (isContentUri) {
+            Uri.parse(path).lastPathSegment?.substringAfterLast('/') ?: path
+        } else {
+            File(path).name
+        }
+    }
+
+    var pageCount by remember(path) { mutableIntStateOf(0) }
+    var currentPage by rememberSaveable(path) { mutableIntStateOf(0) }
+    var pageBitmap by remember(path, currentPage) { mutableStateOf<Bitmap?>(null) }
+    var isOpening by remember(path) { mutableStateOf(true) }
+    var errorResId by remember(path) { mutableStateOf<Int?>(null) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+
+    var scale by remember(path, currentPage) { mutableFloatStateOf(1f) }
+    var offsetX by remember(path, currentPage) { mutableFloatStateOf(0f) }
+    var offsetY by remember(path, currentPage) { mutableFloatStateOf(0f) }
+
+    val isLowRam = remember(context) {
+        context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+    }
+    val maxRenderDim = if (isLowRam) PDF_MAX_RENDER_DIM_LOW_RAM else PDF_MAX_RENDER_DIM_STANDARD
+    val pdfCacheMaxKb = remember(isLowRam) {
+        val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+        if (isLowRam) (maxMemKb / 16).coerceIn(4 * 1024, 8 * 1024)
+        else (maxMemKb / 12).coerceIn(8 * 1024, 24 * 1024)
+    }
+
+    val renderMutex = remember(path) { Mutex() }
+    val pageCache = remember(path, pdfCacheMaxKb) {
+        object : LruCache<Int, Bitmap>(pdfCacheMaxKb) {
+            override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount / 1024
+        }
+    }
+    var rendererHolder by remember(path) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
+
+    DisposableEffect(path) {
+        val activeKey = if (!isContentUri) ActiveFileTracker.acquire(path) else null
+        onDispose {
+            activeKey?.let { ActiveFileTracker.release(it) }
+            val holder = rendererHolder
+            rendererHolder = null
+            pageCache.evictAll()
+            if (holder != null) {
+                // Serialize native close against any in-flight render on IO without blocking UI thread.
+                CoroutineScope(Dispatchers.IO).launch {
+                    renderMutex.withLock {
+                        runCatching { holder.second.close() }
+                        runCatching { holder.first.close() }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(path) {
+        isOpening = true
+        errorResId = null
+        pageCount = 0
+        val openResult = withContext(Dispatchers.IO) {
+            runCatching {
+                val pfd = if (isContentUri) {
+                    context.contentResolver.openFileDescriptor(Uri.parse(path), "r")
+                } else {
+                    val file = File(path)
+                    if (!file.exists() || !file.isFile) return@runCatching Result.failure(NoSuchElementException())
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                } ?: return@runCatching Result.failure(NoSuchElementException())
+
+                try {
+                    val renderer = PdfRenderer(pfd)
+                    Result.success(pfd to renderer)
+                } catch (t: Throwable) {
+                    runCatching { pfd.close() }
+                    Result.failure(t)
+                }
+            }.getOrElse { Result.failure(it) }
+        }
+
+        openResult.onSuccess { pair ->
+            rendererHolder = pair
+            val count = pair.second.pageCount
+            if (count <= 0) {
+                errorResId = R.string.pdf_empty_error
+            } else {
+                pageCount = count
+                currentPage = currentPage.coerceIn(0, count - 1)
+            }
+        }.onFailure { err ->
+            errorResId = when (err) {
+                is SecurityException -> R.string.pdf_protected_error
+                else -> R.string.pdf_corrupted_error
+            }
+        }
+        isOpening = false
+    }
+
+    LaunchedEffect(rendererHolder, currentPage, pageCount) {
+        val holder = rendererHolder ?: return@LaunchedEffect
+        if (pageCount <= 0 || currentPage !in 0 until pageCount) return@LaunchedEffect
+        pageCache.get(currentPage)?.let {
+            pageBitmap = it
+            return@LaunchedEffect
+        }
+        pageBitmap = null
+        val rendered = withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                coroutineContext.ensureActive()
+                try {
+                    holder.second.openPage(currentPage).use { page ->
+                        val ratio = page.width.toFloat() / page.height.coerceAtLeast(1).toFloat()
+                        val targetW: Int
+                        val targetH: Int
+                        if (page.width >= page.height) {
+                            targetW = (page.width * 2).coerceIn(720, maxRenderDim)
+                            targetH = (targetW / ratio).toInt().coerceAtLeast(1)
+                        } else {
+                            targetH = (page.height * 2).coerceIn(960, maxRenderDim)
+                            targetW = (targetH * ratio).toInt().coerceAtLeast(1)
+                        }
+                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(AndroidColor.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }
+        if (rendered != null) {
+            pageCache.put(currentPage, rendered)
+            pageBitmap = rendered
+        } else {
+            errorResId = R.string.pdf_corrupted_error
+        }
+    }
+
+    val backdrop = if (ext.isAmoledDark) Color.Black else MaterialTheme.colorScheme.background
+
+    Box(modifier = modifier.fillMaxSize().background(backdrop)) {
+        when {
+            isOpening -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            errorResId != null -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            ) {
+                Text(
+                    text = stringResource(errorResId!!),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.size(12.dp))
+                TextButton(onClick = { onOpenExternal(path) }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_open_with))
+                }
+            }
+            pageBitmap != null -> {
+                Image(
+                    bitmap = pageBitmap!!.asImageBitmap(),
+                    contentDescription = stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 68.dp, horizontal = 8.dp)
+                        .pointerInput(path, currentPage) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.2f) {
+                                        scale = 1f; offsetX = 0f; offsetY = 0f
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(path, currentPage) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val next = (scale * zoom).coerceIn(1f, 5f)
+                                scale = next
+                                if (next > 1f) {
+                                    offsetX += pan.x
+                                    offsetY += pan.y
+                                } else {
+                                    offsetX = 0f; offsetY = 0f
+                                }
+                            }
+                        }
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offsetX,
+                            translationY = offsetY
+                        )
+                )
+            }
+            else -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        }
+
+        // Top floating pill bar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .clip(TodFilesRadius.Pill)
+                .background(Color.Black.copy(alpha = 0.78f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .align(Alignment.TopCenter)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (pageCount > 0) {
+                    Text(
+                        stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount),
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            IconButton(onClick = { onOpenExternal(path) }) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+            }
+        }
+
+        if (pageCount > 1 && errorResId == null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 20.dp)
+                    .clip(TodFilesRadius.Pill)
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                IconButton(enabled = currentPage > 0, onClick = { currentPage-- }) {
+                    Icon(
+                        Icons.Filled.ChevronLeft,
+                        contentDescription = stringResource(R.string.cd_previous),
+                        tint = if (currentPage > 0) Color.White else Color.Gray
+                    )
+                }
+                Text(
+                    text = "${currentPage + 1} / $pageCount",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier
+                        .clip(TodFilesRadius.Pill)
+                        .clickable { showJumpDialog = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+                IconButton(enabled = currentPage < pageCount - 1, onClick = { currentPage++ }) {
+                    Icon(
+                        Icons.Filled.ChevronRight,
+                        contentDescription = stringResource(R.string.cd_next),
+                        tint = if (currentPage < pageCount - 1) Color.White else Color.Gray
+                    )
+                }
+            }
+        }
+    }
+
+    if (showJumpDialog && pageCount > 1) {
+        var input by remember { mutableStateOf("${currentPage + 1}") }
+        AlertDialog(
+            onDismissRequest = { showJumpDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.pdf_go_to_page)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { value -> input = value.filter { it.isDigit() } },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text("1 – $pageCount") }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = input.toIntOrNull()
+                    if (target != null) {
+                        currentPage = (target - 1).coerceIn(0, pageCount - 1)
+                    }
+                    showJumpDialog = false
+                }) {
+                    Text(stringResource(R.string.action_ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
