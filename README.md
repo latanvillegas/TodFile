@@ -15,52 +15,57 @@ A 100% offline, native **Kotlin + Jetpack Compose** file manager (`latanvillegas
 - **File Browser**: Scrollable breadcrumbs, recursive search, List / Grid / Detailed view modes, sorting (Name, Date, Size, Type), multi-select action bar (Copy, Move, Rename, ZIP Compress, Share, Properties with SHA-256, Delete/Trash), paste banner, conflict resolution dialog, and New Folder / Text File creation.
 - **App Manager**: User / System / All tabs with cached icons, Launch, Backup APK (to `Downloads/TodFiles/Backups`), App Info, and Uninstall.
 - **Storage Analysis**: Background scanner with Canvas segmented breakdown chart, largest files, largest folders, and empty folder cleanup.
-- **Hardened Private Recycle Bin**: File-backed Trash inside internal `filesDir/todfiles_trash` (never exposed via `FileProvider`) using `SafeMoveEngine` full streaming SHA-256 verification before deleting sources, write-ahead `index.json` persistence, `index.json.lastgood` backup recovery, and preservation of verified copies on partial source deletion.
+- **Hardened Private Recycle Bin**: File-backed Trash inside internal `filesDir/todfiles_trash` (never exposed via `FileProvider`) using `SafeMoveEngine` full streaming SHA-256 verification before deleting sources, `TrashIndexIntegrity` V2 revisioned SHA-256 envelopes (`index.json` + `index.json.lastgood`), automatic repair of lagging/corrupt copies, and preservation of corrupted indexes instead of silent overwrite.
 - **Built-in Viewers & Editor**: Safe ZIP/GZIP archive viewer & extractor (Zip-Slip & zip-bomb protected with rollback), tiled high-resolution image viewer (`HighResImagePage` with `BitmapRegionDecoder` + `HorizontalPager`), `PdfRenderer` PDF viewer, Media3 `ExoPlayer` video player (`WAKE_MODE_NONE`), Media3 `MediaSessionService` offline audio player (`TodFilesAudioService` with `WAKE_MODE_LOCAL` for screen-off playback, queue, shuffle, repeat, and bidirectional coordination via `PlaybackArbiter`/`PlaybackCoordinator`), and text/code editor with line numbers, find, and atomic `.tmp` saves.
 
 ## Security & Architecture
 
-- `com.example.core.fs`: Pure JVM engine (`SafePathGuard`, `SafeMoveEngine`, `AtomicFileOps`, `ActiveFileTracker`, `FileConflictResolver`, `FileTypeClassifier`, `ZipUtils`, `BackNavigationResolver`, `AudioQueueLogic`, `ImageTilingMath`, `MediaSourceGuard`, `PlaybackArbiter`) with JUnit regression tests in `app/src/test/`.
+- `com.example.core.fs`: Pure JVM engine (`SafePathGuard`, `SafeMoveEngine`, `TrashIndexIntegrity`, `AtomicFileOps`, `ActiveFileTracker`, `FileConflictResolver`, `FileTypeClassifier`, `ZipUtils`, `BackNavigationResolver`, `AudioQueueLogic`, `ImageTilingMath`, `MediaSourceGuard`, `PlaybackArbiter`) with JUnit regression tests in `app/src/test/`.
 - `com.example.data`: Local repositories (`AppPreferences`, `ExternalUriResolver`, `FileOperationsRepository`, `MediaCategoryRepository`, `MediaThumbnailLoader` bounded `LruCache`, `StorageVolumesRepository`, `TrashRepository`).
 - `com.example.media` & `com.example.service`: Local-only Media3 factory, playback coordinator, and non-exported `TodFilesAudioService` with strict `ControllerInfo` validation.
-- `FileProvider` restricted to `<external-path>` and `<cache-path name="shared_cache" path="shared/" />`. `android:allowBackup="false"`.
+- `FileProvider` restricted to `<external-path>` and `<cache-path name="shared_cache" path="shared/" />`. `android:allowBackup="false"` paired with `data_extraction_rules.xml` excluding all domains.
 
 ## Validated Toolchain
 
 - **JDK**: 21 (Temurin LTS; bytecode target JVM 17)
-- **Gradle Wrapper**: `9.9.4` (verified via `distributionSha256Sum`)
+- **Gradle Wrapper**: Official `9.9.4` (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar` SHA-256 `621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`, `distributionSha256Sum` pinned)
 - **AGP**: `9.5.3` (built-in Kotlin)
 - **Kotlin / Compose Compiler**: `2.5.0`
 - **Compose BOM**: `2026.09.00` (compatible with `compileSdk = 37`; `2026.11.01+` / `2026.12.00` require `compileSdk 37.1`)
 - **Android SDK**: `minSdk = 29`, `targetSdk = 36`, `compileSdk = 37` (`android-37.0`)
+- **Identities**: Production `com.aistudio.todfiles.kxtmvr` (default, preserved) and isolated Release Preview `com.aistudio.todfiles.kxtmvr.preview` (`-PpreviewIdentity=true` / `TODFILES_PREVIEW_IDENTITY=true`, no product flavors)
 - **Key libraries**: `core-ktx 1.20.0`, `lifecycle 2.11.1`, `activity-compose 1.13.1`, `kotlinx-coroutines-android 1.11.0`, `documentfile 1.1.0`, `media3 1.12.0-rc02`, `junit 4.13.2`
 
-## Build, Test & CI
+## Build, Test & `BRANCH_FAST` CI
 
 ```bash
-# Run JVM tests and Android Lint
+# Run JVM tests and Android Lint (local validation; no emulator required)
 ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --no-scan --console=plain
 
 # Build Debug APK
 ./gradlew :app:assembleDebug --no-daemon --no-scan --console=plain
 
-# Build optimized Release APK (R8 + shrinkResources)
+# Build production Release APK (R8 + shrinkResources, default identity)
 ./gradlew :app:assembleRelease --no-daemon --no-scan --console=plain
+
+# Build isolated Release Preview APK (uses TODFILES_PREVIEW_* ephemeral keystore)
+./gradlew :app:assembleRelease -PpreviewIdentity=true --no-daemon --no-scan --console=plain
 ```
 
-### Signing & GitHub Actions
+### Signing & GitHub Actions (`DEV_FIRST` / `BRANCH_FAST`)
 
-- **Debug / AI Studio Preview**: Uses AI Studio's generated `debug.keystore` when present at project root; falls back to standard Android debug signing when absent (no keystore needs to be committed).
-- **CI Preview Signing**: `.github/workflows/todfiles-preview.yml` (`workflow_dispatch` only, SHA-pinned actions, minimal permissions) optionally signs Release APKs using GitHub Actions Secrets:
-  - `TODFILES_PREVIEW_KEYSTORE_BASE64`
-  - `TODFILES_PREVIEW_STORE_PASSWORD`
-  - `TODFILES_PREVIEW_KEY_ALIAS`
-  - `TODFILES_PREVIEW_KEY_PASSWORD`
-  No private keys, certificates, or passwords are committed to the repository.
+- **Local / AI Studio**: Uses host-managed `debug.keystore` when present at project root (excluded via `.gitignore`; never commit or sync `debug.keystore` or `debug.keystore.base64` to GitHub).
+- **CI `BRANCH_FAST` Preview**: `.github/workflows/todfiles-preview.yml` (`workflow_dispatch` only, restricted strictly to `refs/heads/dev`, blocking `main` and tags, SHA-pinned actions, minimal `contents: read`, cache reuse, no `clean`, no Build Scan, no JVM tests/Lint/SCA, no emulators):
+  - Generates a **new ephemeral RSA 3072 PKCS12 keystore** per run in `$RUNNER_TEMP` with a cryptographically random `openssl` password (zero persistent Preview Secrets, no production credentials, no Debug cert fallback).
+  - Signs a single R8-shrunk Release Preview APK with isolated identity `com.aistudio.todfiles.kxtmvr.preview`, verifies cert SHA-256 fingerprint match, badging, non-debuggable status, merged manifest permissions (no `INTERNET` / `ACCESS_NETWORK_STATE`), `FileProvider` authority, ZIP integrity, ABIs, and 16 KiB ZIP & ELF `PT_LOAD` alignment.
+  - Cleans up ephemeral signing material and staging via `trap` and `if: always()`.
+  - Uploads **one** artifact: `app-branch-test-apk` containing only `app-release.apk` (7-day retention).
+  - Note: Because each Preview build uses a fresh ephemeral key, Android may reject direct in-place updates between Preview builds. Never auto-uninstall or wipe user data to force an update.
 
-## Limitations
+## Limitations & Verifiable Scope
 
 - Restricted system directories (`Android/data` and `Android/obb`) are blocked by `SafePathGuard` in compliance with scoped storage policies.
 - Cloud providers, LAN/FTP/SMB/WebDAV remote servers, billing, and ad SDKs are intentionally omitted to remain 100% offline.
-- `gradlew.bat` is not currently included in the repository; Unix/Linux/macOS runners use `./gradlew`.
 - Updating to Compose BOM `2026.12.00` requires bumping `compileSdk` to `37.1` once available in both the local/AI Studio SDK and CI environment.
+- Cross-filesystem moves and sudden power-loss guarantees on arbitrary external storage/SD cards remain bounded by Android/Linux kernel semantics; `SafeMoveEngine` and `TrashIndexIntegrity` provide fail-closed SHA-256 verification, rollback on pre-commit failure, and corrupt-copy preservation rather than pretending hardware-level ACID guarantees.
+- ELF `PT_LOAD` 16 KiB verification requires `readelf` (enforced in GitHub Actions `ubuntu-latest`; may be unavailable in minimal build containers).

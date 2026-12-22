@@ -1038,9 +1038,9 @@ private fun SettingsSectionHeader(title: String) {
 @Composable
 private fun SettingsValueRow(
     title: String,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
-    onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onClick: (() -> Unit)? = null
 ) {
     val ext = LocalTodFilesColors.current
     val clickableMod = if (onClick != null) modifier.fillMaxWidth().clickable(onClick = onClick) else modifier.fillMaxWidth()

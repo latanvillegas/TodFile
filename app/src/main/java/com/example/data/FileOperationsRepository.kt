@@ -396,12 +396,7 @@ class FileOperationsRepository(private val context: Context) {
             val apkFile = appInfo.sourceDir?.let { File(it) }
             val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(info.packageName)
-            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                info.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                info.versionCode.toLong()
-            }
+            val versionCode = info.longVersionCode
             AppEntry(
                 packageName = info.packageName,
                 label = label,

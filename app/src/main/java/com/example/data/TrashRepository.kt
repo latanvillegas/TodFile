@@ -10,6 +10,7 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.SafeMoveEngine
 import com.example.core.fs.SafePathGuard
 import com.example.core.fs.TrashEntry
+import com.example.core.fs.TrashIndexIntegrity
 import com.example.core.fs.VerifiedMoveResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -28,8 +29,8 @@ import kotlin.coroutines.coroutineContext
 /**
  * Private Recycle Bin stored inside filesDir/todfiles_trash (NEVER exposed via FileProvider).
  * Uses SafeMoveEngine for full streaming SHA-256 verification before deleting sources,
- * write-ahead index persistence, and last-good backup recovery so corrupted indexes or
- * partial source deletions never silently destroy user data.
+ * write-ahead revisioned SHA-256 index persistence, and reconciliation between index.json
+ * and index.json.lastgood so interruptions or corruption never silently destroy user data.
  */
 class TrashRepository(context: Context) {
 
@@ -38,6 +39,7 @@ class TrashRepository(context: Context) {
     private val indexFile = File(trashRoot, "index.json")
     private val indexBackupFile = File(trashRoot, "index.json.lastgood")
     private val indexMutex = Mutex()
+    private var lastKnownRevision: Long = 0L
 
     private fun ensureDirs() {
         if (!itemsDir.exists()) itemsDir.mkdirs()
@@ -240,38 +242,82 @@ class TrashRepository(context: Context) {
     }
 
     private fun readIndex(strictForMutation: Boolean): List<TrashEntry> {
-        if (!indexFile.exists()) {
-            if (indexBackupFile.exists()) {
-                val recovered = parseIndexFile(indexBackupFile)
-                if (recovered != null) {
-                    runCatching { writeIndexBytes(indexFile, indexBackupFile.readBytes()) }
-                    return recovered
-                }
+        val primaryExists = indexFile.exists()
+        val backupExists = indexBackupFile.exists()
+        val primaryRaw = if (primaryExists) runCatching { indexFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        val backupRaw = if (backupExists) runCatching { indexBackupFile.readText(Charsets.UTF_8) }.getOrNull() else null
+
+        val selection = TrashIndexIntegrity.selectBest(
+            primaryRaw = primaryRaw,
+            backupRaw = backupRaw,
+            primaryExists = primaryExists,
+            backupExists = backupExists
+        )
+
+        if (selection.primaryCorrupt && primaryExists) {
+            preserveCorruptCopy(indexFile)
+        }
+        if (selection.backupCorrupt && backupExists) {
+            preserveCorruptCopy(indexBackupFile)
+        }
+
+        val chosen = selection.snapshot
+        if (chosen == null) {
+            if (strictForMutation && (selection.primaryCorrupt || selection.backupCorrupt)) {
+                throw FileOperationException(FileOpError.IoFailure)
             }
             return emptyList()
         }
-        val parsed = parseIndexFile(indexFile)
-        if (parsed != null) return parsed
 
-        // Preserve corrupted index for diagnostics rather than silently overwriting with [].
-        val corruptCopy = File(trashRoot, "index.json.corrupt.${System.currentTimeMillis()}")
-        runCatching { indexFile.renameTo(corruptCopy) }
+        val parsed = parseEntriesJson(chosen.payloadJson)
+        if (parsed == null) {
+            // Structural JSON parse failure despite valid envelope/legacy brackets: fail safely on mutations.
+            val failingFile = if (selection.source == TrashIndexIntegrity.SelectedSource.PRIMARY) indexFile else indexBackupFile
+            preserveCorruptCopy(failingFile)
+            val fallback = if (selection.source == TrashIndexIntegrity.SelectedSource.PRIMARY) {
+                TrashIndexIntegrity.decode(backupRaw)?.let { snap ->
+                    parseEntriesJson(snap.payloadJson)?.also {
+                        lastKnownRevision = maxOf(lastKnownRevision, snap.revision)
+                        runCatching { writeIndexBytes(indexFile, backupRaw!!.toByteArray(Charsets.UTF_8)) }
+                    }
+                }
+            } else {
+                TrashIndexIntegrity.decode(primaryRaw)?.let { snap ->
+                    parseEntriesJson(snap.payloadJson)?.also {
+                        lastKnownRevision = maxOf(lastKnownRevision, snap.revision)
+                        runCatching { writeIndexBytes(indexBackupFile, primaryRaw!!.toByteArray(Charsets.UTF_8)) }
+                    }
+                }
+            }
+            if (fallback != null) return fallback
+            if (strictForMutation) throw FileOperationException(FileOpError.IoFailure)
+            return emptyList()
+        }
 
-        if (indexBackupFile.exists()) {
-            val recovered = parseIndexFile(indexBackupFile)
-            if (recovered != null) {
-                runCatching { writeIndexBytes(indexFile, indexBackupFile.readBytes()) }
-                return recovered
+        lastKnownRevision = maxOf(lastKnownRevision, chosen.revision)
+        val rawToSync = if (chosen.isLegacy) {
+            null
+        } else {
+            TrashIndexIntegrity.encode(chosen.revision, chosen.payloadJson).toByteArray(Charsets.UTF_8)
+        }
+        if (rawToSync != null) {
+            if (selection.shouldRepairPrimary) {
+                runCatching { writeIndexBytes(indexFile, rawToSync) }
+            }
+            if (selection.shouldRepairBackup) {
+                runCatching { writeIndexBytes(indexBackupFile, rawToSync) }
             }
         }
-        if (strictForMutation) {
-            throw FileOperationException(FileOpError.IoFailure)
-        }
-        return emptyList()
+        return parsed
     }
 
-    private fun parseIndexFile(file: File): List<TrashEntry>? = runCatching {
-        val arr = JSONArray(file.readText(Charsets.UTF_8))
+    private fun preserveCorruptCopy(file: File) {
+        val corruptCopy = File(trashRoot, "${file.name}.corrupt.${System.currentTimeMillis()}")
+        runCatching { file.renameTo(corruptCopy) }
+    }
+
+    private fun parseEntriesJson(jsonArrayText: String): List<TrashEntry>? = runCatching {
+        val arr = JSONArray(jsonArrayText)
         buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
@@ -309,9 +355,14 @@ class TrashRepository(context: Context) {
                 }
             )
         }
-        val bytes = arr.toString().toByteArray(Charsets.UTF_8)
-        writeIndexBytes(indexFile, bytes)
-        runCatching { writeIndexBytes(indexBackupFile, bytes) }
+        val nextRevision = lastKnownRevision + 1L
+        val envelopeBytes = TrashIndexIntegrity.encode(nextRevision, arr.toString())
+            .toByteArray(Charsets.UTF_8)
+        // Write primary first (durable fsync + atomic swap), then mirror identical envelope to lastgood.
+        // If interrupted between writes, readIndex() picks the higher valid revision and repairs lastgood.
+        writeIndexBytes(indexFile, envelopeBytes)
+        lastKnownRevision = nextRevision
+        runCatching { writeIndexBytes(indexBackupFile, envelopeBytes) }
     }
 
     private fun writeIndexBytes(target: File, bytes: ByteArray) {

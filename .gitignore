@@ -10,10 +10,24 @@ local.properties
 *.jks
 *.keystore
 *.p12
+*.pfx
+*.pk8
 *.pem
 *.key
+*.keystore.base64
+*.jks.base64
+*.p12.base64
+*.pfx.base64
+*.pk8.base64
+debug.keystore
+debug.keystore.base64
+keystore.properties
 google-services.json
 secrets.properties
+.env
+.env.*
+.kotlin/
+.build-outputs/
 
 # Reverse engineering intermediates
 *.log

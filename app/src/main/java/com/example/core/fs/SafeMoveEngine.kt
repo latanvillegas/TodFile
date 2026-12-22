@@ -242,7 +242,16 @@ object SafeMoveEngine {
             if (src.renameTo(dest)) {
                 AtomicFileOps.syncParentDir(dest)
                 AtomicFileOps.syncParentDir(src)
-                onVerifiedBeforeDeleteSource(dest, isDir)
+                try {
+                    onVerifiedBeforeDeleteSource(dest, isDir)
+                } catch (t: Throwable) {
+                    // Attempt instant same-volume rollback; if it fails, preserve dest and never delete it.
+                    if (dest.exists() && !src.exists() && dest.renameTo(src)) {
+                        AtomicFileOps.syncParentDir(src)
+                        AtomicFileOps.syncParentDir(dest)
+                    }
+                    throw t
+                }
                 return VerifiedMoveResult.FastRenamed
             }
         }

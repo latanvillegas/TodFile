@@ -269,4 +269,57 @@ class SafeMoveEngineTest {
         assertTrue(AtomicFileOps.deleteTreeSafely(root))
         assertFalse(root.exists())
     }
+
+    @Test
+    fun moveWithFullVerification_fastRenameRollsBackWhenIndexCallbackFails() {
+        val srcDir = tempFolder.newFolder("fast_rb_src")
+        val dstDir = tempFolder.newFolder("fast_rb_dst")
+        val src = File(srcDir, "note.txt").apply { writeText("keep-at-origin") }
+        val dest = File(dstDir, "note.txt")
+
+        val outcome = runCatching {
+            SafeMoveEngine.moveWithFullVerification(
+                src = src,
+                dest = dest,
+                size = src.length(),
+                allowSameVolumeRename = true,
+                requireFreshDest = true,
+                onVerifiedBeforeDeleteSource = { _, _ ->
+                    throw FileOperationException(FileOpError.InsufficientSpace)
+                }
+            )
+        }
+
+        assertTrue(outcome.isFailure)
+        assertTrue(src.exists())
+        assertEquals("keep-at-origin", src.readText())
+        assertFalse(dest.exists())
+    }
+
+    @Test
+    fun moveWithFullVerification_postCommitCancellationNeverDeletesVerifiedDestination() {
+        val srcDir = tempFolder.newFolder("post_cancel_src")
+        val dstDir = tempFolder.newFolder("post_cancel_dst")
+        val src = File(srcDir, "video.bin").apply { writeBytes(ByteArray(4096) { (it % 251).toByte() }) }
+        val dest = File(dstDir, "video.bin")
+        val committed = AtomicBoolean(false)
+
+        val result = SafeMoveEngine.moveWithFullVerification(
+            src = src,
+            dest = dest,
+            size = src.length(),
+            allowSameVolumeRename = false,
+            requireFreshDest = true,
+            checkActive = {
+                if (committed.get()) throw CancellationException("late cancel after commit")
+            },
+            onVerifiedBeforeDeleteSource = { _, _ -> committed.set(true) }
+        )
+
+        assertEquals(VerifiedMoveResult.CopiedVerifiedAndDeleted, result)
+        assertTrue(committed.get())
+        assertFalse(src.exists())
+        assertTrue(dest.exists())
+        assertEquals(4096L, dest.length())
+    }
 }

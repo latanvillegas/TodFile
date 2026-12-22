@@ -17,6 +17,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val usePreviewIdentity = (findProperty("previewIdentity")?.toString()?.toBoolean() == true) ||
+        System.getenv("TODFILES_PREVIEW_IDENTITY").equals("true", ignoreCase = true)
+
     val aiStudioKeystore = file("${rootDir}/debug.keystore")
     val ciPreviewKeystorePath = System.getenv("TODFILES_PREVIEW_KEYSTORE_PATH")
     val ciPreviewStorePassword = System.getenv("TODFILES_PREVIEW_STORE_PASSWORD")
@@ -52,6 +55,9 @@ android {
 
     buildTypes {
         release {
+            if (usePreviewIdentity) {
+                applicationIdSuffix = ".preview"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -60,7 +66,7 @@ android {
             )
             signingConfig = when {
                 hasCiPreviewSigning -> signingConfigs.getByName("previewCi")
-                aiStudioKeystore.exists() -> signingConfigs.getByName("debug")
+                !usePreviewIdentity && aiStudioKeystore.exists() -> signingConfigs.getByName("debug")
                 else -> null
             }
         }

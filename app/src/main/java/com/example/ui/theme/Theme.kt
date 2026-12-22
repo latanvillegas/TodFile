@@ -2,7 +2,6 @@ package com.example.ui.theme
 
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -182,10 +181,8 @@ fun TodFilesTheme(
                 window.statusBarColor = bgArgb
                 @Suppress("DEPRECATION")
                 window.navigationBarColor = bgArgb
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    window.isNavigationBarContrastEnforced = false
-                    window.isStatusBarContrastEnforced = false
-                }
+                window.isNavigationBarContrastEnforced = false
+                window.isStatusBarContrastEnforced = false
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !useDark
                 controller.isAppearanceLightNavigationBars = !useDark
