@@ -59,8 +59,8 @@ import com.example.core.fs.FileSnapshot
 import com.example.core.fs.LineEnding
 import com.example.core.fs.LocalPlaylist
 import com.example.core.fs.MetadataEntry
-import com.example.core.fs.TarContainer
 import com.example.core.fs.TarUtils
+import com.example.core.fs.ZipProgressState
 import com.example.core.fs.TextDocumentLoadResult
 import com.example.core.fs.TextEncodingOption
 import com.example.core.fs.ZipCompressionLevel
@@ -153,6 +153,7 @@ data class BrowserUiState(
     val errorMessage: String? = null,
     val toastMessage: String? = null,
     val trashEntries: List<TrashEntry> = emptyList(),
+    val trashLoaded: Boolean = false,
     val apps: List<AppEntry> = emptyList(),
     val appsLoaded: Boolean = false,
     val packageFiles: List<PackageInspectionSummary> = emptyList(),
@@ -257,6 +258,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     categorySummaries = summaries,
                     recentFiles = recent,
                     trashEntries = trash,
+                    trashLoaded = true,
                     apps = apps,
                     appsLoaded = true
                 )
@@ -464,7 +466,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
             val entries = trashRepo.listEntries()
-            _uiState.value = _uiState.value.copy(trashEntries = entries, isLoading = false)
+            _uiState.value = _uiState.value.copy(
+                trashEntries = entries,
+                trashLoaded = true,
+                isLoading = false
+            )
         }
     }
 
@@ -672,8 +678,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val format = withContext(Dispatchers.IO) { ArchiveFormatSniffer.sniffFile(file) }
                 if (format.canList) {
                     val listResult = when (format) {
-                        ArchiveFormat.TAR -> TarUtils.listEntries(file, TarContainer.TAR)
-                        ArchiveFormat.TAR_GZ -> TarUtils.listEntries(file, TarContainer.TAR_GZ)
+                        ArchiveFormat.TAR -> TarUtils.listEntries(file, isGzipCompressed = false)
+                        ArchiveFormat.TAR_GZ -> TarUtils.listEntries(file, isGzipCompressed = true)
                         ArchiveFormat.TAR_BZ2 -> ExtendedArchiveUtils.listCompressedTar(
                             file, ExtendedTarCompression.BZIP2, ctx.cacheDir
                         )
@@ -795,7 +801,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_extracting))
             try {
                 val lower = archive.name.lowercase()
-                val onProgress: (com.example.core.fs.ZipProgress) -> Unit = { p ->
+                val onProgress: (ZipProgressState) -> Unit = { p ->
                     val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
                     _uiState.value = _uiState.value.copy(
                         busyMessage = "${ctx.getString(R.string.msg_extracting)} (${p.completedItems} · $bytesLabel)"
@@ -879,12 +885,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         }.onFailure(handleExtractFailure)
                     }
                     detected == ArchiveFormat.TAR || detected == ArchiveFormat.TAR_GZ -> {
-                        val container = if (detected == ArchiveFormat.TAR_GZ) TarContainer.TAR_GZ else TarContainer.TAR
+                        val isGzip = detected == ArchiveFormat.TAR_GZ
                         TarUtils.extractEntries(
                             archiveFile = archive,
-                            container = container,
                             selectedPaths = selectedPaths,
                             destinationDir = destinationDir,
+                            isGzipCompressed = isGzip,
                             conflictAction = conflictAction,
                             onProgress = onProgress,
                             checkActive = { coroutineContext.ensureActive() }
@@ -958,16 +964,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                     ArchiveFormat.TAR -> TarUtils.extractSingleToTemp(
                         archiveFile = archiveFile,
-                        container = TarContainer.TAR,
                         entryName = entryName,
                         targetTempFile = targetTemp,
+                        isGzipCompressed = false,
                         checkActive = { coroutineContext.ensureActive() }
                     )
                     ArchiveFormat.TAR_GZ -> TarUtils.extractSingleToTemp(
                         archiveFile = archiveFile,
-                        container = TarContainer.TAR_GZ,
                         entryName = entryName,
                         targetTempFile = targetTemp,
+                        isGzipCompressed = true,
                         checkActive = { coroutineContext.ensureActive() }
                     )
                     else -> ZipUtils.extractSingleToTemp(
@@ -1473,13 +1479,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         destinationDirPath: String,
         archiveName: String,
         level: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
-        tarContainer: TarContainer? = null
+        tarContainer: TarUtils.OutputContainer? = null
     ) {
         if (paths.isEmpty()) return
         val destDir = File(destinationDirPath)
         val cleanName = when (tarContainer) {
-            TarContainer.TAR -> if (archiveName.lowercase().endsWith(".tar")) archiveName else "$archiveName.tar"
-            TarContainer.TAR_GZ -> {
+            TarUtils.OutputContainer.TAR -> if (archiveName.lowercase().endsWith(".tar")) archiveName else "$archiveName.tar"
+            TarUtils.OutputContainer.TAR_GZ -> {
                 val low = archiveName.lowercase()
                 if (low.endsWith(".tar.gz") || low.endsWith(".tgz")) archiveName else "$archiveName.tar.gz"
             }
@@ -1497,7 +1503,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         outputArchive = outFile,
                         container = tarContainer,
                         checkActive = { coroutineContext.ensureActive() },
-                        onProgress = { p ->
+                        onByteProgress = { p ->
                             val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
                             val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
                             _uiState.value = _uiState.value.copy(
@@ -1559,7 +1565,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
             try {
                 val sources = paths.map { File(it) }
-                val onProgress: (com.example.core.fs.ZipProgress) -> Unit = { p ->
+                val onProgress: (ZipProgressState) -> Unit = { p ->
                     val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
                     _uiState.value = _uiState.value.copy(
                         busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel)"

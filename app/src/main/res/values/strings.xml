@@ -899,4 +899,10 @@
     <string name="action_apply">Apply</string>
     <string name="label_name">Name</string>
     <string name="label_size">Size</string>
+    <string name="home_action_analyze">Analyze</string>
+    <string name="home_storage_meta">%1$s / %2$s · %3$d%% used</string>
+    <string name="home_cat_new">New</string>
+    <string name="home_cat_archives">Archives</string>
+    <string name="home_cat_trash">Trash</string>
+    <string name="home_trash_empty">Empty</string>
 </resources>

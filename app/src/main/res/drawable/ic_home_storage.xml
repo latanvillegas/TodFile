@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Top angled enclosure deck (3D perspective drive) -->
+    <path
+        android:fillColor="#4E5560"
+        android:strokeWidth="1.2"
+        android:strokeColor="#67707D"
+        android:strokeLineJoin="round"
+        android:pathData="M14,12 H50 L56,42 H8 Z" />
+    <!-- Subtle inner top highlight edge -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="1.1"
+        android:strokeColor="#737D8B"
+        android:pathData="M15,13.5 H49" />
+    <!-- Front slate bezel face -->
+    <path
+        android:fillColor="#2D333C"
+        android:strokeWidth="1.0"
+        android:strokeColor="#545C68"
+        android:pathData="M9.5,42 H54.5 C55.3,42 56,42.7 56,43.5 V50.5 C56,51.9 54.9,53 53.5,53 H10.5 C9.1,53 8,51.9 8,50.5 V43.5 C8,42.7 8.7,42 9.5,42 Z" />
+    <!-- Vivid green primary storage LED indicator -->
+    <path
+        android:fillColor="#72E641"
+        android:pathData="M15.5,45 A2.5,2.5 0 1,0 15.5,50 A2.5,2.5 0 1,0 15.5,45 Z" />
+</vector>

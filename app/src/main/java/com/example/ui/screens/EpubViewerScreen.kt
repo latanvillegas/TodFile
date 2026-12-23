@@ -332,8 +332,13 @@ fun EpubViewerScreen(
                                                             .substringBefore('?')
                                                         val targetRel = runCatching {
                                                             java.net.URLDecoder.decode(rawRel, "UTF-8")
-                                                        }.getOrDefault(rawRel)
-                                                        if (!targetRel.contains("..") && !targetRel.contains('\u0000')) {
+                                                        }.getOrNull()
+                                                        if (targetRel != null &&
+                                                            !targetRel.contains("..") &&
+                                                            !targetRel.contains('\\') &&
+                                                            !targetRel.contains('%') &&
+                                                            !targetRel.contains('\u0000')
+                                                        ) {
                                                             val resolvedIdx = res.book.chapters.indexOfFirst { it.href == targetRel }
                                                             if (resolvedIdx >= 0) {
                                                                 chapterIndex = resolvedIdx
@@ -357,8 +362,11 @@ fun EpubViewerScreen(
                                                         .substringBefore('?')
                                                     val internalPath = runCatching {
                                                         java.net.URLDecoder.decode(rawPath, "UTF-8")
-                                                    }.getOrDefault(rawPath)
-                                                    if (internalPath.contains("..") ||
+                                                    }.getOrNull()
+                                                    if (internalPath == null ||
+                                                        internalPath.contains("..") ||
+                                                        internalPath.contains('\\') ||
+                                                        internalPath.contains('%') ||
                                                         internalPath.contains('\u0000') ||
                                                         internalPath !in res.book.resources
                                                     ) {
@@ -366,7 +374,9 @@ fun EpubViewerScreen(
                                                     }
                                                     val pair = EpubParser.readResourceBytes(epubFile, internalPath)
                                                         ?: return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                                                    return WebResourceResponse(pair.second, "UTF-8", ByteArrayInputStream(pair.first))
+                                                    val mime = pair.second
+                                                    val encoding = if (mime.startsWith("text/") || mime == "application/xhtml+xml" || mime == "image/svg+xml") "UTF-8" else null
+                                                    return WebResourceResponse(mime, encoding, ByteArrayInputStream(pair.first))
                                                 }
                                             }
                                         }

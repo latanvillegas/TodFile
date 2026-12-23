@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Android antennae -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="3.2"
+        android:strokeColor="#97E212"
+        android:strokeLineCap="round"
+        android:pathData="M21,23 L16,14 M43,23 L48,14" />
+    <!-- Vivid lime-green Android head dome with circular transparent eye cutouts (two semicircles each) -->
+    <path
+        android:fillColor="#97E212"
+        android:fillType="evenOdd"
+        android:pathData="M10,44 C10,30.7 19.8,21 32,21 C44.2,21 54,30.7 54,44 C54,45.1 53.1,46 52,46 H12 C10.9,46 10,45.1 10,44 Z M23.5,32.4 A2.6,2.6 0 1,0 23.5,37.6 A2.6,2.6 0 1,0 23.5,32.4 Z M40.5,32.4 A2.6,2.6 0 1,0 40.5,37.6 A2.6,2.6 0 1,0 40.5,32.4 Z" />
+</vector>

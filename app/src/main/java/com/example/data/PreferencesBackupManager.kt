@@ -227,7 +227,7 @@ object PreferencesBackupManager {
     }
 
     fun validateJson(rawJson: String): BackupImportResult {
-        if (rawJson.length > MAX_IMPORT_BYTES) {
+        if (rawJson.length > MAX_IMPORT_BYTES || rawJson.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES) {
             return BackupImportResult.Invalid("Backup file exceeds 1 MB safety limit")
         }
         val obj = runCatching { JSONObject(rawJson) }.getOrElse {

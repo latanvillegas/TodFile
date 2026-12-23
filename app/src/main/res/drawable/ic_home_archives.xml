@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Vivid orange archive folder with vertical zipper teeth cutouts -->
+    <path
+        android:fillColor="#FF9800"
+        android:fillType="evenOdd"
+        android:pathData="M14,14 H26.5 L31.5,20 H50 C52.8,20 55,22.2 55,25 V47 C55,49.8 52.8,52 50,52 H14 C11.2,52 9,49.8 9,47 V19 C9,16.2 11.2,14 14,14 Z M35,23 H40 V27.5 H35 Z M40,27.5 H45 V32 H40 Z M35,32 H40 V36.5 H35 Z M40,36.5 H45 V41 H40 Z M35,41 H40 V45.5 H35 Z M39.5,45.5 H44.5 V49.5 H39.5 Z" />
+</vector>

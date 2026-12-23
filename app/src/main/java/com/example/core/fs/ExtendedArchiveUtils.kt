@@ -6,6 +6,9 @@ import com.github.junrar.exception.CrcErrorException
 import com.github.junrar.exception.RarException
 import com.github.junrar.exception.UnsupportedRarEncryptedException
 import com.github.junrar.rarfile.FileHeader
+import com.github.junrar.rarfile.HostSystem
+import com.github.junrar.rarfile.rar5.Rar5HostOS
+import com.github.junrar.rarfile.rar5.Rar5RedirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.PasswordRequiredException
@@ -65,14 +68,32 @@ object ExtendedArchiveUtils {
     }
 
     private fun normalizeSafeRelative(rawName: String): String? {
-        val clean = rawName.replace('\\', '/').trimStart('/')
-        if (clean.isEmpty() || clean.contains('\u0000')) return null
-        val segments = clean.split('/').filter { it.isNotEmpty() }
+        val unified = rawName.replace('\\', '/')
+        if (unified.isEmpty() || unified.startsWith('/') || unified.contains('\u0000')) return null
+        val segments = unified.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty() || segments.size > MAX_DEPTH) return null
         if (segments.any { it == "." || it == ".." || it.contains(':') }) return null
         val rel = segments.joinToString("/")
         if (SafePathGuard.isRestrictedAndroidPath(rel)) return null
         return rel
+    }
+
+    private fun isUnsafeRarLink(fh: FileHeader): Boolean {
+        val redir = fh.redirection
+        if (redir != null && redir.type != null && redir.type != Rar5RedirType.NONE) {
+            return true
+        }
+        val isUnixMode = fh.hostOS == HostSystem.unix || fh.rar5HostOS == Rar5HostOS.UNIX
+        return isUnixMode && (fh.fileAttr and 0xF000) == 0xA000
+    }
+
+    private fun buildRarOptions(password: CharArray?): ArchiveOptions {
+        val maxDictBytes = computeAdaptiveMemoryLimitKiB().toLong() * 1024L
+        val builder = ArchiveOptions.builder().maxDictionarySize(maxDictBytes)
+        if (password != null && password.isNotEmpty()) {
+            builder.password(password)
+        }
+        return builder.build()
     }
 
     // =========================================================================
@@ -127,12 +148,15 @@ object ExtendedArchiveUtils {
         selectedPaths: Set<String> = emptySet(),
         conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
         password: CharArray? = null,
-        onProgress: (ZipProgress) -> Unit = {},
+        onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         val pwCopy = password?.copyOf()
         try {
             runCatching {
+                if (SafePathGuard.isRestrictedAndroidPath(destinationDir.path)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
                 if (!destinationDir.exists() && !destinationDir.mkdirs()) {
                     throw FileOperationException(FileOpError.DirectoryNotAccessible)
                 }
@@ -166,8 +190,7 @@ object ExtendedArchiveUtils {
                             entry = sz.nextEntry
                             continue
                         }
-                        val targetRaw = SafePathGuard.resolveSafeChild(destinationDir, rel).getOrNull()
-                            ?: throw FileOperationException(FileOpError.RestrictedPath)
+                        val targetRaw = SafePathGuard.resolveZipEntry(destinationDir, rel).getOrThrow()
                         if (entry.isDirectory) {
                             targetRaw.mkdirs()
                         } else {
@@ -198,7 +221,7 @@ object ExtendedArchiveUtils {
                                 }
                                 AtomicFileOps.replaceAtomically(tmp, target)
                                 extractedCount++
-                                onProgress(ZipProgress(extractedCount, 0, totalBytesWritten, 0L))
+                                onProgress(ZipProgressState(extractedCount, 0, totalBytesWritten, 0L, rel))
                             } catch (t: Throwable) {
                                 AtomicFileOps.deleteQuietly(tmp)
                                 throw t
@@ -269,10 +292,13 @@ object ExtendedArchiveUtils {
     suspend fun compress7z(
         sources: List<File>,
         outputArchive: File,
-        onProgress: (ZipProgress) -> Unit = {},
+        onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            if (SafePathGuard.isRestrictedAndroidPath(outputArchive.path)) {
+                throw FileOperationException(FileOpError.RestrictedPath)
+            }
             val parent = outputArchive.parentFile ?: throw FileOperationException(FileOpError.InvalidName)
             if (!parent.exists() && !parent.mkdirs()) {
                 throw FileOperationException(FileOpError.DirectoryNotAccessible)
@@ -308,7 +334,7 @@ object ExtendedArchiveUtils {
                             }
                             out.closeArchiveEntry()
                             count++
-                            onProgress(ZipProgress(count, 0, bytes, 0L))
+                            onProgress(ZipProgressState(count, 0, bytes, 0L, safeRel))
                         }
                     }
                     sources.forEach { src ->
@@ -336,10 +362,7 @@ object ExtendedArchiveUtils {
         val pwCopy = password?.copyOf()
         try {
             runCatching {
-                val options = ArchiveOptions()
-                if (pwCopy != null && pwCopy.isNotEmpty()) {
-                    options.setPassword(pwCopy)
-                }
+                val options = buildRarOptions(pwCopy)
                 val items = mutableListOf<ZipEntryItem>()
                 Archive(file, options).use { arc ->
                     if (arc.isEncrypted && (pwCopy == null || pwCopy.isEmpty())) {
@@ -352,7 +375,7 @@ object ExtendedArchiveUtils {
                         }
                         val rawName = fh.fileName.orEmpty()
                         val rel = normalizeSafeRelative(rawName)
-                        if (rel != null && !fh.isLink) {
+                        if (rel != null && !isUnsafeRarLink(fh)) {
                             items.add(
                                 ZipEntryItem(
                                     name = rel,
@@ -379,18 +402,20 @@ object ExtendedArchiveUtils {
         selectedPaths: Set<String> = emptySet(),
         conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
         password: CharArray? = null,
-        onProgress: (ZipProgress) -> Unit = {},
+        onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         val pwCopy = password?.copyOf()
         try {
             runCatching {
+                if (SafePathGuard.isRestrictedAndroidPath(destinationDir.path)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
                 if (!destinationDir.exists() && !destinationDir.mkdirs()) {
                     throw FileOperationException(FileOpError.DirectoryNotAccessible)
                 }
                 val maxTotal = computeMaxTotalExtractBytes(destinationDir, file.length())
-                val options = ArchiveOptions()
-                if (pwCopy != null && pwCopy.isNotEmpty()) options.setPassword(pwCopy)
+                val options = buildRarOptions(pwCopy)
                 var count = 0
                 var written = 0L
                 val seen = HashSet<String>()
@@ -403,7 +428,7 @@ object ExtendedArchiveUtils {
                     while (fh != null) {
                         checkActive()
                         if (count >= MAX_ENTRIES) break
-                        if (fh.isLink) {
+                        if (isUnsafeRarLink(fh)) {
                             fh = arc.nextFileHeader()
                             continue
                         }
@@ -419,8 +444,7 @@ object ExtendedArchiveUtils {
                             fh = arc.nextFileHeader()
                             continue
                         }
-                        val targetRaw = SafePathGuard.resolveSafeChild(destinationDir, rel).getOrNull()
-                            ?: throw FileOperationException(FileOpError.RestrictedPath)
+                        val targetRaw = SafePathGuard.resolveZipEntry(destinationDir, rel).getOrThrow()
                         if (fh.isDirectory) {
                             targetRaw.mkdirs()
                         } else {
@@ -451,7 +475,7 @@ object ExtendedArchiveUtils {
                                 }
                                 AtomicFileOps.replaceAtomically(tmp, target)
                                 count++
-                                onProgress(ZipProgress(count, 0, written, 0L))
+                                onProgress(ZipProgressState(count, 0, written, 0L, rel))
                             } catch (t: Throwable) {
                                 AtomicFileOps.deleteQuietly(tmp)
                                 throw t
@@ -479,8 +503,7 @@ object ExtendedArchiveUtils {
             runCatching {
                 val targetRel = normalizeSafeRelative(entryName)
                     ?: throw FileOperationException(FileOpError.InvalidName)
-                val options = ArchiveOptions()
-                if (pwCopy != null && pwCopy.isNotEmpty()) options.setPassword(pwCopy)
+                val options = buildRarOptions(pwCopy)
                 var found = false
                 val maxTotal = computeMaxTotalExtractBytes(targetTempFile.parentFile ?: file.parentFile!!, file.length())
                 var written = 0L
@@ -489,7 +512,7 @@ object ExtendedArchiveUtils {
                     var fh: FileHeader? = arc.nextFileHeader()
                     while (fh != null) {
                         checkActive()
-                        if (!fh.isDirectory && !fh.isLink && normalizeSafeRelative(fh.fileName.orEmpty()) == targetRel) {
+                        if (!fh.isDirectory && !isUnsafeRarLink(fh) && normalizeSafeRelative(fh.fileName.orEmpty()) == targetRel) {
                             arc.getInputStream(fh).use { input ->
                                 BufferedOutputStream(FileOutputStream(targetTempFile), IO_BUFFER_SIZE).use { out ->
                                     while (true) {
@@ -530,6 +553,9 @@ object ExtendedArchiveUtils {
         checkActive: () -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            if (SafePathGuard.isRestrictedAndroidPath(destinationDir.path)) {
+                throw FileOperationException(FileOpError.RestrictedPath)
+            }
             if (!destinationDir.exists() && !destinationDir.mkdirs()) {
                 throw FileOperationException(FileOpError.DirectoryNotAccessible)
             }
@@ -580,7 +606,7 @@ object ExtendedArchiveUtils {
         val stagedTar = File(tempCacheDir, "tar_stage_${System.nanoTime()}.tar")
         try {
             stageCompressedTar(archiveFile, stagedTar, compression, checkActive).getOrThrow()
-            TarUtils.listEntries(stagedTar, TarContainer.TAR)
+            TarUtils.listEntries(stagedTar, isGzipCompressed = false)
         } finally {
             AtomicFileOps.deleteQuietly(stagedTar)
         }
@@ -593,7 +619,7 @@ object ExtendedArchiveUtils {
         tempCacheDir: File,
         selectedPaths: Set<String> = emptySet(),
         conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
-        onProgress: (ZipProgress) -> Unit = {},
+        onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
         val stagedTar = File(tempCacheDir, "tar_ext_${System.nanoTime()}.tar")
@@ -601,9 +627,9 @@ object ExtendedArchiveUtils {
             stageCompressedTar(archiveFile, stagedTar, compression, checkActive).getOrThrow()
             TarUtils.extractEntries(
                 archiveFile = stagedTar,
-                container = TarContainer.TAR,
                 selectedPaths = selectedPaths,
                 destinationDir = destinationDir,
+                isGzipCompressed = false,
                 conflictAction = conflictAction,
                 onProgress = onProgress,
                 checkActive = checkActive
@@ -618,7 +644,7 @@ object ExtendedArchiveUtils {
         outputArchive: File,
         compression: ExtendedTarCompression,
         tempCacheDir: File,
-        onProgress: (ZipProgress) -> Unit = {},
+        onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -626,7 +652,7 @@ object ExtendedArchiveUtils {
             val tmpOut = AtomicFileOps.tempFileFor(outputArchive)
             val buf = ByteArray(IO_BUFFER_SIZE)
             try {
-                TarUtils.compress(sources, stagedTar, TarContainer.TAR, onProgress = onProgress, checkActive = checkActive)
+                TarUtils.compress(sources, stagedTar, TarUtils.OutputContainer.TAR, onByteProgress = onProgress, checkActive = checkActive)
                     .getOrThrow()
                 BufferedInputStream(FileInputStream(stagedTar), IO_BUFFER_SIZE).use { input ->
                     openCompressor(BufferedOutputStream(FileOutputStream(tmpOut), IO_BUFFER_SIZE), compression).use { out ->

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Vivid red film clapperboard with slanted stripe cutouts -->
+    <path
+        android:fillColor="#EF3B30"
+        android:fillType="evenOdd"
+        android:pathData="M14,13 H50 C52.8,13 55,15.2 55,18 V46 C55,48.8 52.8,51 50,51 H14 C11.2,51 9,48.8 9,46 V18 C9,15.2 11.2,13 14,13 Z M16,13 L21.5,13 L17.5,23 L12,23 Z M27.5,13 L33,13 L29,23 L23.5,23 Z M39,13 L44.5,13 L40.5,23 L35,23 Z" />
+</vector>

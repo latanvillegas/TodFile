@@ -144,7 +144,7 @@ import com.example.core.fs.ChecksumAlgorithm
 import com.example.core.fs.ChecksumFileEntry
 import com.example.core.fs.ChecksumResult
 import com.example.core.fs.MetadataEntry
-import com.example.core.fs.TarContainer
+import com.example.core.fs.TarUtils
 import com.example.core.fs.ZipCompressionLevel
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import com.example.core.fs.LocalPlaylist
@@ -210,7 +210,7 @@ fun BrowserScreen(
     onSetGroupMode: (FileGroupMode) -> Unit = {},
     onSaveScrollPosition: (String, Int, Int) -> Unit = { _, _, _ -> },
     onGetScrollPosition: (String) -> Pair<Int, Int> = { 0 to 0 },
-    onCompressAdvanced: (List<String>, String, String, ZipCompressionLevel, TarContainer?) -> Unit = { list, _, name, _, _ -> onCompress(list, name) },
+    onCompressAdvanced: (List<String>, String, String, ZipCompressionLevel, TarUtils.OutputContainer?) -> Unit = { list, _, name, _, _ -> onCompress(list, name) },
     onCopyMoveTo: ((List<String>, File, Boolean) -> Unit)? = null,
     onComputeChecksums: (suspend (File, List<ChecksumAlgorithm>, (Long, Long) -> Unit) -> Result<List<ChecksumResult>>)? = null,
     onParseChecksumFile: (suspend (File) -> Result<List<ChecksumFileEntry>>)? = null,

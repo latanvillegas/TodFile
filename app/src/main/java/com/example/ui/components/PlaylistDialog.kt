@@ -40,7 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +71,7 @@ fun PlaylistDialog(
     onNotify: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
 
@@ -101,9 +101,9 @@ fun PlaylistDialog(
                     PlaylistUtils.importPlaylist(file)
                         .onSuccess { report ->
                             if (report.isHlsManifest) {
-                                onNotify(context.getString(R.string.playlist_hls_rejected))
+                                onNotify(resources.getString(R.string.playlist_hls_rejected))
                             } else if (report.tracks.isEmpty()) {
-                                onNotify(context.getString(R.string.playlist_import_empty))
+                                onNotify(resources.getString(R.string.playlist_import_empty))
                             } else {
                                 val created = LocalPlaylist(
                                     id = UUID.randomUUID().toString(),
@@ -112,7 +112,7 @@ fun PlaylistDialog(
                                 )
                                 onSavePlaylists(listOf(created) + playlists)
                                 onNotify(
-                                    context.getString(
+                                    resources.getString(
                                         R.string.playlist_import_summary,
                                         report.tracks.size,
                                         report.rejectedRemoteCount,
@@ -122,7 +122,7 @@ fun PlaylistDialog(
                             }
                         }
                         .onFailure {
-                            onNotify(it.message ?: context.getString(R.string.playlist_import_empty))
+                            onNotify(it.message ?: resources.getString(R.string.playlist_import_empty))
                         }
                 }
             }
@@ -145,8 +145,8 @@ fun PlaylistDialog(
                     val safeName = pl.name.replace(Regex("[/:*?\"<>|]"), "_").ifBlank { "playlist" }
                     val dest = File(dir, "$safeName.m3u8")
                     PlaylistUtils.exportPlaylist(pl, dest)
-                        .onSuccess { onNotify(context.getString(R.string.playlist_exported, it.name)) }
-                        .onFailure { onNotify(it.message ?: context.getString(R.string.playlist_export_error)) }
+                        .onSuccess { onNotify(resources.getString(R.string.playlist_exported, it.name)) }
+                        .onFailure { onNotify(it.message ?: resources.getString(R.string.playlist_export_error)) }
                 }
             }
         )
@@ -220,7 +220,7 @@ fun PlaylistDialog(
                                                         ) else it
                                                     }
                                                     onSavePlaylists(updated)
-                                                    onNotify(context.getString(R.string.playlist_track_added, pl.name))
+                                                    onNotify(resources.getString(R.string.playlist_track_added, pl.name))
                                                 }
                                                 onDismiss()
                                             } else {
@@ -237,7 +237,7 @@ fun PlaylistDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            context.resources.getQuantityString(
+                                            resources.getQuantityString(
                                                 R.plurals.playlist_track_count,
                                                 pl.trackPaths.size,
                                                 pl.trackPaths.size
@@ -251,7 +251,7 @@ fun PlaylistDialog(
                                         onClick = {
                                             val valid = pl.trackPaths.filter { File(it).exists() }
                                             if (valid.isEmpty()) {
-                                                onNotify(context.getString(R.string.playlist_missing_all))
+                                                onNotify(resources.getString(R.string.playlist_missing_all))
                                             } else {
                                                 onPlayQueue(valid, 0)
                                                 onDismiss()
@@ -289,7 +289,7 @@ fun PlaylistDialog(
                             enabled = activePlaylist.trackPaths.isNotEmpty(),
                             onClick = {
                                 val valid = activePlaylist.trackPaths.filter { File(it).exists() }
-                                if (valid.isEmpty()) onNotify(context.getString(R.string.playlist_missing_all))
+                                if (valid.isEmpty()) onNotify(resources.getString(R.string.playlist_missing_all))
                                 else {
                                     onPlayQueue(valid, 0)
                                     onDismiss()

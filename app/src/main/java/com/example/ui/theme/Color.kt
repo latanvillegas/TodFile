@@ -34,7 +34,7 @@ object TodFilesColors {
     val CategoryDocuments = Color(0xFF1576F3)
     val CategoryDownloads = Color(0xFF29A3F2)
     val CategoryApps = Color(0xFF8FD400)
-    val CategoryNewFiles = Color(0xFF546E7A)
+    val CategoryNewFiles = Color(0xFFE6B64B)
     val CategoryArchives = Color(0xFFFF9100)
     val CategoryAnalysis = Color(0xFF5A5D62)
     val CategoryTrash = Color(0xFF2196F3)
@@ -62,4 +62,21 @@ object TodFilesColors {
     // Spotify Encore vivid default media accent
     val EncoreTeal = Color(0xFF00D4C8)
     val EncoreGlowAlpha = 0.24f
+
+    // Home reference card, pill & storage bar tokens (pure #000000 / #FFFFFF outer background preserved)
+    val HomeCardDark = Color(0xFF0E0F12)
+    val HomeCardDarkBorder = Color(0xFF23262D)
+    val HomePillDark = Color(0xFF1A1E25)
+    val HomePillDarkBorder = Color(0xFF2E333D)
+    val HomeProgressTrackDark = Color(0xFF222730)
+    val HomeTextMutedDark = Color(0xFF9EA5B0)
+
+    val HomeCardLight = Color(0xFFF7F8FA)
+    val HomeCardLightBorder = Color(0xFFE2E6ED)
+    val HomePillLight = Color(0xFFFFFFFF)
+    val HomePillLightBorder = Color(0xFFD5DCE6)
+    val HomeProgressTrackLight = Color(0xFFE3E8EF)
+    val HomeTextMutedLight = Color(0xFF5A6370)
+
+    val HomeProgressCyan = Color(0xFF2DA9E6)
 }

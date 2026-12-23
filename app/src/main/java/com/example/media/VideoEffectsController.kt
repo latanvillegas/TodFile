@@ -22,6 +22,7 @@ data class VideoEffectsStatus(
     val limitationReason: String? = null
 )
 
+@OptIn(UnstableApi::class)
 data class VideoEffectsPlan(
     val signature: String,
     val effects: List<Effect>,
@@ -141,7 +142,7 @@ class VideoEffectsController {
             )
         }
 
-        if (hdrClass == VideoHdrClass.DOLBY_VISION || hdrClass == VideoHdrClass.HDR10_PLUS) {
+        if (hdrClass != VideoHdrClass.SDR) {
             return VideoEffectsPlan(
                 signature = "EMPTY",
                 effects = emptyList(),
@@ -150,7 +151,7 @@ class VideoEffectsController {
                     effectiveEnabled = false,
                     hdrClass = hdrClass,
                     isDrmProtected = false,
-                    limitationReason = "Dynamic HDR (${hdrClass.name}) preserved natively without GL modification"
+                    limitationReason = "HDR (${hdrClass.name}) preserved natively without GL modification"
                 )
             )
         }
@@ -171,11 +172,7 @@ class VideoEffectsController {
             )
         }
 
-        val hdrNote = if (hdrClass == VideoHdrClass.HDR10 || hdrClass == VideoHdrClass.HLG) {
-            "HDR (${hdrClass.name}) GL compatibility depends on GPU 16-bit float support"
-        } else {
-            null
-        }
+        val hdrNote: String? = null
 
         val sig = buildString {
             append(safe.brightness).append('|')

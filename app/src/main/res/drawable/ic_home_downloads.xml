@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Back amber folder tab and rear body -->
+    <path
+        android:fillColor="#D9A145"
+        android:pathData="M18,10 H42 C44.2,10 46,11.8 46,14 V50 C46,52.2 44.2,54 42,54 H18 C15.8,54 14,52.2 14,50 V14 C14,11.8 15.8,10 18,10 Z" />
+    <!-- Darker angled right fold -->
+    <path
+        android:fillColor="#C68D34"
+        android:pathData="M42,14 H50 C52.2,14 54,15.8 54,18 V50 C54,52.2 52.2,54 50,54 H42 V14 Z" />
+    <!-- Warm golden front folder cover -->
+    <path
+        android:fillColor="#F4C46A"
+        android:pathData="M16,10 H36 L40,14 H48 C50.2,14 52,15.8 52,18 V50 C52,52.2 50.2,54 48,54 H16 C13.8,54 12,52.2 12,50 V14 C12,11.8 13.8,10 16,10 Z" />
+    <!-- Dark rounded-square foreground badge -->
+    <path
+        android:fillColor="#0D121A"
+        android:strokeWidth="1.8"
+        android:strokeColor="#2E3848"
+        android:pathData="M15,24 H33 C37.4,24 41,27.6 41,32 V46 C41,50.4 37.4,54 33,54 H15 C10.6,54 7,50.4 7,46 V32 C7,27.6 10.6,24 15,24 Z" />
+    <!-- Cyan-blue circular download ring (two semicircles) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="2.6"
+        android:strokeColor="#3AA5F8"
+        android:pathData="M24,29 A10,10 0 1,0 24,49 A10,10 0 1,0 24,29 Z" />
+    <!-- Download arrow shaft and head -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="2.6"
+        android:strokeColor="#3AA5F8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,33.5 V43.5 M19.5,39.5 L24,44 L28.5,39.5" />
+</vector>

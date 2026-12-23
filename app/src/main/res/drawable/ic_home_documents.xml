@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Vivid blue folded-corner document sheet with two horizontal text line cutouts -->
+    <path
+        android:fillColor="#3A9CFF"
+        android:fillType="evenOdd"
+        android:pathData="M19,8 H37 L50,21 V51 C50,53.8 47.8,56 45,56 H19 C16.2,56 14,53.8 14,51 V13 C14,10.2 16.2,8 19,8 Z M22,31 H42 V35.5 H22 Z M22,40.5 H36 V45 H22 Z" />
+    <!-- Subtle folded corner highlight -->
+    <path
+        android:fillColor="#8BC4FF"
+        android:pathData="M37,8 L50,21 H40 C38.3,21 37,19.7 37,18 Z" />
+</vector>

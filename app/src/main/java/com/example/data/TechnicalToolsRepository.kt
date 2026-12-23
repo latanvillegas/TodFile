@@ -830,7 +830,7 @@ class TechnicalToolsRepository(private val context: Context) {
     }
 
     private fun quickBytesEqual(a: File, b: File): Boolean = runCatching {
-        if (a.length() != b.length()) return false
+        if (a.length() != b.length()) return@runCatching false
         val bufA = ByteArray(IO_BUFFER_SIZE)
         val bufB = ByteArray(IO_BUFFER_SIZE)
         FileInputStream(a).use { inA ->
@@ -838,14 +838,16 @@ class TechnicalToolsRepository(private val context: Context) {
                 while (true) {
                     val rA = inA.read(bufA)
                     val rB = inB.read(bufB)
-                    if (rA != rB) return false
-                    if (rA <= 0) return true
+                    if (rA != rB) return@runCatching false
+                    if (rA <= 0) return@runCatching true
                     for (i in 0 until rA) {
-                        if (bufA[i] != bufB[i]) return false
+                        if (bufA[i] != bufB[i]) return@runCatching false
                     }
                 }
             }
         }
+        @Suppress("UNREACHABLE_CODE")
+        false
     }.getOrDefault(false)
 
     // =========================================================================

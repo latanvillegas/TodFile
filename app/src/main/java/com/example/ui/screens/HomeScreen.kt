@@ -1,9 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,17 +28,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,13 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -66,15 +61,10 @@ import com.example.core.fs.StorageVolumeInfo
 import com.example.core.fs.ThemeMode
 import com.example.data.StartLocation
 import com.example.data.UserPrefs
-import com.example.ui.components.FramedCategoryIcon
+import com.example.ui.components.HomeCategoryCard
 import com.example.ui.components.HomeCustomizationDialog
-import com.example.ui.components.HomeDownloadsFolderIcon
-import com.example.ui.components.HyperOsSquircleBadge
-import com.example.ui.components.PieAnalysisIcon
-import com.example.ui.components.RecycleBinIcon
-import com.example.ui.components.StorageDriveIcon
-import com.example.ui.components.TodFilesCategoryGlyphs
-import com.example.ui.components.hyperOsPressScale
+import com.example.ui.components.HomePermissionBanner
+import com.example.ui.components.HomeStorageHeroCard
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
@@ -116,208 +106,322 @@ fun HomeScreen(
 ) {
     val ext = LocalTodFilesColors.current
     val binary = userPrefs.sizeUnitBinary
-    val primaryVol = uiState.volumes.firstOrNull { it.isPrimary } ?: uiState.volumes.firstOrNull()
+    val primaryVol = remember(uiState.volumes) {
+        uiState.volumes.firstOrNull { it.isPrimary } ?: uiState.volumes.firstOrNull()
+    }
     val primaryFraction = primaryVol?.usedFraction ?: 0f
     val primaryPct = (primaryFraction * 100f).toInt().coerceIn(0, 100)
+    val showPrimaryCard = primaryVol != null && "vol_${primaryVol.path}" !in userPrefs.homeHiddenTileKeys
+    val showAnalyzeAction = "cat_analysis" !in userPrefs.homeHiddenTileKeys
+    val secondaryVolumes = remember(uiState.volumes, primaryVol, userPrefs.homeHiddenTileKeys) {
+        uiState.volumes.filter {
+            it.path != primaryVol?.path && "vol_${it.path}" !in userPrefs.homeHiddenTileKeys
+        }
+    }
+
     var menuExpanded by remember { mutableStateOf(false) }
     var showCustomizeHomeDialog by remember { mutableStateOf(false) }
     val scaleFactor = userPrefs.homeItemScalePct.coerceIn(80, 130) / 100f
-    val iconSize = (60f * scaleFactor).dp
-    val boxSize = (66f * scaleFactor).dp
+    val iconSize = (54f * scaleFactor).dp
+    val cardMinHeight = (132f * scaleFactor).dp
 
-    fun formatSummary(summary: CategorySummary?): String? {
-        if (summary == null || (summary.count == 0 && summary.totalBytes == 0L)) return null
+    val appsSubtitle = remember(uiState.appsLoaded, uiState.apps, binary) {
+        if (uiState.appsLoaded) {
+            val totalApk = uiState.apps.sumOf { it.apkSize }
+            "${FileTypeClassifier.formatBytes(totalApk, binary)} (${uiState.apps.size})"
+        } else {
+            null
+        }
+    }
+
+    val labelTrashEmpty = stringResource(R.string.home_trash_empty)
+    val trashSubtitle = remember(uiState.trashLoaded, uiState.trashEntries, uiState.trashTotalBytes, binary, labelTrashEmpty) {
+        when {
+            !uiState.trashLoaded -> null
+            uiState.trashEntries.isEmpty() && uiState.trashTotalBytes == 0L -> labelTrashEmpty
+            else -> "${FileTypeClassifier.formatBytes(uiState.trashTotalBytes, binary)} (${uiState.trashEntries.size})"
+        }
+    }
+
+    fun formatCategorySubtitle(summary: CategorySummary?): String? {
+        if (summary == null) return null
         return "${FileTypeClassifier.formatBytes(summary.totalBytes, binary)} (${summary.count})"
     }
 
-    val baseHomeTiles = buildList {
-        // Storage drives (Almacenamiento principal + SD/USB if mounted)
-        uiState.volumes.forEachIndexed { idx, vol ->
-            val usedStr = FileTypeClassifier.formatBytes(vol.usedBytes, binary)
-            val totalStr = FileTypeClassifier.formatBytes(vol.totalBytes, binary)
-            val led = if (vol.isPrimary) TodFilesColors.DriveLedGreen else TodFilesColors.DriveLedTeal
+    val labelDownloads = stringResource(R.string.cat_downloads)
+    val labelImages = stringResource(R.string.cat_images)
+    val labelAudio = stringResource(R.string.cat_audio)
+    val labelVideos = stringResource(R.string.cat_videos)
+    val labelDocuments = stringResource(R.string.cat_documents)
+    val labelApps = stringResource(R.string.cat_apps)
+    val labelNew = stringResource(R.string.home_cat_new)
+    val labelArchives = stringResource(R.string.home_cat_archives)
+    val labelTrash = stringResource(R.string.home_cat_trash)
+    val labelAnalysis = stringResource(R.string.cat_analysis)
+    val labelFavorites = stringResource(R.string.picker_tab_favorites)
+    val newSummary = uiState.categorySummaries[MediaCategory.NEW_FILES]
+    val newSubtitle = newSummary?.let {
+        pluralStringResource(R.plurals.file_count, it.count, it.count)
+    }
+    val analysisSubtitle = stringResource(R.string.used_percent_short, primaryPct)
+
+    val baseCategoryTiles = remember(
+        uiState.categorySummaries,
+        appsSubtitle,
+        trashSubtitle,
+        newSubtitle,
+        analysisSubtitle,
+        binary,
+        iconSize,
+        showPrimaryCard,
+        labelDownloads,
+        labelImages,
+        labelAudio,
+        labelVideos,
+        labelDocuments,
+        labelApps,
+        labelNew,
+        labelArchives,
+        labelTrash,
+        labelAnalysis
+    ) {
+        buildList {
+            // Default 3x3 reference order
             add(
                 HomeTileItem(
-                    key = "vol_${vol.path}",
-                    title = vol.label,
-                    subtitle = "$usedStr / $totalStr",
-                    tag = if (idx == 0) "volume_primary" else "volume_secondary_$idx",
-                    onClick = { onOpenVolume(vol) },
-                    iconContent = { StorageDriveIcon(size = iconSize, ledColor = led) }
+                    key = "cat_downloads",
+                    title = labelDownloads,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.DOWNLOADS]),
+                    tag = "cat_downloads",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.DOWNLOADS)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_downloads),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
                 )
             )
-        }
-
-        // Descargas
-        add(
-            HomeTileItem(
-                key = "cat_downloads",
-                title = stringResource(R.string.cat_downloads),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.DOWNLOADS]),
-                tag = "cat_downloads",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.DOWNLOADS)) },
-                iconContent = { HomeDownloadsFolderIcon(size = iconSize) }
+            add(
+                HomeTileItem(
+                    key = "cat_images",
+                    title = labelImages,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.IMAGES]),
+                    tag = "cat_images",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.IMAGES)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_images),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Análisis de almacenamiento
-        add(
-            HomeTileItem(
-                key = "cat_analysis",
-                title = stringResource(R.string.cat_analysis),
-                subtitle = stringResource(R.string.used_percent_short, primaryPct),
-                tag = "cat_analysis",
-                onClick = { onNavigate(AppScreen.Analysis) },
-                iconContent = { PieAnalysisIcon(usedFraction = primaryFraction, size = iconSize) }
+            add(
+                HomeTileItem(
+                    key = "cat_audio",
+                    title = labelAudio,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.AUDIO]),
+                    tag = "cat_audio",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.AUDIO)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_audio),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Imágenes
-        add(
-            HomeTileItem(
-                key = "cat_images",
-                title = stringResource(R.string.cat_images),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.IMAGES]),
-                tag = "cat_images",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.IMAGES)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Images
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_videos",
+                    title = labelVideos,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.VIDEOS]),
+                    tag = "cat_videos",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.VIDEOS)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_videos),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Audio
-        add(
-            HomeTileItem(
-                key = "cat_audio",
-                title = stringResource(R.string.cat_audio),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.AUDIO]),
-                tag = "cat_audio",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.AUDIO)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Audio
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_documents",
+                    title = labelDocuments,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.DOCUMENTS]),
+                    tag = "cat_documents",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.DOCUMENTS)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_documents),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Videos
-        add(
-            HomeTileItem(
-                key = "cat_videos",
-                title = stringResource(R.string.cat_videos),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.VIDEOS]),
-                tag = "cat_videos",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.VIDEOS)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Videos
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_apps",
+                    title = labelApps,
+                    subtitle = appsSubtitle,
+                    tag = "cat_apps",
+                    onClick = { onNavigate(AppScreen.Apps) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_apps),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Documentos
-        add(
-            HomeTileItem(
-                key = "cat_documents",
-                title = stringResource(R.string.cat_documents),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.DOCUMENTS]),
-                tag = "cat_documents",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.DOCUMENTS)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Documents
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_new_files",
+                    title = labelNew,
+                    subtitle = newSubtitle,
+                    tag = "cat_new_files",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.NEW_FILES)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_new_files),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Aplicaciones
-        val appsSubtitle = if (uiState.appsLoaded && uiState.apps.isNotEmpty()) {
-            val totalApk = uiState.apps.sumOf { it.apkSize }
-            "${FileTypeClassifier.formatBytes(totalApk, binary)} (${uiState.apps.size})"
-        } else null
-        add(
-            HomeTileItem(
-                key = "cat_apps",
-                title = stringResource(R.string.cat_apps),
-                subtitle = appsSubtitle,
-                tag = "cat_apps",
-                onClick = { onNavigate(AppScreen.Apps) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Apps
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_archives",
+                    title = labelArchives,
+                    subtitle = formatCategorySubtitle(uiState.categorySummaries[MediaCategory.ARCHIVES]),
+                    tag = "cat_archives",
+                    onClick = { onNavigate(AppScreen.Category(MediaCategory.ARCHIVES)) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_archives),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Nuevos archivos
-        add(
-            HomeTileItem(
-                key = "cat_new_files",
-                title = stringResource(R.string.cat_new_files),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.NEW_FILES]),
-                tag = "cat_new_files",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.NEW_FILES)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.NewFiles
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
+            add(
+                HomeTileItem(
+                    key = "cat_trash",
+                    title = labelTrash,
+                    subtitle = trashSubtitle,
+                    tag = "cat_trash",
+                    onClick = { onNavigate(AppScreen.Trash) },
+                    iconContent = {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_home_trash),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                )
             )
-        )
-
-        // Archivos ZIP (100% offline replacement slot alongside omitted cloud/remote/PC entries)
-        add(
-            HomeTileItem(
-                key = "cat_archives",
-                title = stringResource(R.string.cat_archives),
-                subtitle = formatSummary(uiState.categorySummaries[MediaCategory.ARCHIVES]),
-                tag = "cat_archives",
-                onClick = { onNavigate(AppScreen.Category(MediaCategory.ARCHIVES)) },
-                iconContent = {
-                    val (g, c) = TodFilesCategoryGlyphs.Archives
-                    FramedCategoryIcon(icon = g, tint = c, contentDescription = null, size = iconSize)
-                }
-            )
-        )
-
-        // Papelera de reciclaje
-        add(
-            HomeTileItem(
-                key = "cat_trash",
-                title = stringResource(R.string.cat_trash),
-                subtitle = uiState.trashTotalBytes.takeIf { it > 0L }
-                    ?.let { FileTypeClassifier.formatBytes(it, binary) },
-                tag = "cat_trash",
-                onClick = { onNavigate(AppScreen.Trash) },
-                iconContent = { RecycleBinIcon(size = iconSize) }
-            )
-        )
-    }
-
-    val availableTileLabels = baseHomeTiles.map { it.key to it.title }
-    val pinnedHomeTiles = userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
-        val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
-        HomeTileItem(
-            key = "pin_$pinnedPath",
-            title = displayName,
-            subtitle = stringResource(R.string.picker_tab_favorites),
-            tag = "home_pinned_$idx",
-            onClick = { onOpenPinnedPath(pinnedPath) },
-            iconContent = {
-                FramedCategoryIcon(
-                    icon = Icons.Filled.Bookmark,
-                    tint = TodFilesColors.ElectricBlue,
-                    contentDescription = null,
-                    size = iconSize
+            // Keep Storage Analysis accessible in the grid if the user hides the primary storage hero card
+            if (!showPrimaryCard) {
+                add(
+                    HomeTileItem(
+                        key = "cat_analysis",
+                        title = labelAnalysis,
+                        subtitle = if (primaryVol != null && primaryVol.totalBytes > 0L) analysisSubtitle else null,
+                        tag = "cat_analysis",
+                        onClick = { onNavigate(AppScreen.Analysis) },
+                        iconContent = {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_home_analyze),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(iconSize * 0.88f)
+                            )
+                        }
+                    )
                 )
             }
-        )
+        }
     }
-    val homeTiles = remember(baseHomeTiles, pinnedHomeTiles, userPrefs.homeTileOrder, userPrefs.homeHiddenTileKeys) {
-        val byKey = baseHomeTiles.associateBy { it.key }
+
+    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, labelFavorites) {
+        userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
+            val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
+            HomeTileItem(
+                key = "pin_$pinnedPath",
+                title = displayName,
+                subtitle = labelFavorites,
+                tag = "home_pinned_$idx",
+                onClick = { onOpenPinnedPath(pinnedPath) },
+                iconContent = {
+                    Icon(
+                        imageVector = Icons.Filled.Bookmark,
+                        contentDescription = null,
+                        tint = TodFilesColors.ElectricBlue,
+                        modifier = Modifier.size(iconSize * 0.78f)
+                    )
+                }
+            )
+        }
+    }
+
+    // Preserve all customization keys (volumes + analysis + 9 categories) in HomeCustomizationDialog
+    val availableTileLabels = remember(
+        uiState.volumes,
+        labelDownloads,
+        labelAnalysis,
+        labelImages,
+        labelAudio,
+        labelVideos,
+        labelDocuments,
+        labelApps,
+        labelNew,
+        labelArchives,
+        labelTrash
+    ) {
+        buildList {
+            uiState.volumes.forEach { add("vol_${it.path}" to it.label) }
+            add("cat_analysis" to labelAnalysis)
+            add("cat_downloads" to labelDownloads)
+            add("cat_images" to labelImages)
+            add("cat_audio" to labelAudio)
+            add("cat_videos" to labelVideos)
+            add("cat_documents" to labelDocuments)
+            add("cat_apps" to labelApps)
+            add("cat_new_files" to labelNew)
+            add("cat_archives" to labelArchives)
+            add("cat_trash" to labelTrash)
+        }
+    }
+
+    val homeTiles = remember(
+        baseCategoryTiles,
+        pinnedHomeTiles,
+        userPrefs.homeTileOrder,
+        userPrefs.homeHiddenTileKeys
+    ) {
+        val byKey = baseCategoryTiles.associateBy { it.key }
         val ordered = userPrefs.homeTileOrder.mapNotNull { byKey[it] }
-        val remaining = baseHomeTiles.filter { it.key !in userPrefs.homeTileOrder }
+        val remaining = baseCategoryTiles.filter { it.key !in userPrefs.homeTileOrder }
         val visible = (ordered + remaining).filter { it.key !in userPrefs.homeHiddenTileKeys }
         visible + pinnedHomeTiles
     }
@@ -327,12 +431,12 @@ fun HomeScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Screenshot 1 Minimal Flat Top Bar: ≡ | TodFiles | ⋮
+        // Reference Top Bar: ≡ | TodFiles | 🔍 | ⋮
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(58.dp)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(
@@ -350,13 +454,23 @@ fun HomeScreen(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Medium,
-                    fontSize = 19.sp
+                    fontSize = 21.sp
                 ),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(
+                onClick = onQuickSearch,
+                modifier = Modifier.testTag("home_search_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.cd_search),
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -409,39 +523,42 @@ fun HomeScreen(
             }
         }
 
-        // Responsive Open Icon Grid (manual 2..5 or adaptive 3/4/5)
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        // Adaptive Storage Hero + 3-column (or 4/5 on tablets, or user manual 2..5) rounded card grid
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
             val cols = if (userPrefs.homeColumns in 2..5) {
                 userPrefs.homeColumns
             } else when {
-                maxWidth >= 700.dp -> 5
-                maxWidth >= 520.dp -> 4
+                maxWidth >= 900.dp -> 5
+                maxWidth >= 600.dp -> 4
                 else -> 3
             }
 
             LazyVerticalGrid(
                 columns = GridCells.Fixed(cols),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(26.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (!uiState.hasStoragePermission) {
-                    item(span = { GridItemSpan(cols) }) {
-                        PermissionBanner(
+                    item(span = { GridItemSpan(cols) }, key = "perm_banner") {
+                        HomePermissionBanner(
                             onRequestPermission = onRequestPermission,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(bottom = 4.dp)
                         )
                     }
                 }
 
                 if (userPrefs.warnStorageFull && primaryVol != null && primaryPct >= 98) {
-                    item(span = { GridItemSpan(cols) }) {
+                    item(span = { GridItemSpan(cols) }, key = "storage_full_warning") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
                                 .clip(TodFilesRadius.FluentControl)
                                 .border(1.dp, TodFilesColors.WarningAmber.copy(alpha = 0.5f), TodFilesRadius.FluentControl)
                                 .background(TodFilesColors.WarningAmber.copy(alpha = 0.12f))
@@ -455,7 +572,7 @@ fun HomeScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = stringResource(R.string.settings_storage_full_title) + " ($primaryPct%)",
+                                text = "${stringResource(R.string.settings_storage_full_title)} ($primaryPct%)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -463,8 +580,63 @@ fun HomeScreen(
                     }
                 }
 
+                if (showPrimaryCard && primaryVol != null) {
+                    item(span = { GridItemSpan(cols) }, key = "hero_${primaryVol.path}") {
+                        val metaLine = if (primaryVol.totalBytes > 0L) {
+                            val usedStr = FileTypeClassifier.formatBytes(primaryVol.usedBytes, binary)
+                            val totalStr = FileTypeClassifier.formatBytes(primaryVol.totalBytes, binary)
+                            stringResource(R.string.home_storage_meta, usedStr, totalStr, primaryPct)
+                        } else {
+                            ""
+                        }
+                        HomeStorageHeroCard(
+                            title = primaryVol.label,
+                            metaLine = metaLine,
+                            usedFraction = if (primaryVol.totalBytes > 0L) primaryFraction else 0f,
+                            isPrimary = true,
+                            showAnalyzeAction = showAnalyzeAction,
+                            scaleFactor = scaleFactor,
+                            tag = "volume_primary",
+                            onOpenVolume = { onOpenVolume(primaryVol) },
+                            onAnalyze = { onNavigate(AppScreen.Analysis) },
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        )
+                    }
+                }
+
+                secondaryVolumes.forEachIndexed { idx, vol ->
+                    item(span = { GridItemSpan(cols) }, key = "sec_${vol.path}") {
+                        val metaLine = if (vol.totalBytes > 0L) {
+                            val usedStr = FileTypeClassifier.formatBytes(vol.usedBytes, binary)
+                            val totalStr = FileTypeClassifier.formatBytes(vol.totalBytes, binary)
+                            val pct = (vol.usedFraction * 100f).toInt().coerceIn(0, 100)
+                            stringResource(R.string.home_storage_meta, usedStr, totalStr, pct)
+                        } else {
+                            ""
+                        }
+                        HomeStorageHeroCard(
+                            title = vol.label,
+                            metaLine = metaLine,
+                            usedFraction = if (vol.totalBytes > 0L) vol.usedFraction else 0f,
+                            isPrimary = false,
+                            showAnalyzeAction = false,
+                            scaleFactor = scaleFactor * 0.92f,
+                            tag = "volume_secondary_${idx + 1}",
+                            onOpenVolume = { onOpenVolume(vol) }
+                        )
+                    }
+                }
+
                 items(homeTiles, key = { it.key }) { item ->
-                    OpenHomeGridTile(item = item, boxSize = boxSize)
+                    HomeCategoryCard(
+                        title = item.title,
+                        subtitle = item.subtitle,
+                        iconSize = iconSize,
+                        minHeight = cardMinHeight,
+                        tag = item.tag,
+                        onClick = item.onClick,
+                        iconContent = item.iconContent
+                    )
                 }
             }
         }
@@ -478,115 +650,5 @@ fun HomeScreen(
             onReset = onResetHomeCustomization,
             onDismiss = { showCustomizeHomeDialog = false }
         )
-    }
-}
-
-@Composable
-private fun OpenHomeGridTile(
-    item: HomeTileItem,
-    modifier: Modifier = Modifier,
-    boxSize: Dp = 66.dp
-) {
-    val ext = LocalTodFilesColors.current
-    val interaction = remember { MutableInteractionSource() }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .fillMaxWidth()
-            .hyperOsPressScale(interaction, pressedScale = 0.94f)
-            .clip(TodFilesRadius.FluentControl)
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(bounded = true),
-                onClick = item.onClick
-            )
-            .padding(horizontal = 4.dp, vertical = 6.dp)
-            .testTag(item.tag)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(boxSize)
-        ) {
-            item.iconContent()
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (!item.subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = item.subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                color = ext.mutedText,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermissionBanner(
-    onRequestPermission: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val ext = LocalTodFilesColors.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(TodFilesRadius.OneUiCard)
-            .border(1.dp, TodFilesColors.ElectricBlue.copy(alpha = 0.55f), TodFilesRadius.OneUiCard)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        TodFilesColors.ElectricBlue.copy(alpha = 0.12f),
-                        TodFilesColors.CyanAccent.copy(alpha = 0.05f)
-                    )
-                )
-            )
-            .padding(16.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                HyperOsSquircleBadge(
-                    icon = Icons.Filled.Shield,
-                    color = TodFilesColors.ElectricBlue,
-                    contentDescription = null,
-                    size = 38.dp,
-                    solidFill = true
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = stringResource(R.string.perm_title),
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-            Text(
-                text = stringResource(R.string.perm_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = ext.mutedText
-            )
-            Button(
-                onClick = onRequestPermission,
-                shape = TodFilesRadius.Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = TodFilesColors.ElectricBlue),
-                modifier = Modifier.testTag("grant_permission_button")
-            ) {
-                Text(stringResource(R.string.perm_grant))
-            }
-        }
     }
 }

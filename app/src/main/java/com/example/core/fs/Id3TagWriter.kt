@@ -188,6 +188,7 @@ object Id3TagWriter {
                     throw IllegalStateException("Audio payload size mismatch after tag write")
                 }
                 AtomicFileOps.replaceAtomically(tmp, file)
+                Unit
             } catch (t: Throwable) {
                 AtomicFileOps.deleteQuietly(tmp)
                 throw t
