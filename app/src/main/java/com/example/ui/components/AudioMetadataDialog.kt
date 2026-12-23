@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +72,7 @@ fun AudioMetadataDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
     val file = remember(filePath) { File(filePath) }
@@ -105,7 +107,7 @@ fun AudioMetadataDialog(
                     pendingArtworkBytes = bytes
                     artworkAction = Id3TagWriter.ArtworkEditAction.REPLACE
                 } else {
-                    onNotify(context.getString(R.string.audio_tag_cover_too_large))
+                    onNotify(resources.getString(R.string.audio_tag_cover_too_large))
                 }
             }
         }
@@ -264,11 +266,11 @@ fun AudioMetadataDialog(
                             Id3TagWriter.writeMp3Tags(file, updated, artworkAction)
                                 .onSuccess {
                                     onSaved(filePath)
-                                    onNotify(context.getString(R.string.audio_tags_saved))
+                                    onNotify(resources.getString(R.string.audio_tags_saved))
                                     onDismiss()
                                 }
                                 .onFailure { err ->
-                                    onNotify(err.message ?: context.getString(R.string.audio_tags_save_error))
+                                    onNotify(err.message ?: resources.getString(R.string.audio_tags_save_error))
                                 }
                             isSaving = false
                         }

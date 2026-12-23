@@ -119,6 +119,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -246,6 +247,7 @@ fun VideoPlayerScreen(
     onNotify: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiScope = rememberCoroutineScope()
@@ -548,9 +550,9 @@ fun VideoPlayerScreen(
                     visualStatus = visualStatus.copy(
                         effectiveEnabled = false,
                         fallbackActive = true,
-                        limitationReason = context.getString(R.string.video_visual_status_fallback)
+                        limitationReason = resources.getString(R.string.video_visual_status_fallback)
                     )
-                    onNotify(context.getString(R.string.video_visual_status_fallback))
+                    onNotify(resources.getString(R.string.video_visual_status_fallback))
                     exoPlayer.seekTo(resumeAt)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
@@ -873,7 +875,7 @@ fun VideoPlayerScreen(
                                     val nextB = (startBrightness - totalDy / (h * 0.85f)).coerceIn(0.05f, 1.0f)
                                     lp.screenBrightness = nextB
                                     win.attributes = lp
-                                    showHud("${context.getString(R.string.video_hud_brightness)} ${(nextB * 100).toInt()}%")
+                                    showHud("${resources.getString(R.string.video_hud_brightness)} ${(nextB * 100).toInt()}%")
                                     change.consume()
                                 }
                             }
@@ -883,7 +885,7 @@ fun VideoPlayerScreen(
                                     currentVolAccum = (currentVolAccum + deltaVol).coerceIn(0f, maxVol.toFloat())
                                     val volInt = currentVolAccum.toInt()
                                     am.setStreamVolume(AudioManager.STREAM_MUSIC, volInt, 0)
-                                    showHud("${context.getString(R.string.video_hud_volume)} ${(volInt * 100 / maxVol)}%")
+                                    showHud("${resources.getString(R.string.video_hud_volume)} ${(volInt * 100 / maxVol)}%")
                                     change.consume()
                                 }
                             }
@@ -1304,7 +1306,7 @@ fun VideoPlayerScreen(
                 ) {
                     Text(FileTypeClassifier.formatDuration(positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { controlsLocked = true; showHud(context.getString(R.string.video_controls_locked)) }) {
+                        IconButton(onClick = { controlsLocked = true; showHud(resources.getString(R.string.video_controls_locked)) }) {
                             Icon(Icons.Filled.LockOpen, contentDescription = stringResource(R.string.video_lock_controls), tint = Color.White)
                         }
                         if (effectiveQueue.size > 1) {

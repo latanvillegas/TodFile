@@ -540,7 +540,7 @@ fun VideoTechInfoDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 TechRow(stringResource(R.string.label_name), displayName)
-                if (fileSizeBytes > 0L) TechRow(stringResource(R.string.label_size), FileTypeClassifier.formatSize(fileSizeBytes))
+                if (fileSizeBytes > 0L) TechRow(stringResource(R.string.label_size), FileTypeClassifier.formatBytes(fileSizeBytes))
                 TechRow(stringResource(R.string.video_info_resolution), resolution)
                 TechRow(stringResource(R.string.video_info_video_codec), videoCodec)
                 TechRow(stringResource(R.string.video_info_audio_codec), audioCodec)

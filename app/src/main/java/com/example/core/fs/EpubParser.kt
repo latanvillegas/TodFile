@@ -139,7 +139,10 @@ object EpubParser {
         for (p in parts) {
             when (p) {
                 "", "." -> continue
-                ".." -> if (out.isNotEmpty()) out.removeLast()
+                ".." -> {
+                    if (out.isEmpty()) return ""
+                    out.removeLast()
+                }
                 else -> out.addLast(p)
             }
         }
@@ -279,6 +282,8 @@ object EpubParser {
     private fun newSafeParser(xml: String): XmlPullParser {
         val factory = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = true
+            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
@@ -359,6 +364,8 @@ object OfficePreviewHelper {
         val limited = BoundedInputStream(stream, MAX_XML_ENTRY_BYTES.toLong())
         val factory = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = true
+            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }

@@ -44,6 +44,7 @@ class AudioEffectsController(private val scope: AudioDspScope) {
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var equalizerFallback: Equalizer? = null
     private var attachedSessionId: Int = 0
+    private var attachedChannelCount: Int = 0
     private var currentChannelCount: Int = 2
     private var currentEngineType: AudioDspEngineType = AudioDspEngineType.NONE
     private var originalOffloadPreferences: AudioOffloadPreferences? = null
@@ -151,7 +152,8 @@ class AudioEffectsController(private val scope: AudioDspScope) {
         }
 
         val needsRebind = attachedSessionId != audioSessionId ||
-            (currentEngineType == AudioDspEngineType.DYNAMICS_PROCESSING && dynamicsProcessing == null) ||
+            (currentEngineType == AudioDspEngineType.DYNAMICS_PROCESSING &&
+                (dynamicsProcessing == null || attachedChannelCount != safeChannels)) ||
             (currentEngineType == AudioDspEngineType.EQUALIZER_FALLBACK && equalizerFallback == null) ||
             currentEngineType == AudioDspEngineType.NONE ||
             currentEngineType == AudioDspEngineType.FAILED
@@ -207,6 +209,7 @@ class AudioEffectsController(private val scope: AudioDspScope) {
             dp.enabled = true
             dynamicsProcessing = dp
             attachedSessionId = sessionId
+            attachedChannelCount = channelCount
             currentEngineType = AudioDspEngineType.DYNAMICS_PROCESSING
         }.isSuccess
     }
@@ -239,7 +242,7 @@ class AudioEffectsController(private val scope: AudioDspScope) {
                     ch == 1 && profile.balance < -0.02f -> attenuationDbForBalance(-profile.balance)
                     else -> 0f
                 }
-                dp.setInputGainByChannelIndex(ch, (baseInputGainDb + chAttenDb).coerceIn(-48f, 6f))
+                dp.setInputGainbyChannel(ch, (baseInputGainDb + chAttenDb).coerceIn(-48f, 6f))
             }
 
             // Pre-EQ (10 bands adapted to playable spectrum)
@@ -433,6 +436,7 @@ class AudioEffectsController(private val scope: AudioDspScope) {
         runCatching { equalizerFallback?.release() }
         equalizerFallback = null
         attachedSessionId = 0
+        attachedChannelCount = 0
         currentEngineType = AudioDspEngineType.NONE
     }
 

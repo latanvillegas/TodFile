@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -489,6 +490,7 @@ fun CompareScreen(
     recentPaths: List<String> = emptyList()
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
     val leftFile = remember(leftPath) { File(leftPath) }
@@ -527,7 +529,7 @@ fun CompareScreen(
     fun startCompare() {
         val rightFile = File(rightInput.trim())
         if (!rightFile.exists()) {
-            errorMsg = context.getString(R.string.err_not_found)
+            errorMsg = resources.getString(R.string.err_not_found)
             return
         }
         compareJob?.cancel()
@@ -552,7 +554,7 @@ fun CompareScreen(
                     }
                     .onFailure { errorMsg = FileOpErrorMapper.toMessage(context, it) }
             } else {
-                errorMsg = context.getString(R.string.compare_type_mismatch)
+                errorMsg = resources.getString(R.string.compare_type_mismatch)
             }
             isRunning = false
         }

@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,6 +108,7 @@ fun PdfViewerScreen(
     onToggleBookmark: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val isContentUri = path.startsWith("content://")
     val displayName = remember(path) {
@@ -574,7 +576,7 @@ fun PdfViewerScreen(
                                                 holder.second.openPage(i).use { p ->
                                                     val method = p.javaClass.getMethod("searchText", String::class.java)
                                                     val res = method.invoke(p, needle) as? List<*>
-                                                    !res.isNullOrEmpty()
+                                                    res != null && res.isNotEmpty()
                                                 }
                                             }.getOrDefault(false)
                                             if (hit) add(i)
@@ -584,9 +586,9 @@ fun PdfViewerScreen(
                                 withContext(Dispatchers.Main) {
                                     searchResults = matches
                                     searchMessage = if (matches.isEmpty()) {
-                                        context.getString(R.string.pdf_search_no_results)
+                                        resources.getString(R.string.pdf_search_no_results)
                                     } else {
-                                        context.resources.getQuantityString(R.plurals.pdf_search_matches, matches.size, matches.size)
+                                        resources.getQuantityString(R.plurals.pdf_search_matches, matches.size, matches.size)
                                     }
                                 }
                             }

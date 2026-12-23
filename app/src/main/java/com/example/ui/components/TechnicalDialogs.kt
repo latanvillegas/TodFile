@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +69,7 @@ import com.example.core.fs.ChecksumResult
 import com.example.core.fs.ConflictAction
 import com.example.core.fs.ExtendedTarCompression
 import com.example.core.fs.StorageVolumeInfo
-import com.example.core.fs.TarContainer
+import com.example.core.fs.TarUtils
 import com.example.core.fs.ZipCompressionLevel
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalTodFilesColors
@@ -86,9 +87,9 @@ enum class ArchiveOutputFormat(val label: String, val extension: String) {
     TAR_BZ2("TAR.BZ2", ".tar.bz2"),
     TAR_XZ("TAR.XZ", ".tar.xz");
 
-    fun toTarContainer(): TarContainer? = when (this) {
-        TAR -> TarContainer.TAR
-        TAR_GZ -> TarContainer.TAR_GZ
+    fun toTarContainer(): TarUtils.OutputContainer? = when (this) {
+        TAR -> TarUtils.OutputContainer.TAR
+        TAR_GZ -> TarUtils.OutputContainer.TAR_GZ
         else -> null
     }
 
@@ -383,6 +384,7 @@ fun ChecksumsDialog(
     recentPaths: List<String> = emptyList()
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
 
@@ -420,7 +422,7 @@ fun ChecksumsDialog(
                                     compareInput = match.expectedHex
                                     loadedChecksumMsg = "${match.relativeName} (${match.expectedHex.take(12)}…)"
                                 } else {
-                                    loadedChecksumMsg = context.getString(R.string.checksum_file_empty)
+                                    loadedChecksumMsg = resources.getString(R.string.checksum_file_empty)
                                 }
                             }
                             .onFailure { loadedChecksumMsg = it.message }
@@ -632,7 +634,7 @@ fun ChecksumsDialog(
                                             compareInput = match.expectedHex
                                             loadedChecksumMsg = "${match.relativeName} (${match.expectedHex.take(12)}…)"
                                         } else {
-                                            loadedChecksumMsg = context.getString(R.string.checksum_file_empty)
+                                            loadedChecksumMsg = resources.getString(R.string.checksum_file_empty)
                                         }
                                     }
                                     .onFailure { loadedChecksumMsg = it.message }

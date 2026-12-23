@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,7 @@ fun AudioDspDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
 
     var draft by remember(scope) { mutableStateOf(profile.normalized(scope)) }
@@ -571,7 +573,7 @@ fun AudioDspDialog(
                             isVideo = scope == AudioDspScope.VIDEO
                         )
                         if (!launched) {
-                            onNotify(context.getString(R.string.dsp_system_panel_unavailable))
+                            onNotify(resources.getString(R.string.dsp_system_panel_unavailable))
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

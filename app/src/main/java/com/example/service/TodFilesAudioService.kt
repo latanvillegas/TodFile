@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
@@ -327,7 +328,7 @@ class TodFilesAudioService : MediaSessionService() {
             args: Bundle
         ): ListenableFuture<SessionResult> {
             if (!isOwnAppController(controller)) {
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
                 CMD_RELOAD_MUSIC_DSP -> {
@@ -354,7 +355,7 @@ class TodFilesAudioService : MediaSessionService() {
                 CMD_QUERY_MEDIA_EXT -> {
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
                 }
-                else -> Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                else -> Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
         }
     }

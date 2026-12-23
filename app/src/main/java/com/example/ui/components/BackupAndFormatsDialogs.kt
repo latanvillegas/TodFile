@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +63,7 @@ fun PreferencesBackupDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
 
@@ -82,8 +84,8 @@ fun PreferencesBackupDialog(
                     BackupExportOptions(includeHistory, includeBookmarks, includePlaylists)
                 )
                 PreferencesBackupManager.writeBackupToUri(context, uri, json)
-                    .onSuccess { onNotify(context.getString(R.string.backup_export_done)) }
-                    .onFailure { onNotify(context.getString(R.string.backup_export_error)) }
+                    .onSuccess { onNotify(resources.getString(R.string.backup_export_done)) }
+                    .onFailure { onNotify(resources.getString(R.string.backup_export_error)) }
             }
         }
     }
@@ -201,9 +203,9 @@ fun PreferencesBackupDialog(
                                             .onSuccess {
                                                 onApplySnapshot(it)
                                                 pendingPreview = null
-                                                onNotify(context.getString(R.string.backup_import_done))
+                                                onNotify(resources.getString(R.string.backup_import_done))
                                             }
-                                            .onFailure { onNotify(context.getString(R.string.backup_import_error)) }
+                                            .onFailure { onNotify(resources.getString(R.string.backup_import_error)) }
                                     }
                                 ) {
                                     Text(stringResource(R.string.backup_mode_merge))
@@ -214,9 +216,9 @@ fun PreferencesBackupDialog(
                                             .onSuccess {
                                                 onApplySnapshot(it)
                                                 pendingPreview = null
-                                                onNotify(context.getString(R.string.backup_import_done))
+                                                onNotify(resources.getString(R.string.backup_import_done))
                                             }
-                                            .onFailure { onNotify(context.getString(R.string.backup_import_error)) }
+                                            .onFailure { onNotify(resources.getString(R.string.backup_import_error)) }
                                     }
                                 ) {
                                     Text(stringResource(R.string.backup_mode_replace))
@@ -278,7 +280,7 @@ fun PreferencesBackupDialog(
                     onClick = {
                         onResetCategory(target)
                         confirmReset = null
-                        onNotify(context.getString(R.string.backup_reset_done))
+                        onNotify(resources.getString(R.string.backup_reset_done))
                     }
                 ) {
                     Text(stringResource(R.string.action_reset), color = MaterialTheme.colorScheme.error)
