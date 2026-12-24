@@ -30,6 +30,13 @@
         android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
 
+    <!-- Android 11+ package visibility strictly to resolve system SAF document picker safely -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TodFilesApplication"
         android:allowBackup="false"

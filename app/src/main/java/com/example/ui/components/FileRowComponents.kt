@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -164,6 +166,12 @@ fun FileIconOrThumbnail(
                 .clip(squircle)
                 .border(1.dp, LocalTodFilesColors.current.border, squircle)
         )
+    } else if (item.kind == FileKind.AUDIO) {
+        AudioVinylPlaceholder(
+            accentColor = tint,
+            size = size,
+            modifier = modifier
+        )
     } else {
         HyperOsSquircleBadge(
             icon = icon,
@@ -217,6 +225,11 @@ private fun FilePreviewSurface(
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else if (item.kind == FileKind.AUDIO) {
+            AudioVinylPlaceholder(
+                accentColor = tint,
+                size = iconSize
             )
         } else {
             HyperOsSquircleBadge(
@@ -698,6 +711,7 @@ fun MiniAudioPlayerBar(
     onNext: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    onPrevious: () -> Unit = {},
     onRegisterProgressConsumer: () -> Unit = {},
     onUnregisterProgressConsumer: () -> Unit = {}
 ) {
@@ -713,9 +727,7 @@ fun MiniAudioPlayerBar(
         val targetKey = audio.artworkKey
         val bytes = audio.artworkBytes
         val loaded = if (bytes != null && bytes.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-            }
+            MediaThumbnailLoader.decodeArtworkBytes(bytes, targetKey, reqSizePx = 128)
         } else {
             targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 128) }
         }
@@ -763,16 +775,31 @@ fun MiniAudioPlayerBar(
                             .clip(RoundedCornerShape(12.dp))
                     )
                 } else {
-                    HyperOsSquircleBadge(
-                        icon = Icons.Filled.AudioFile,
-                        color = animatedAccent,
-                        contentDescription = null,
-                        size = 42.dp,
-                        solidFill = true
+                    AudioVinylPlaceholder(
+                        accentColor = animatedAccent,
+                        size = 42.dp
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                var swipeAccum by remember(audio.currentPath) { mutableStateOf(0f) }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(audio.currentPath, onNext, onPrevious) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { swipeAccum = 0f },
+                                onHorizontalDrag = { _, dragAmount -> swipeAccum += dragAmount },
+                                onDragEnd = {
+                                    when {
+                                        swipeAccum <= -72f -> onNext()
+                                        swipeAccum >= 72f -> onPrevious()
+                                    }
+                                    swipeAccum = 0f
+                                },
+                                onDragCancel = { swipeAccum = 0f }
+                            )
+                        }
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         EncoreEqualizerBars(
                             color = animatedAccent,

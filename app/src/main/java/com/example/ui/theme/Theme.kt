@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -29,7 +30,14 @@ data class TodFilesExtendedColors(
     val border: Color,
     val pressed: Color,
     val mutedText: Color,
-    val isAmoledDark: Boolean
+    val isAmoledDark: Boolean,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val isPaperTheme: Boolean = false,
+    val cardSurface: Color = TodFilesColors.HomeCardLight,
+    val cardBorder: Color = TodFilesColors.HomeCardLightBorder,
+    val pillSurface: Color = TodFilesColors.HomePillLight,
+    val pillBorder: Color = TodFilesColors.HomePillLightBorder,
+    val progressTrack: Color = TodFilesColors.HomeProgressTrackLight
 )
 
 /**
@@ -122,6 +130,242 @@ private val PureAmoledDarkColorScheme = darkColorScheme(
     onError = TodFilesColors.PureBlack
 )
 
+private fun buildPaperLightScheme(
+    bg: Color,
+    surface: Color,
+    ink: Color,
+    muted: Color,
+    accent: Color,
+    border: Color,
+    pressed: Color
+): ColorScheme = lightColorScheme(
+    primary = accent,
+    onPrimary = Color(0xFFFFFDF8),
+    primaryContainer = accent.copy(alpha = 0.16f),
+    onPrimaryContainer = ink,
+    secondary = accent,
+    onSecondary = Color(0xFFFFFDF8),
+    background = bg,
+    onBackground = ink,
+    surface = surface,
+    onSurface = ink,
+    surfaceVariant = pressed,
+    onSurfaceVariant = muted,
+    surfaceContainer = surface,
+    surfaceContainerLowest = bg,
+    surfaceContainerLow = surface,
+    surfaceContainerHigh = surface,
+    surfaceContainerHighest = pressed,
+    surfaceTint = Color.Transparent,
+    outline = border,
+    outlineVariant = border,
+    error = Color(0xFFB42318),
+    onError = Color(0xFFFFFDF8)
+)
+
+private val PaperCharcoalColorScheme = darkColorScheme(
+    primary = TodFilesColors.PaperCharcoalAccent,
+    onPrimary = TodFilesColors.PaperCharcoalBg,
+    primaryContainer = TodFilesColors.PaperCharcoalAccent.copy(alpha = 0.22f),
+    onPrimaryContainer = TodFilesColors.PaperCharcoalInk,
+    secondary = TodFilesColors.PaperCharcoalAccent,
+    onSecondary = TodFilesColors.PaperCharcoalBg,
+    background = TodFilesColors.PaperCharcoalBg,
+    onBackground = TodFilesColors.PaperCharcoalInk,
+    surface = TodFilesColors.PaperCharcoalSurface,
+    onSurface = TodFilesColors.PaperCharcoalInk,
+    surfaceVariant = TodFilesColors.PaperCharcoalPressed,
+    onSurfaceVariant = TodFilesColors.PaperCharcoalMuted,
+    surfaceContainer = TodFilesColors.PaperCharcoalSurface,
+    surfaceContainerLowest = TodFilesColors.PaperCharcoalBg,
+    surfaceContainerLow = TodFilesColors.PaperCharcoalSurface,
+    surfaceContainerHigh = TodFilesColors.PaperCharcoalSurface,
+    surfaceContainerHighest = TodFilesColors.PaperCharcoalPressed,
+    surfaceTint = Color.Transparent,
+    outline = TodFilesColors.PaperCharcoalBorder,
+    outlineVariant = TodFilesColors.PaperCharcoalBorder,
+    error = Color(0xFFE57368),
+    onError = TodFilesColors.PaperCharcoalBg
+)
+
+private data class ResolvedThemeBundle(
+    val colorScheme: ColorScheme,
+    val extended: TodFilesExtendedColors,
+    val useDarkSystemBars: Boolean
+)
+
+private fun resolveThemeBundle(themeMode: ThemeMode, systemDark: Boolean): ResolvedThemeBundle = when (themeMode) {
+    ThemeMode.SYSTEM -> if (systemDark) resolveThemeBundle(ThemeMode.DARK_AMOLED, true)
+    else resolveThemeBundle(ThemeMode.LIGHT, false)
+
+    ThemeMode.LIGHT -> ResolvedThemeBundle(
+        colorScheme = PureLightColorScheme,
+        extended = TodFilesExtendedColors(
+            border = TodFilesColors.LightBorder,
+            pressed = TodFilesColors.LightPressed,
+            mutedText = TodFilesColors.LightOnSurfaceMuted,
+            isAmoledDark = false,
+            themeMode = ThemeMode.LIGHT,
+            isPaperTheme = false,
+            cardSurface = TodFilesColors.HomeCardLight,
+            cardBorder = TodFilesColors.HomeCardLightBorder,
+            pillSurface = TodFilesColors.HomePillLight,
+            pillBorder = TodFilesColors.HomePillLightBorder,
+            progressTrack = TodFilesColors.HomeProgressTrackLight
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.DARK_AMOLED -> ResolvedThemeBundle(
+        colorScheme = PureAmoledDarkColorScheme,
+        extended = TodFilesExtendedColors(
+            border = TodFilesColors.DarkBorder,
+            pressed = TodFilesColors.DarkPressed,
+            mutedText = TodFilesColors.DarkOnSurfaceMuted,
+            isAmoledDark = true,
+            themeMode = ThemeMode.DARK_AMOLED,
+            isPaperTheme = false,
+            cardSurface = TodFilesColors.HomeCardDark,
+            cardBorder = TodFilesColors.HomeCardDarkBorder,
+            pillSurface = TodFilesColors.HomePillDark,
+            pillBorder = TodFilesColors.HomePillDarkBorder,
+            progressTrack = TodFilesColors.HomeProgressTrackDark
+        ),
+        useDarkSystemBars = true
+    )
+
+    ThemeMode.PAPER_SEPIA -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperSepiaBg, TodFilesColors.PaperSepiaSurface, TodFilesColors.PaperSepiaInk,
+            TodFilesColors.PaperSepiaMuted, TodFilesColors.PaperSepiaAccent, TodFilesColors.PaperSepiaBorder, TodFilesColors.PaperSepiaPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperSepiaBorder, pressed = TodFilesColors.PaperSepiaPressed,
+            mutedText = TodFilesColors.PaperSepiaMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperSepiaSurface, cardBorder = TodFilesColors.PaperSepiaBorder,
+            pillSurface = TodFilesColors.PaperSepiaBg, pillBorder = TodFilesColors.PaperSepiaBorder,
+            progressTrack = TodFilesColors.PaperSepiaPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_BOOK -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperBookBg, TodFilesColors.PaperBookSurface, TodFilesColors.PaperBookInk,
+            TodFilesColors.PaperBookMuted, TodFilesColors.PaperBookAccent, TodFilesColors.PaperBookBorder, TodFilesColors.PaperBookPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperBookBorder, pressed = TodFilesColors.PaperBookPressed,
+            mutedText = TodFilesColors.PaperBookMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperBookSurface, cardBorder = TodFilesColors.PaperBookBorder,
+            pillSurface = TodFilesColors.PaperBookBg, pillBorder = TodFilesColors.PaperBookBorder,
+            progressTrack = TodFilesColors.PaperBookPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_KRAFT -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperKraftBg, TodFilesColors.PaperKraftSurface, TodFilesColors.PaperKraftInk,
+            TodFilesColors.PaperKraftMuted, TodFilesColors.PaperKraftAccent, TodFilesColors.PaperKraftBorder, TodFilesColors.PaperKraftPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperKraftBorder, pressed = TodFilesColors.PaperKraftPressed,
+            mutedText = TodFilesColors.PaperKraftMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperKraftSurface, cardBorder = TodFilesColors.PaperKraftBorder,
+            pillSurface = TodFilesColors.PaperKraftBg, pillBorder = TodFilesColors.PaperKraftBorder,
+            progressTrack = TodFilesColors.PaperKraftPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_LAID -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperLaidBg, TodFilesColors.PaperLaidSurface, TodFilesColors.PaperLaidInk,
+            TodFilesColors.PaperLaidMuted, TodFilesColors.PaperLaidAccent, TodFilesColors.PaperLaidBorder, TodFilesColors.PaperLaidPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperLaidBorder, pressed = TodFilesColors.PaperLaidPressed,
+            mutedText = TodFilesColors.PaperLaidMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperLaidSurface, cardBorder = TodFilesColors.PaperLaidBorder,
+            pillSurface = TodFilesColors.PaperLaidBg, pillBorder = TodFilesColors.PaperLaidBorder,
+            progressTrack = TodFilesColors.PaperLaidPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_CHARCOAL -> ResolvedThemeBundle(
+        PaperCharcoalColorScheme,
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperCharcoalBorder, pressed = TodFilesColors.PaperCharcoalPressed,
+            mutedText = TodFilesColors.PaperCharcoalMuted, isAmoledDark = true, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperCharcoalSurface, cardBorder = TodFilesColors.PaperCharcoalBorder,
+            pillSurface = TodFilesColors.PaperCharcoalPressed, pillBorder = TodFilesColors.PaperCharcoalBorder,
+            progressTrack = TodFilesColors.PaperCharcoalPressed
+        ),
+        useDarkSystemBars = true
+    )
+
+    ThemeMode.PAPER_IVORY -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperIvoryBg, TodFilesColors.PaperIvorySurface, TodFilesColors.PaperIvoryInk,
+            TodFilesColors.PaperIvoryMuted, TodFilesColors.PaperIvoryAccent, TodFilesColors.PaperIvoryBorder, TodFilesColors.PaperIvoryPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperIvoryBorder, pressed = TodFilesColors.PaperIvoryPressed,
+            mutedText = TodFilesColors.PaperIvoryMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperIvorySurface, cardBorder = TodFilesColors.PaperIvoryBorder,
+            pillSurface = TodFilesColors.PaperIvoryBg, pillBorder = TodFilesColors.PaperIvoryBorder,
+            progressTrack = TodFilesColors.PaperIvoryPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_MINERAL -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperMineralBg, TodFilesColors.PaperMineralSurface, TodFilesColors.PaperMineralInk,
+            TodFilesColors.PaperMineralMuted, TodFilesColors.PaperMineralAccent, TodFilesColors.PaperMineralBorder, TodFilesColors.PaperMineralPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperMineralBorder, pressed = TodFilesColors.PaperMineralPressed,
+            mutedText = TodFilesColors.PaperMineralMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperMineralSurface, cardBorder = TodFilesColors.PaperMineralBorder,
+            pillSurface = TodFilesColors.PaperMineralBg, pillBorder = TodFilesColors.PaperMineralBorder,
+            progressTrack = TodFilesColors.PaperMineralPressed
+        ),
+        useDarkSystemBars = false
+    )
+
+    ThemeMode.PAPER_RECYCLED -> ResolvedThemeBundle(
+        buildPaperLightScheme(
+            TodFilesColors.PaperRecycledBg, TodFilesColors.PaperRecycledSurface, TodFilesColors.PaperRecycledInk,
+            TodFilesColors.PaperRecycledMuted, TodFilesColors.PaperRecycledAccent, TodFilesColors.PaperRecycledBorder, TodFilesColors.PaperRecycledPressed
+        ),
+        TodFilesExtendedColors(
+            border = TodFilesColors.PaperRecycledBorder, pressed = TodFilesColors.PaperRecycledPressed,
+            mutedText = TodFilesColors.PaperRecycledMuted, isAmoledDark = false, themeMode = themeMode,
+            isPaperTheme = true, cardSurface = TodFilesColors.PaperRecycledSurface, cardBorder = TodFilesColors.PaperRecycledBorder,
+            pillSurface = TodFilesColors.PaperRecycledBg, pillBorder = TodFilesColors.PaperRecycledBorder,
+            progressTrack = TodFilesColors.PaperRecycledPressed
+        ),
+        useDarkSystemBars = false
+    )
+}
+
+fun themePreviewSwatches(mode: ThemeMode): Pair<Color, Color> = when (mode) {
+    ThemeMode.SYSTEM -> TodFilesColors.PureWhite to TodFilesColors.ElectricBlue
+    ThemeMode.LIGHT -> TodFilesColors.PureWhite to TodFilesColors.ElectricBlue
+    ThemeMode.DARK_AMOLED -> TodFilesColors.PureBlack to TodFilesColors.ElectricBlueDark
+    ThemeMode.PAPER_SEPIA -> TodFilesColors.PaperSepiaBg to TodFilesColors.PaperSepiaAccent
+    ThemeMode.PAPER_BOOK -> TodFilesColors.PaperBookBg to TodFilesColors.PaperBookAccent
+    ThemeMode.PAPER_KRAFT -> TodFilesColors.PaperKraftBg to TodFilesColors.PaperKraftAccent
+    ThemeMode.PAPER_LAID -> TodFilesColors.PaperLaidBg to TodFilesColors.PaperLaidAccent
+    ThemeMode.PAPER_CHARCOAL -> TodFilesColors.PaperCharcoalBg to TodFilesColors.PaperCharcoalAccent
+    ThemeMode.PAPER_IVORY -> TodFilesColors.PaperIvoryBg to TodFilesColors.PaperIvoryAccent
+    ThemeMode.PAPER_MINERAL -> TodFilesColors.PaperMineralBg to TodFilesColors.PaperMineralAccent
+    ThemeMode.PAPER_RECYCLED -> TodFilesColors.PaperRecycledBg to TodFilesColors.PaperRecycledAccent
+}
+
 private val TodFilesShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -135,28 +379,10 @@ fun TodFilesTheme(
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val useDark = when (themeMode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK_AMOLED -> true
-    }
-
-    val colorScheme = if (useDark) PureAmoledDarkColorScheme else PureLightColorScheme
-    val extended = if (useDark) {
-        TodFilesExtendedColors(
-            border = TodFilesColors.DarkBorder,
-            pressed = TodFilesColors.DarkPressed,
-            mutedText = TodFilesColors.DarkOnSurfaceMuted,
-            isAmoledDark = true
-        )
-    } else {
-        TodFilesExtendedColors(
-            border = TodFilesColors.LightBorder,
-            pressed = TodFilesColors.LightPressed,
-            mutedText = TodFilesColors.LightOnSurfaceMuted,
-            isAmoledDark = false
-        )
-    }
+    val bundle = resolveThemeBundle(themeMode, systemDark)
+    val colorScheme = bundle.colorScheme
+    val extended = bundle.extended
+    val useDark = bundle.useDarkSystemBars
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -164,7 +390,7 @@ fun TodFilesTheme(
             val activity = view.context as? Activity
             val window = activity?.window
             if (window != null) {
-                val bgArgb = (if (useDark) TodFilesColors.PureBlack else TodFilesColors.PureWhite).toArgb()
+                val bgArgb = colorScheme.background.toArgb()
                 if (activity is ComponentActivity) {
                     val barStyle = if (useDark) {
                         SystemBarStyle.dark(bgArgb)

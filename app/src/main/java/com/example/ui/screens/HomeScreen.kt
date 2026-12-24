@@ -68,6 +68,7 @@ import com.example.ui.components.HomeStorageHeroCard
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
+import com.example.ui.theme.paperSurface
 import com.example.viewmodel.BrowserUiState
 import java.io.File
 
@@ -430,6 +431,7 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         // Reference Top Bar: ≡ | TodFiles | 🔍 | ⋮
         Row(
@@ -500,13 +502,20 @@ fun HomeScreen(
                         text = {
                             Text(
                                 stringResource(
-                                    if (ext.isAmoledDark) R.string.theme_light else R.string.theme_amoled
+                                    if (ext.isAmoledDark && !ext.isPaperTheme) R.string.theme_light
+                                    else if (ext.isPaperTheme) R.string.theme_amoled
+                                    else R.string.theme_amoled
                                 )
                             )
                         },
                         onClick = {
                             menuExpanded = false
-                            onToggleTheme(if (ext.isAmoledDark) ThemeMode.LIGHT else ThemeMode.DARK_AMOLED)
+                            val next = when {
+                                ext.isPaperTheme -> if (ext.isAmoledDark) ThemeMode.LIGHT else ThemeMode.DARK_AMOLED
+                                ext.isAmoledDark -> ThemeMode.LIGHT
+                                else -> ThemeMode.DARK_AMOLED
+                            }
+                            onToggleTheme(next)
                         }
                     )
                     DropdownMenuItem(

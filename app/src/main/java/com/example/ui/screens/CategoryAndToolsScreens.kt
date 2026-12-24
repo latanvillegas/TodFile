@@ -129,10 +129,65 @@ import com.example.ui.components.HyperOsSquircleBadge
 import com.example.ui.components.PackageBadgeRow
 import com.example.ui.components.viewModeIcon
 import com.example.ui.components.viewModeLabelRes
+import android.media.MediaMetadataRetriever
+import android.util.LruCache
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlaylistAdd
+import com.example.core.fs.AudioTrackMeta
+import com.example.core.fs.LocalPlaylist
+import com.example.core.fs.MusicLibraryTab
+import com.example.core.fs.MusicSortOption
+import com.example.core.fs.SmartPlaylistEngine
+import com.example.core.fs.SmartPlaylistId
+import com.example.data.SafTreeStatus
+import com.example.ui.components.AudioVinylPlaceholder
+import com.example.ui.components.PlaylistDialog
+import com.example.ui.components.pinchToZoomViewMode
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
+import com.example.ui.theme.paperSurface
+import com.example.ui.theme.themePreviewSwatches
 import com.example.viewmodel.BrowserUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+
+/**
+ * Bounded in-memory LRU cache for extracted audio metadata keyed by path, size, and mtime.
+ * Trimmed automatically on onTrimMemory and invalidated on tag/artwork edits.
+ */
+object AudioMetadataCache {
+    private const val MAX_ENTRIES = 5000
+    private val cache = LruCache<String, AudioTrackMeta>(MAX_ENTRIES)
+
+    fun keyFor(item: FileItem): String = "${item.path}|${item.sizeBytes}|${item.lastModifiedMs}"
+
+    fun get(item: FileItem): AudioTrackMeta? = cache.get(keyFor(item))
+
+    fun put(item: FileItem, meta: AudioTrackMeta) {
+        cache.put(keyFor(item), meta)
+    }
+
+    fun invalidatePath(path: String) {
+        val prefix = "$path|"
+        cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
+    }
+
+    fun trimToHalf() {
+        cache.trimToSize((MAX_ENTRIES / 2).coerceAtLeast(100))
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
 
 @Composable
 private fun SimpleTopBar(
@@ -176,18 +231,142 @@ fun CategoryScreen(
     onUpdateDisplaySettings: (DisplaySettings, String?) -> Unit,
     onResetDisplaySettings: (String?) -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    favoriteAudioPaths: Set<String> = emptySet(),
+    audioPlayHistory: List<String> = emptyList(),
+    audioPlayCounts: Map<String, Int> = emptyMap(),
+    hasSavedAudioQueue: Boolean = false,
+    onRestoreLastQueue: () -> Unit = {},
+    playlists: List<LocalPlaylist> = emptyList(),
+    onSavePlaylists: (List<LocalPlaylist>) -> Unit = {},
+    onPlayQueue: (List<String>, Int) -> Unit = { _, _ -> },
+    onToggleFavoriteAudio: (String) -> Unit = {},
+    onPlayNext: (String) -> Unit = {},
+    onAddToQueue: (String) -> Unit = {},
+    onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
-    val display = userPrefs.displaySettings
+    var livePinchDisplay by remember { mutableStateOf<DisplaySettings?>(null) }
+    val display = livePinchDisplay ?: userPrefs.displaySettings
     val spacingDp = DisplayLayoutMath.effectiveSpacingDp(display).dp
+
+    // Audio Library state (used strictly when category == MediaCategory.AUDIO)
+    var audioTab by remember(category) { mutableStateOf(MusicLibraryTab.SONGS) }
+    var audioSort by remember(category) { mutableStateOf(MusicSortOption.TITLE) }
+    var showAudioSortMenu by remember { mutableStateOf(false) }
+    var selectedAudioGroup by remember(category, audioTab) { mutableStateOf<String?>(null) }
+    var showPlaylistDialog by remember { mutableStateOf(false) }
+    var pendingPlaylistTrack by remember { mutableStateOf<String?>(null) }
+    var audioMetaMap by remember(category) { mutableStateOf<Map<String, AudioTrackMeta>>(emptyMap()) }
+    var audioMetaLoading by remember(category) { mutableStateOf(false) }
+    var audioMetaIndexedCount by remember(category) { mutableIntStateOf(0) }
+    var audioMetaTotalCount by remember(category) { mutableIntStateOf(0) }
+
+    val unknownGroupLabel = stringResource(R.string.audio_unknown_group)
+
+    LaunchedEffect(category, audioTab, audioSort, searching, uiState.categoryItems) {
+        val needsMetadata = category == MediaCategory.AUDIO && (
+            searching ||
+                audioTab == MusicLibraryTab.ALBUMS ||
+                audioTab == MusicLibraryTab.ARTISTS ||
+                audioTab == MusicLibraryTab.GENRES ||
+                audioSort == MusicSortOption.ARTIST ||
+                audioSort == MusicSortOption.ALBUM
+            )
+        if (!needsMetadata) return@LaunchedEffect
+
+        val allAudio = uiState.categoryItems
+        if (allAudio.isEmpty()) return@LaunchedEffect
+
+        // Fast-path: hydrate already-cached entries immediately without blocking UI
+        val cachedHits = LinkedHashMap<String, AudioTrackMeta>()
+        val missing = ArrayList<FileItem>()
+        for (item in allAudio) {
+            if (item.path in audioMetaMap) continue
+            val cached = AudioMetadataCache.get(item)
+            if (cached != null) {
+                cachedHits[item.path] = cached
+            } else {
+                missing.add(item)
+            }
+        }
+        if (cachedHits.isNotEmpty()) {
+            audioMetaMap = audioMetaMap + cachedHits
+        }
+        if (missing.isEmpty()) {
+            audioMetaLoading = false
+            audioMetaIndexedCount = allAudio.size
+            audioMetaTotalCount = allAudio.size
+            return@LaunchedEffect
+        }
+
+        // Incremental chunked loading across the full library (zero permanent 400-track exclusion)
+        val batchSize = 64
+        audioMetaLoading = true
+        audioMetaTotalCount = allAudio.size
+        audioMetaIndexedCount = allAudio.size - missing.size
+        val ctx = currentCoroutineContext()
+        try {
+            var offset = 0
+            while (offset < missing.size) {
+                ctx.ensureActive()
+                val end = minOf(offset + batchSize, missing.size)
+                val chunk = missing.subList(offset, end)
+                val chunkLoaded = withContext(Dispatchers.IO) {
+                    val out = LinkedHashMap<String, AudioTrackMeta>(chunk.size)
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        for (item in chunk) {
+                            coroutineContext.ensureActive()
+                            val f = File(item.path)
+                            val meta = runCatching {
+                                mmr.setDataSource(item.path)
+                                AudioTrackMeta(
+                                    path = item.path,
+                                    title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                                        ?.takeIf { it.isNotBlank() } ?: f.nameWithoutExtension,
+                                    artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty().trim(),
+                                    album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim(),
+                                    genre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty().trim(),
+                                    folderPath = f.parent.orEmpty(),
+                                    folderName = f.parentFile?.name.orEmpty(),
+                                    sizeBytes = item.sizeBytes,
+                                    lastModified = item.lastModifiedMs
+                                )
+                            }.getOrElse {
+                                AudioTrackMeta(
+                                    path = item.path,
+                                    title = f.nameWithoutExtension,
+                                    folderPath = f.parent.orEmpty(),
+                                    folderName = f.parentFile?.name.orEmpty(),
+                                    sizeBytes = item.sizeBytes,
+                                    lastModified = item.lastModifiedMs
+                                )
+                            }
+                            AudioMetadataCache.put(item, meta)
+                            out[item.path] = meta
+                        }
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                    out
+                }
+                audioMetaMap = audioMetaMap + chunkLoaded
+                offset = end
+                audioMetaIndexedCount = allAudio.size - (missing.size - offset)
+                yield()
+            }
+        } finally {
+            audioMetaLoading = false
+        }
+    }
 
     val title = when (category) {
         MediaCategory.IMAGES -> stringResource(R.string.cat_images)
-        MediaCategory.AUDIO -> stringResource(R.string.cat_audio)
+        MediaCategory.AUDIO -> selectedAudioGroup ?: stringResource(R.string.cat_audio)
         MediaCategory.VIDEOS -> stringResource(R.string.cat_videos)
         MediaCategory.DOCUMENTS -> stringResource(R.string.cat_documents)
         MediaCategory.DOWNLOADS -> stringResource(R.string.cat_downloads)
@@ -195,22 +374,125 @@ fun CategoryScreen(
         MediaCategory.NEW_FILES -> stringResource(R.string.cat_new_files)
     }
 
-    val filtered = remember(uiState.categoryItems, query) {
+    val baseItems = remember(category, uiState.categoryItems, query, audioMetaMap) {
         if (query.isBlank()) uiState.categoryItems
-        else uiState.categoryItems.filter { it.name.contains(query, ignoreCase = true) }
+        else uiState.categoryItems.filter { item ->
+            if (item.name.contains(query, ignoreCase = true)) return@filter true
+            if (category == MediaCategory.AUDIO) {
+                val meta = audioMetaMap[item.path]
+                meta != null && (
+                    meta.title.contains(query, ignoreCase = true) ||
+                        meta.artist.contains(query, ignoreCase = true) ||
+                        meta.album.contains(query, ignoreCase = true) ||
+                        meta.genre.contains(query, ignoreCase = true)
+                    )
+            } else {
+                false
+            }
+        }
     }
+
+    val audioFilteredSongs = remember(category, baseItems, audioTab, audioSort, favoriteAudioPaths, audioPlayHistory, selectedAudioGroup, audioMetaMap, unknownGroupLabel) {
+        if (category != MediaCategory.AUDIO) return@remember baseItems
+        val byPath = baseItems.associateBy { it.path }
+        val pool = when (audioTab) {
+            MusicLibraryTab.FAVORITES -> baseItems.filter { it.path in favoriteAudioPaths }
+            MusicLibraryTab.RECENTS -> {
+                val ordered = audioPlayHistory.mapNotNull { byPath[it] }
+                if (ordered.isNotEmpty()) ordered else baseItems.sortedByDescending { it.lastModifiedMs }.take(50)
+            }
+            MusicLibraryTab.ALBUMS -> if (selectedAudioGroup != null) {
+                baseItems.filter { (audioMetaMap[it.path]?.album?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel) == selectedAudioGroup }
+            } else baseItems
+            MusicLibraryTab.ARTISTS -> if (selectedAudioGroup != null) {
+                baseItems.filter { (audioMetaMap[it.path]?.artist?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel) == selectedAudioGroup }
+            } else baseItems
+            MusicLibraryTab.GENRES -> if (selectedAudioGroup != null) {
+                baseItems.filter { (audioMetaMap[it.path]?.genre?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel) == selectedAudioGroup }
+            } else baseItems
+            MusicLibraryTab.FOLDERS -> if (selectedAudioGroup != null) {
+                baseItems.filter { (File(it.path).parentFile?.name?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel) == selectedAudioGroup }
+            } else baseItems
+            else -> baseItems
+        }
+        when (audioSort) {
+            MusicSortOption.TITLE -> pool.sortedBy { it.name.lowercase() }
+            MusicSortOption.ARTIST -> pool.sortedBy { (audioMetaMap[it.path]?.artist ?: "~").lowercase() }
+            MusicSortOption.ALBUM -> pool.sortedBy { (audioMetaMap[it.path]?.album ?: "~").lowercase() }
+            MusicSortOption.RECENT -> pool.sortedByDescending { it.lastModifiedMs }
+            MusicSortOption.SIZE -> pool.sortedByDescending { it.sizeBytes }
+        }
+    }
+
+    val audioGroups = remember(category, baseItems, audioTab, audioMetaMap, unknownGroupLabel) {
+        if (category != MediaCategory.AUDIO) return@remember emptyList<Pair<String, List<FileItem>>>()
+        val keySelector: (FileItem) -> String = when (audioTab) {
+            MusicLibraryTab.ALBUMS -> { it -> audioMetaMap[it.path]?.album?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel }
+            MusicLibraryTab.ARTISTS -> { it -> audioMetaMap[it.path]?.artist?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel }
+            MusicLibraryTab.GENRES -> { it -> audioMetaMap[it.path]?.genre?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel }
+            MusicLibraryTab.FOLDERS -> { it -> File(it.path).parentFile?.name?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel }
+            else -> return@remember emptyList()
+        }
+        baseItems.groupBy(keySelector).entries
+            .sortedBy { it.key.lowercase() }
+            .map { it.key to it.value }
+    }
+
+    val filtered = if (category == MediaCategory.AUDIO) audioFilteredSongs else baseItems
+    val showAudioGroupList = category == MediaCategory.AUDIO &&
+        selectedAudioGroup == null &&
+        audioTab in setOf(MusicLibraryTab.ALBUMS, MusicLibraryTab.ARTISTS, MusicLibraryTab.GENRES, MusicLibraryTab.FOLDERS)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         SimpleTopBar(
-            title = "$title (${filtered.size})",
-            onBack = onBack,
+            title = if (showAudioGroupList) "$title (${audioGroups.size})" else "$title (${filtered.size})",
+            onBack = {
+                if (category == MediaCategory.AUDIO && selectedAudioGroup != null) {
+                    selectedAudioGroup = null
+                } else {
+                    onBack()
+                }
+            },
             actions = {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                     Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
+                }
+                if (category == MediaCategory.AUDIO) {
+                    Box {
+                        IconButton(onClick = { showAudioSortMenu = true }) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
+                        }
+                        DropdownMenu(
+                            expanded = showAudioSortMenu,
+                            onDismissRequest = { showAudioSortMenu = false }
+                        ) {
+                            listOf(
+                                MusicSortOption.TITLE to R.string.audio_sort_title,
+                                MusicSortOption.ARTIST to R.string.audio_sort_artist,
+                                MusicSortOption.ALBUM to R.string.audio_sort_album,
+                                MusicSortOption.RECENT to R.string.audio_sort_recent,
+                                MusicSortOption.SIZE to R.string.audio_sort_size
+                            ).forEach { (opt, labelRes) ->
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    trailingIcon = {
+                                        if (audioSort == opt) {
+                                            Text("✓", color = TodFilesColors.SettingsTeal)
+                                        }
+                                    },
+                                    onClick = {
+                                        audioSort = opt
+                                        showAudioSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
                 IconButton(onClick = onToggleViewMode) {
                     Icon(
@@ -226,6 +508,104 @@ fun CategoryScreen(
                 }
             }
         )
+        if (category == MediaCategory.AUDIO) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                listOf(
+                    MusicLibraryTab.SONGS to R.string.audio_tab_songs,
+                    MusicLibraryTab.ALBUMS to R.string.audio_tab_albums,
+                    MusicLibraryTab.ARTISTS to R.string.audio_tab_artists,
+                    MusicLibraryTab.GENRES to R.string.audio_tab_genres,
+                    MusicLibraryTab.FOLDERS to R.string.audio_tab_folders,
+                    MusicLibraryTab.FAVORITES to R.string.audio_tab_favorites,
+                    MusicLibraryTab.RECENTS to R.string.audio_tab_recents,
+                    MusicLibraryTab.PLAYLISTS to R.string.audio_tab_playlists
+                ).forEach { (tab, labelRes) ->
+                    FilterChip(
+                        selected = audioTab == tab,
+                        onClick = {
+                            if (tab == MusicLibraryTab.PLAYLISTS) {
+                                pendingPlaylistTrack = null
+                                showPlaylistDialog = true
+                            } else {
+                                audioTab = tab
+                                selectedAudioGroup = null
+                            }
+                        },
+                        label = { Text(stringResource(labelRes), maxLines = 1) }
+                    )
+                }
+            }
+            if (audioMetaLoading) {
+                LinearProgressIndicator(
+                    progress = {
+                        if (audioMetaTotalCount > 0) (audioMetaIndexedCount.toFloat() / audioMetaTotalCount.toFloat()).coerceIn(0f, 1f)
+                        else 0f
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = stringResource(R.string.audio_meta_indexing_progress, audioMetaIndexedCount, audioMetaTotalCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.mutedText,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+            if (!searching && audioTab == MusicLibraryTab.SONGS && selectedAudioGroup == null && uiState.categoryItems.isNotEmpty()) {
+                val smartPlaylists = remember(uiState.categoryItems, favoriteAudioPaths, audioPlayHistory, audioPlayCounts) {
+                    SmartPlaylistEngine.compute(
+                        allAudio = uiState.categoryItems,
+                        favoritePaths = favoriteAudioPaths,
+                        playHistory = audioPlayHistory,
+                        playCounts = audioPlayCounts
+                    ).filter { it.items.isNotEmpty() }
+                }
+                if (smartPlaylists.isNotEmpty() || hasSavedAudioQueue) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        if (hasSavedAudioQueue) {
+                            FilterChip(
+                                selected = false,
+                                onClick = onRestoreLastQueue,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Restore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.audio_restore_last_queue), maxLines = 1) }
+                            )
+                        }
+                        smartPlaylists.forEach { sp ->
+                            val labelRes = when (sp.id) {
+                                SmartPlaylistId.FAVORITES -> R.string.audio_smart_favorites
+                                SmartPlaylistId.MOST_PLAYED -> R.string.audio_smart_most_played
+                                SmartPlaylistId.RECENTLY_PLAYED -> R.string.audio_smart_recently_played
+                                SmartPlaylistId.RECENTLY_ADDED -> R.string.audio_smart_recently_added
+                            }
+                            FilterChip(
+                                selected = false,
+                                onClick = { onPlayQueue(sp.items.map { it.path }, 0) },
+                                label = {
+                                    Text("${stringResource(labelRes)} (${sp.items.size})", maxLines = 1)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (searching) {
             OutlinedTextField(
                 value = query,
@@ -238,13 +618,86 @@ fun CategoryScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
-        if (display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
+        if (!showAudioGroupList && display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
             FluentDetailedTableHeader()
             HorizontalDivider(thickness = 1.dp, color = ext.border)
         }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pinchToZoomViewMode(
+                    currentSettings = userPrefs.displaySettings,
+                    enabled = !showAudioGroupList && filtered.isNotEmpty(),
+                    onLivePreview = { livePinchDisplay = it },
+                    onCommitSettings = { committed ->
+                        livePinchDisplay = null
+                        onUpdateDisplaySettings(committed, null)
+                    }
+                )
+        ) {
             when {
                 uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                showAudioGroupList -> {
+                    if (audioGroups.isEmpty()) {
+                        Text(
+                            text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ext.mutedText,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    } else {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                            items(audioGroups, key = { it.first }) { (groupName, groupItems) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedAudioGroup = groupName }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                ) {
+                                    if (audioTab == MusicLibraryTab.FOLDERS) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Folder,
+                                            contentDescription = null,
+                                            tint = TodFilesColors.FolderAmber,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    } else {
+                                        AudioVinylPlaceholder(
+                                            accentColor = TodFilesColors.EncoreTeal,
+                                            size = 38.dp
+                                        )
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = groupName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${groupItems.size} · ${FileTypeClassifier.formatBytes(groupItems.sumOf { it.sizeBytes }, userPrefs.sizeUnitBinary)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onPlayQueue(groupItems.map { it.path }, 0) }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MusicNote,
+                                            contentDescription = stringResource(R.string.cd_play_pause),
+                                            tint = TodFilesColors.EncoreTeal
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 1.dp, color = ext.border)
+                            }
+                        }
+                    }
+                }
                 filtered.isEmpty() -> Text(
                     text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
                     style = MaterialTheme.typography.bodyMedium,
@@ -307,21 +760,90 @@ fun CategoryScreen(
                         )
                     ) {
                         items(filtered, key = { it.path }) { item ->
-                            FileListRow(
-                                item = item,
-                                isSelected = false,
-                                selectionMode = false,
-                                showExtensions = userPrefs.showExtensions,
-                                showDetailedMeta = display.viewMode == ViewMode.DETAILED,
-                                useBinaryUnits = userPrefs.sizeUnitBinary,
-                                dateFormatStyle = userPrefs.dateFormatStyle,
-                                displaySettings = display,
-                                onClick = { onOpenItem(item, filtered) },
-                                onLongClick = { onOpenItem(item, filtered) }
-                            )
+                            if (category == MediaCategory.AUDIO) {
+                                val isFav = item.path in favoriteAudioPaths
+                                var rowMenu by remember { mutableStateOf(false) }
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        FileListRow(
+                                            item = item,
+                                            isSelected = false,
+                                            selectionMode = false,
+                                            showExtensions = userPrefs.showExtensions,
+                                            showDetailedMeta = display.viewMode == ViewMode.DETAILED,
+                                            useBinaryUnits = userPrefs.sizeUnitBinary,
+                                            dateFormatStyle = userPrefs.dateFormatStyle,
+                                            displaySettings = display,
+                                            onClick = { onOpenItem(item, filtered) },
+                                            onLongClick = { rowMenu = true }
+                                        )
+                                    }
+                                    IconButton(onClick = { onToggleFavoriteAudio(item.path) }) {
+                                        Icon(
+                                            imageVector = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                            contentDescription = stringResource(R.string.audio_favorite_toggle),
+                                            tint = if (isFav) TodFilesColors.EncoreTeal else ext.mutedText,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Box {
+                                        IconButton(onClick = { rowMenu = true }) {
+                                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more), modifier = Modifier.size(20.dp))
+                                        }
+                                        DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.audio_play_next_action)) },
+                                                onClick = { rowMenu = false; onPlayNext(item.path) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.audio_add_to_queue_action)) },
+                                                onClick = { rowMenu = false; onAddToQueue(item.path) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.playlist_add_track)) },
+                                                leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null) },
+                                                onClick = {
+                                                    rowMenu = false
+                                                    pendingPlaylistTrack = item.path
+                                                    showPlaylistDialog = true
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                FileListRow(
+                                    item = item,
+                                    isSelected = false,
+                                    selectionMode = false,
+                                    showExtensions = userPrefs.showExtensions,
+                                    showDetailedMeta = display.viewMode == ViewMode.DETAILED,
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                    displaySettings = display,
+                                    onClick = { onOpenItem(item, filtered) },
+                                    onLongClick = { onOpenItem(item, filtered) }
+                                )
+                            }
                             HorizontalDivider(thickness = 1.dp, color = ext.border)
                         }
                     }
+                }
+            }
+            livePinchDisplay?.let { preview ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "${stringResource(viewModeLabelRes(preview.viewMode))} · ${preview.iconScalePercent}%",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White
+                    )
                 }
             }
         }
@@ -329,11 +851,28 @@ fun CategoryScreen(
 
     if (showCustomizeDialog) {
         DisplayCustomizationDialog(
-            globalSettings = display,
+            globalSettings = userPrefs.displaySettings,
             previewItems = filtered,
             onApply = onUpdateDisplaySettings,
             onReset = onResetDisplaySettings,
             onDismiss = { showCustomizeDialog = false }
+        )
+    }
+
+    if (showPlaylistDialog) {
+        PlaylistDialog(
+            playlists = playlists,
+            pendingTrackToAdd = pendingPlaylistTrack,
+            volumes = uiState.volumes,
+            bookmarks = userPrefs.bookmarks,
+            recentPaths = userPrefs.recentFolderPaths,
+            onSavePlaylists = onSavePlaylists,
+            onPlayQueue = onPlayQueue,
+            onNotify = onNotify,
+            onDismiss = {
+                showPlaylistDialog = false
+                pendingPlaylistTrack = null
+            }
         )
     }
 }
@@ -1343,6 +1882,8 @@ fun SettingsScreen(
     onResetFileAssociations: () -> Unit = {},
     onAddSafTree: () -> Unit = {},
     onRemoveSafTree: (String) -> Unit = {},
+    safTreeStatuses: List<SafTreeStatus> = emptyList(),
+    onOpenSafTree: (String) -> Unit = {},
     onApplyBackupSnapshot: (UserPrefs) -> Unit = {},
     onResetPrefsCategory: (PrefsResetCategory) -> Unit = {},
     onChangeMediaEfficiencyMode: (MediaEfficiencyMode) -> Unit = {},
@@ -1359,12 +1900,21 @@ fun SettingsScreen(
     var showBackupDialog by remember { mutableStateOf(false) }
     var showFormatsDialog by remember { mutableStateOf(false) }
     var showMediaEfficiencyDialog by remember { mutableStateOf(false) }
+    var pendingRevokeSafUri by remember { mutableStateOf<String?>(null) }
     val sampleDate = remember { System.currentTimeMillis() }
 
     val themeLabel = when (userPrefs.themeMode) {
         ThemeMode.SYSTEM -> stringResource(R.string.theme_system)
         ThemeMode.LIGHT -> stringResource(R.string.theme_light)
         ThemeMode.DARK_AMOLED -> stringResource(R.string.theme_amoled)
+        ThemeMode.PAPER_SEPIA -> stringResource(R.string.theme_paper_sepia)
+        ThemeMode.PAPER_BOOK -> stringResource(R.string.theme_paper_book)
+        ThemeMode.PAPER_KRAFT -> stringResource(R.string.theme_paper_kraft)
+        ThemeMode.PAPER_LAID -> stringResource(R.string.theme_paper_laid)
+        ThemeMode.PAPER_CHARCOAL -> stringResource(R.string.theme_paper_charcoal)
+        ThemeMode.PAPER_IVORY -> stringResource(R.string.theme_paper_ivory)
+        ThemeMode.PAPER_MINERAL -> stringResource(R.string.theme_paper_mineral)
+        ThemeMode.PAPER_RECYCLED -> stringResource(R.string.theme_paper_recycled)
     }
     val viewLabel = stringResource(viewModeLabelRes(userPrefs.viewMode))
     val sizeUnitLabel = stringResource(
@@ -1376,6 +1926,7 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         // Minimal clean top bar matching Screenshot 5
         Row(
@@ -1552,20 +2103,50 @@ fun SettingsScreen(
             }
             userPrefs.safTreeUris.forEach { uriStr ->
                 item(key = "saf_$uriStr") {
+                    val status = safTreeStatuses.firstOrNull { it.uriString == uriStr }
+                    val label = status?.displayName?.takeIf { it.isNotBlank() }
+                        ?: android.net.Uri.parse(uriStr).lastPathSegment?.substringAfterLast(':')
+                        ?: uriStr
+                    val statusRes = when {
+                        status == null -> R.string.settings_saf_status_ro
+                        !status.isPersisted || !status.isProviderAvailable -> R.string.settings_saf_status_revoked
+                        status.canWrite -> R.string.settings_saf_status_rw
+                        else -> R.string.settings_saf_status_ro
+                    }
+                    val statusColor = when {
+                        status == null -> ext.mutedText
+                        !status.isPersisted || !status.isProviderAvailable -> MaterialTheme.colorScheme.error
+                        status.canWrite -> TodFilesColors.SuccessGreen
+                        else -> TodFilesColors.FolderAmber
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
                     ) {
-                        Text(
-                            text = android.net.Uri.parse(uriStr).lastPathSegment?.substringAfterLast(':') ?: uriStr,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ext.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { onRemoveSafTree(uriStr) }) {
-                            Text(stringResource(R.string.action_remove), color = MaterialTheme.colorScheme.error)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(statusRes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                maxLines = 1
+                            )
+                        }
+                        if (status == null || (status.isPersisted && status.isProviderAvailable)) {
+                            TextButton(onClick = { onOpenSafTree(uriStr) }) {
+                                Text(stringResource(R.string.settings_saf_open), color = TodFilesColors.SettingsTeal)
+                            }
+                        }
+                        TextButton(onClick = { pendingRevokeSafUri = uriStr }) {
+                            Text(stringResource(R.string.settings_saf_revoke), color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -1713,16 +2294,93 @@ fun SettingsScreen(
     }
 
     if (showThemeDialog) {
-        SingleChoiceSettingsDialog(
-            title = stringResource(R.string.settings_theme),
-            options = listOf(
-                ThemeMode.SYSTEM to stringResource(R.string.theme_system),
-                ThemeMode.LIGHT to stringResource(R.string.theme_light),
-                ThemeMode.DARK_AMOLED to stringResource(R.string.theme_amoled)
-            ),
-            selected = userPrefs.themeMode,
-            onSelect = { onThemeChange(it); showThemeDialog = false },
-            onDismiss = { showThemeDialog = false }
+        val classicOptions = listOf(
+            ThemeMode.SYSTEM to R.string.theme_system,
+            ThemeMode.LIGHT to R.string.theme_light,
+            ThemeMode.DARK_AMOLED to R.string.theme_amoled
+        )
+        val paperOptions = listOf(
+            ThemeMode.PAPER_SEPIA to R.string.theme_paper_sepia,
+            ThemeMode.PAPER_BOOK to R.string.theme_paper_book,
+            ThemeMode.PAPER_KRAFT to R.string.theme_paper_kraft,
+            ThemeMode.PAPER_LAID to R.string.theme_paper_laid,
+            ThemeMode.PAPER_CHARCOAL to R.string.theme_paper_charcoal,
+            ThemeMode.PAPER_IVORY to R.string.theme_paper_ivory,
+            ThemeMode.PAPER_MINERAL to R.string.theme_paper_mineral,
+            ThemeMode.PAPER_RECYCLED to R.string.theme_paper_recycled
+        )
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = stringResource(R.string.theme_section_classic),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TodFilesColors.SettingsTeal,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                    )
+                    classicOptions.forEach { (mode, labelRes) ->
+                        val (bgSwatch, accentSwatch) = themePreviewSwatches(mode)
+                        ThemeSwatchOptionRow(
+                            label = stringResource(labelRes),
+                            bgColor = bgSwatch,
+                            accentColor = accentSwatch,
+                            selected = mode == userPrefs.themeMode,
+                            onClick = { onThemeChange(mode); showThemeDialog = false }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(thickness = 1.dp, color = ext.border)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.theme_section_paper),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TodFilesColors.SettingsTeal,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    paperOptions.forEach { (mode, labelRes) ->
+                        val (bgSwatch, accentSwatch) = themePreviewSwatches(mode)
+                        ThemeSwatchOptionRow(
+                            label = stringResource(labelRes),
+                            bgColor = bgSwatch,
+                            accentColor = accentSwatch,
+                            selected = mode == userPrefs.themeMode,
+                            onClick = { onThemeChange(mode); showThemeDialog = false }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThemeDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        )
+    }
+
+    pendingRevokeSafUri?.let { uriToRevoke ->
+        AlertDialog(
+            onDismissRequest = { pendingRevokeSafUri = null },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.settings_saf_revoke_title)) },
+            text = { Text(stringResource(R.string.settings_saf_revoke_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRevokeSafUri = null
+                        onRemoveSafTree(uriToRevoke)
+                    }
+                ) {
+                    Text(stringResource(R.string.settings_saf_revoke), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRevokeSafUri = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
         )
     }
 
@@ -1950,4 +2608,47 @@ private fun <T> SingleChoiceSettingsDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ThemeSwatchOptionRow(
+    label: String,
+    bgColor: Color,
+    accentColor: Color,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val ext = LocalTodFilesColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(bgColor)
+                .border(1.dp, ext.border, CircleShape)
+        )
+        Box(
+            modifier = Modifier
+                .padding(start = 2.dp)
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
 }

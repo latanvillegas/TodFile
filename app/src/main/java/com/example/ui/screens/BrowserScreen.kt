@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,6 +119,8 @@ import com.example.core.fs.FileGroupingHelper
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
+import com.example.ui.components.pinchToZoomViewMode
+import com.example.ui.theme.paperSurface
 import com.example.core.fs.SearchFilter
 import com.example.core.fs.SelectionHelper
 import com.example.core.fs.SortField
@@ -290,10 +293,15 @@ fun BrowserScreen(
         }
     }
 
+    var livePinchDisplay by remember { mutableStateOf<DisplaySettings?>(null) }
+    val renderDisplay = livePinchDisplay ?: effectiveDisplay
+    var anchorPath by remember(path) { mutableStateOf<String?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
@@ -702,7 +710,20 @@ fun BrowserScreen(
             }
 
             // Content area
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pinchToZoomViewMode(
+                        currentSettings = effectiveDisplay,
+                        enabled = !selectionMode && items.isNotEmpty(),
+                        onLivePreview = { livePinchDisplay = it },
+                        onCommitSettings = { committed ->
+                            livePinchDisplay = null
+                            onUpdateDisplaySettings(committed, activeScopePath)
+                        }
+                    )
+            ) {
                 when {
                     uiState.isLoading -> {
                         CircularProgressIndicator(
@@ -737,10 +758,22 @@ fun BrowserScreen(
                         }
                     }
                     else -> {
-                        val spacingDp = DisplayLayoutMath.effectiveSpacingDp(effectiveDisplay).dp
+                        val spacingDp = DisplayLayoutMath.effectiveSpacingDp(renderDisplay).dp
                         val savedPos = remember(path) { onGetScrollPosition(path) }
+                        val flattenedAnchorPaths = remember(items, groupedSections) {
+                            if (groupedSections.isEmpty()) {
+                                items.map { it.path }
+                            } else {
+                                buildList {
+                                    groupedSections.forEach { section ->
+                                        add(section.items.firstOrNull()?.path)
+                                        section.items.forEach { add(it.path) }
+                                    }
+                                }
+                            }
+                        }
                         AnimatedContent(
-                            targetState = effectiveDisplay,
+                            targetState = renderDisplay,
                             transitionSpec = {
                                 fadeIn(TodFilesMotion.snappySpring()) togetherWith fadeOut(TodFilesMotion.snappySpring())
                             },
@@ -748,13 +781,25 @@ fun BrowserScreen(
                         ) { settings ->
                             val mode = settings.viewMode
                             if (DisplayLayoutMath.isGridMode(mode)) {
+                                val initialIdx = remember(path, anchorPath, flattenedAnchorPaths) {
+                                    anchorPath?.let { ap ->
+                                        if (groupedSections.isEmpty()) items.indexOfFirst { it.path == ap }.takeIf { it >= 0 }
+                                        else flattenedAnchorPaths.indexOfFirst { it == ap }.takeIf { it >= 0 }
+                                    } ?: savedPos.first
+                                }
                                 val gridState = rememberLazyGridState(
-                                    initialFirstVisibleItemIndex = savedPos.first,
-                                    initialFirstVisibleItemScrollOffset = savedPos.second
+                                    initialFirstVisibleItemIndex = initialIdx,
+                                    initialFirstVisibleItemScrollOffset = if (anchorPath != null) 0 else savedPos.second
                                 )
-                                DisposableEffect(path, gridState) {
+                                val firstGridIdx by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex } }
+                                LaunchedEffect(firstGridIdx, flattenedAnchorPaths) {
+                                    flattenedAnchorPaths.getOrNull(firstGridIdx)?.let { anchorPath = it }
+                                }
+                                DisposableEffect(path, gridState, flattenedAnchorPaths) {
                                     onDispose {
-                                        onSaveScrollPosition(path, gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                                        val firstIdx = gridState.firstVisibleItemIndex
+                                        anchorPath = flattenedAnchorPaths.getOrNull(firstIdx)
+                                        onSaveScrollPosition(path, firstIdx, gridState.firstVisibleItemScrollOffset)
                                     }
                                 }
                                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -845,13 +890,25 @@ fun BrowserScreen(
                                     }
                                 }
                             } else {
+                                val initialIdx = remember(path, anchorPath, flattenedAnchorPaths) {
+                                    anchorPath?.let { ap ->
+                                        if (groupedSections.isEmpty()) items.indexOfFirst { it.path == ap }.takeIf { it >= 0 }
+                                        else flattenedAnchorPaths.indexOfFirst { it == ap }.takeIf { it >= 0 }
+                                    } ?: savedPos.first
+                                }
                                 val listState = rememberLazyListState(
-                                    initialFirstVisibleItemIndex = savedPos.first,
-                                    initialFirstVisibleItemScrollOffset = savedPos.second
+                                    initialFirstVisibleItemIndex = initialIdx,
+                                    initialFirstVisibleItemScrollOffset = if (anchorPath != null) 0 else savedPos.second
                                 )
-                                DisposableEffect(path, listState) {
+                                val firstListIdx by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }
+                                LaunchedEffect(firstListIdx, flattenedAnchorPaths) {
+                                    flattenedAnchorPaths.getOrNull(firstListIdx)?.let { anchorPath = it }
+                                }
+                                DisposableEffect(path, listState, flattenedAnchorPaths) {
                                     onDispose {
-                                        onSaveScrollPosition(path, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                                        val firstIdx = listState.firstVisibleItemIndex
+                                        anchorPath = flattenedAnchorPaths.getOrNull(firstIdx)
+                                        onSaveScrollPosition(path, firstIdx, listState.firstVisibleItemScrollOffset)
                                     }
                                 }
                                 LazyColumn(
@@ -916,6 +973,22 @@ fun BrowserScreen(
                                 }
                             }
                         }
+                    }
+                }
+                livePinchDisplay?.let { preview ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "${stringResource(viewModeLabelRes(preview.viewMode))} · ${preview.iconScalePercent}%",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White
+                        )
                     }
                 }
             }

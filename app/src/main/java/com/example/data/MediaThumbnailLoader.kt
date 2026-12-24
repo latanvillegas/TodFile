@@ -15,11 +15,16 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.LruCache
 import android.util.Size
+import com.example.core.fs.AudioArtworkRules
 import com.example.core.fs.DecodeStrategy
 import com.example.core.fs.ExifTransform
+import com.example.core.fs.FileKind
+import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.ImageFormat
 import com.example.core.fs.ImageFormatSniffer
 import com.example.core.fs.SingleFlightGate
@@ -102,16 +107,67 @@ object MediaThumbnailLoader {
         negToEvict.forEach { negativeCache.remove(it) }
     }
 
-    private fun fingerprintKey(prefix: String, path: String, extra: String = ""): String {
+    fun invalidateAudioDirectory(parentPath: String) {
+        val prefix = parentPath.trimEnd('/') + "/"
+        cache.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { cache.remove(it) }
+        negativeCache.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { negativeCache.remove(it) }
+    }
+
+    /**
+     * Decodes and caches raw Media3 artwork bytes using the single shared LruCache so players
+     * never maintain parallel caches or re-decode identical cover images on the UI thread.
+     */
+    suspend fun decodeArtworkBytes(
+        bytes: ByteArray?,
+        cacheKey: String?,
+        reqSizePx: Int = 512
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (bytes == null || bytes.isEmpty()) return@withContext null
+        val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
+        val key = if (!cacheKey.isNullOrBlank()) "artbytes:$cacheKey:$bucketPx" else null
+        if (key != null) {
+            cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+        }
+        val decoded = runCatching {
+            decodeSampledBytes(bytes, maxDim = bucketPx)
+                ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+        }.getOrNull()
+        if (decoded != null && key != null) {
+            cache.put(key, decoded)
+        }
+        decoded
+    }
+
+    private fun fingerprintKey(
+        prefix: String,
+        path: String,
+        extra: String = "",
+        context: Context? = null
+    ): String {
         val src = ImageFormatSniffer.classifySource(path)
         val stamp = if (src.isContentUri) {
-            "uri"
+            queryContentStamp(context, src.normalizedSource)
         } else {
             val local = src.localFilePath?.let { File(it) }
             if (local != null && local.exists()) "${local.lastModified()}:${local.length()}" else "missing"
         }
         return if (extra.isEmpty()) "$prefix:${src.normalizedSource}:$stamp"
         else "$prefix:${src.normalizedSource}:$extra:$stamp"
+    }
+
+    private fun queryContentStamp(context: Context?, uriStr: String): String {
+        if (context == null) return "uri"
+        return runCatching {
+            val uri = Uri.parse(uriStr)
+            val cols = arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val sz = c.getColumnIndex(OpenableColumns.SIZE).let { if (it >= 0 && !c.isNull(it)) c.getLong(it) else -1L }
+                    val lm = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED).let { if (it >= 0 && !c.isNull(it)) c.getLong(it) else -1L }
+                    if (sz >= 0L || lm >= 0L) "$lm:$sz" else "uri"
+                } else "uri"
+            } ?: "uri"
+        }.getOrDefault("uri")
     }
 
     suspend fun loadImageThumbnail(
@@ -438,28 +494,37 @@ object MediaThumbnailLoader {
     suspend fun loadAudioArtwork(
         path: String,
         context: Context? = null,
-        reqSizePx: Int = 256
+        reqSizePx: Int = 256,
+        embeddedBytes: ByteArray? = null
     ): Bitmap? = withContext(Dispatchers.IO) {
         val src = ImageFormatSniffer.classifySource(path)
         if (!src.isAllowed) return@withContext null
         val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
-        val key = fingerprintKey("art", path, bucketPx.toString())
+        val key = fingerprintKey("art", path, bucketPx.toString(), context)
         cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-        if (negativeCache.get(key) == true) return@withContext null
+        if (embeddedBytes == null && negativeCache.get(key) == true) return@withContext null
         singleFlight.awaitOrLaunch(key) {
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
-            if (negativeCache.get(key) == true) return@awaitOrLaunch null
+            if (embeddedBytes == null && negativeCache.get(key) == true) return@awaitOrLaunch null
             mediaRetrieverPermits.withPermit {
                 coroutineContext.ensureActive()
                 if (src.isContentUri && context == null) return@withPermit null
 
-                // 1. Prefer ContentResolver.loadThumbnail (API 29+) when supported by MediaStore/provider
-                val thumbFromResolver = if (context != null) {
-                    loadAudioThumbnailViaResolver(context, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx)
-                } else null
+                // 1. Media3 MediaMetadata / APIC / PictureFrame bytes supplied by active session
+                val fromMedia3 = embeddedBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                    runCatching {
+                        decodeSampledBytes(bytes, maxDim = bucketPx)
+                            ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+                    }.getOrNull()
+                }
+                if (fromMedia3 != null) {
+                    cache.put(key, fromMedia3)
+                    return@withPermit fromMedia3
+                }
 
-                val result = thumbFromResolver ?: run {
-                    // 2. Fallback to MediaMetadataRetriever.embeddedPicture downsampled off main thread
+                // 2. Embedded artwork via MediaMetadataRetriever (file, content://, SAF FD)
+                coroutineContext.ensureActive()
+                val fromRetriever = run {
                     val retriever = MediaMetadataRetriever()
                     runCatching {
                         if (src.isContentUri) {
@@ -474,16 +539,98 @@ object MediaThumbnailLoader {
                         runCatching { retriever.release() }
                     }.getOrNull()
                 }
+                if (fromRetriever != null) {
+                    cache.put(key, fromRetriever)
+                    return@withPermit fromRetriever
+                }
 
-                if (result != null) {
-                    cache.put(key, result)
+                // 3. MediaStore / provider ContentResolver.loadThumbnail (API 29+)
+                coroutineContext.ensureActive()
+                val fromResolver = if (context != null) {
+                    loadAudioThumbnailViaResolver(context, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx)
+                } else null
+                if (fromResolver != null) {
+                    cache.put(key, fromResolver)
+                    return@withPermit fromResolver
+                }
+
+                // 4. Local sidecar artwork: exact <audio_basename>.(jpg|jpeg|png|webp)
+                // 5. Conservative album-folder sidecar (cover/folder/album/front/artwork) only in real album folders
+                coroutineContext.ensureActive()
+                val fromSidecar = if (!src.isContentUri) {
+                    src.localFilePath?.let { findLocalAudioSidecarArtwork(it, bucketPx) }
+                } else null
+
+                if (fromSidecar != null) {
+                    cache.put(key, fromSidecar)
                 } else {
                     negativeCache.put(key, true)
                 }
-                result
+                fromSidecar
             }
         }
     }
+
+    private fun findLocalAudioSidecarArtwork(audioPath: String, bucketPx: Int): Bitmap? {
+        val audioFile = File(audioPath)
+        val parent = audioFile.parentFile ?: return null
+        if (!parent.exists() || !parent.isDirectory) return null
+        val baseName = audioFile.nameWithoutExtension
+
+        // Exact track sidecar (safe in any folder)
+        if (baseName.isNotBlank()) {
+            for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
+                val exact = File(parent, "$baseName.$ext")
+                if (exact.exists() && exact.isFile && exact.length() in 64L..(10L * 1024L * 1024L)) {
+                    decodeSampledFile(exact, bucketPx)?.let { return it }
+                }
+            }
+        }
+
+        // Conservative album folder cover (rejected in Downloads, WhatsApp, DCIM, mixed folders)
+        if (!AudioArtworkRules.isSafeAlbumFolderName(parent.name)) return null
+        val entries = runCatching { parent.listFiles() }.getOrNull() ?: return null
+        if (entries.size > 160) return null
+        var audioCount = 0
+        var imageCount = 0
+        var otherCount = 0
+        var coverCandidate: File? = null
+        for (entry in entries) {
+            if (!entry.isFile || entry.isHidden) continue
+            val kind = FileTypeClassifier.classify(entry.name, isDirectory = false)
+            when (kind) {
+                FileKind.AUDIO -> audioCount++
+                FileKind.IMAGE -> {
+                    imageCount++
+                    val lowBase = entry.nameWithoutExtension.lowercase()
+                    val lowExt = entry.extension.lowercase()
+                    if (coverCandidate == null &&
+                        lowBase in AudioArtworkRules.ALBUM_COVER_BASENAMES &&
+                        lowExt in AudioArtworkRules.SIDECAR_EXTENSIONS &&
+                        entry.length() in 64L..(10L * 1024L * 1024L)
+                    ) {
+                        coverCandidate = entry
+                    }
+                }
+                else -> otherCount++
+            }
+        }
+        val candidate = coverCandidate ?: return null
+        if (!AudioArtworkRules.hasAlbumFolderEvidence(parent.name, audioCount, imageCount, otherCount)) {
+            return null
+        }
+        return decodeSampledFile(candidate, bucketPx)
+    }
+
+    private fun decodeSampledFile(file: File, maxDim: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim * 2)
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+            ?.let { scaleDown(it, maxDim, recyclePrivateSource = true) }
+    }.getOrNull()
 
     private fun loadAudioThumbnailViaResolver(
         context: Context,

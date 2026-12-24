@@ -138,6 +138,98 @@ object DisplayLayoutMath {
         return values[(current.ordinal + 1) % values.size]
     }
 
+    /**
+     * Ordered density-to-visual ladder for pinch-to-zoom view mode transitions.
+     * Preserves all 6 ViewMode entries with zero renames or removals.
+     */
+    val PINCH_MODE_LADDER: List<ViewMode> = listOf(
+        ViewMode.COMPACT_LIST,
+        ViewMode.DETAILED,
+        ViewMode.EXTENDED_LIST,
+        ViewMode.GRID,
+        ViewMode.MOSAIC,
+        ViewMode.GALLERY
+    )
+
+    const val PINCH_STEP_IN_THRESHOLD = 1.28f
+    const val PINCH_STEP_OUT_THRESHOLD = 0.78f
+
+    data class PinchStepResult(
+        val settings: DisplaySettings,
+        val modeChanged: Boolean,
+        val consumedThreshold: Boolean
+    )
+
+    /**
+     * Evaluates a pinch zoom gesture delta with hysteresis across the 6 existing view modes
+     * and clamped 50%..250% icon/thumbnail scale.
+     */
+    fun resolvePinchZoomStep(
+        current: DisplaySettings,
+        accumulatedZoom: Float
+    ): PinchStepResult {
+        val safe = current.normalized()
+        if (!accumulatedZoom.isFinite() || accumulatedZoom <= 0f) {
+            return PinchStepResult(safe, modeChanged = false, consumedThreshold = false)
+        }
+        val idx = PINCH_MODE_LADDER.indexOf(safe.viewMode).takeIf { it >= 0 } ?: 2
+        if (accumulatedZoom >= PINCH_STEP_IN_THRESHOLD) {
+            val scaled = (safe.iconScalePercent * 1.15f).roundToInt()
+                .coerceIn(MIN_ICON_SCALE, MAX_ICON_SCALE)
+            return if (idx < PINCH_MODE_LADDER.lastIndex && safe.iconScalePercent >= 120) {
+                val nextMode = PINCH_MODE_LADDER[idx + 1]
+                PinchStepResult(
+                    settings = safe.copy(viewMode = nextMode, iconScalePercent = 100).normalized(),
+                    modeChanged = true,
+                    consumedThreshold = true
+                )
+            } else if (scaled != safe.iconScalePercent) {
+                PinchStepResult(
+                    settings = safe.copy(iconScalePercent = scaled).normalized(),
+                    modeChanged = false,
+                    consumedThreshold = true
+                )
+            } else if (idx < PINCH_MODE_LADDER.lastIndex) {
+                val nextMode = PINCH_MODE_LADDER[idx + 1]
+                PinchStepResult(
+                    settings = safe.copy(viewMode = nextMode, iconScalePercent = 100).normalized(),
+                    modeChanged = true,
+                    consumedThreshold = true
+                )
+            } else {
+                PinchStepResult(safe, modeChanged = false, consumedThreshold = true)
+            }
+        }
+        if (accumulatedZoom <= PINCH_STEP_OUT_THRESHOLD) {
+            val scaled = (safe.iconScalePercent * 0.85f).roundToInt()
+                .coerceIn(MIN_ICON_SCALE, MAX_ICON_SCALE)
+            return if (idx > 0 && safe.iconScalePercent <= 85) {
+                val prevMode = PINCH_MODE_LADDER[idx - 1]
+                PinchStepResult(
+                    settings = safe.copy(viewMode = prevMode, iconScalePercent = 100).normalized(),
+                    modeChanged = true,
+                    consumedThreshold = true
+                )
+            } else if (scaled != safe.iconScalePercent) {
+                PinchStepResult(
+                    settings = safe.copy(iconScalePercent = scaled).normalized(),
+                    modeChanged = false,
+                    consumedThreshold = true
+                )
+            } else if (idx > 0) {
+                val prevMode = PINCH_MODE_LADDER[idx - 1]
+                PinchStepResult(
+                    settings = safe.copy(viewMode = prevMode, iconScalePercent = 100).normalized(),
+                    modeChanged = true,
+                    consumedThreshold = true
+                )
+            } else {
+                PinchStepResult(safe, modeChanged = false, consumedThreshold = true)
+            }
+        }
+        return PinchStepResult(safe, modeChanged = false, consumedThreshold = false)
+    }
+
     fun normalizeFolderKey(path: String): String {
         val trimmed = path.trim()
         if (trimmed.length <= 1) return trimmed

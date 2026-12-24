@@ -77,10 +77,14 @@ fun HomeStorageHeroCard(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTodFilesColors.current
-    val cardBg = if (ext.isAmoledDark) TodFilesColors.HomeCardDark else TodFilesColors.HomeCardLight
-    val cardBorder = if (ext.isAmoledDark) TodFilesColors.HomeCardDarkBorder else TodFilesColors.HomeCardLightBorder
-    val mutedText = if (ext.isAmoledDark) TodFilesColors.HomeTextMutedDark else TodFilesColors.HomeTextMutedLight
-    val trackBg = if (ext.isAmoledDark) TodFilesColors.HomeProgressTrackDark else TodFilesColors.HomeProgressTrackLight
+    val cardBg = ext.cardSurface
+    val cardBorder = ext.cardBorder
+    val mutedText = when {
+        ext.isPaperTheme -> ext.mutedText
+        ext.isAmoledDark -> TodFilesColors.HomeTextMutedDark
+        else -> TodFilesColors.HomeTextMutedLight
+    }
+    val trackBg = ext.progressTrack
     val clamped = usedFraction.coerceIn(0f, 1f)
     val driveSize = (62f * scaleFactor.coerceIn(0.85f, 1.15f)).dp
     val interaction = remember { MutableInteractionSource() }
@@ -227,8 +231,8 @@ private fun HomeAnalyzePill(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTodFilesColors.current
-    val pillBg = if (ext.isAmoledDark) TodFilesColors.HomePillDark else TodFilesColors.HomePillLight
-    val pillBorder = if (ext.isAmoledDark) TodFilesColors.HomePillDarkBorder else TodFilesColors.HomePillLightBorder
+    val pillBg = ext.pillSurface
+    val pillBorder = ext.pillBorder
     val interaction = remember { MutableInteractionSource() }
 
     Box(
@@ -288,9 +292,13 @@ fun HomeCategoryCard(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTodFilesColors.current
-    val cardBg = if (ext.isAmoledDark) TodFilesColors.HomeCardDark else TodFilesColors.HomeCardLight
-    val cardBorder = if (ext.isAmoledDark) TodFilesColors.HomeCardDarkBorder else TodFilesColors.HomeCardLightBorder
-    val mutedText = if (ext.isAmoledDark) TodFilesColors.HomeTextMutedDark else TodFilesColors.HomeTextMutedLight
+    val cardBg = ext.cardSurface
+    val cardBorder = ext.cardBorder
+    val mutedText = when {
+        ext.isPaperTheme -> ext.mutedText
+        ext.isAmoledDark -> TodFilesColors.HomeTextMutedDark
+        else -> TodFilesColors.HomeTextMutedLight
+    }
     val interaction = remember { MutableInteractionSource() }
     val a11yText = if (!subtitle.isNullOrBlank()) "$title, $subtitle" else title
 

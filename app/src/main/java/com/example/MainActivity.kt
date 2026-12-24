@@ -1,6 +1,8 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -135,10 +137,14 @@ class MainActivity : ComponentActivity() {
             }
 
             val safTreeLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocumentTree()
-            ) { treeUri ->
-                if (treeUri != null) {
-                    viewModel.persistSafTree(treeUri)
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                if (result.resultCode == Activity.RESULT_OK) {
+                    val data = result.data
+                    val treeUri = data?.data
+                    if (treeUri != null) {
+                        viewModel.persistSafTree(treeUri, data.flags)
+                    }
                 }
             }
 
@@ -282,7 +288,27 @@ class MainActivity : ComponentActivity() {
                                         viewModel = viewModel,
                                         onOpenDrawer = { scope.launch { drawerState.open() } },
                                         onRequestPermission = requestStoragePermission,
-                                        onAddSafTree = { safTreeLauncher.launch(null) },
+                                        onAddSafTree = {
+                                            val treeIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                                addFlags(
+                                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                                                )
+                                            }
+                                            try {
+                                                safTreeLauncher.launch(treeIntent)
+                                            } catch (_: ActivityNotFoundException) {
+                                                viewModel.showToast(getString(R.string.settings_saf_picker_unavailable))
+                                            } catch (_: SecurityException) {
+                                                viewModel.showToast(getString(R.string.settings_saf_picker_unavailable))
+                                            } catch (_: IllegalStateException) {
+                                                viewModel.showToast(getString(R.string.settings_saf_picker_unavailable))
+                                            } catch (_: IllegalArgumentException) {
+                                                viewModel.showToast(getString(R.string.settings_saf_picker_unavailable))
+                                            }
+                                        },
                                         isInPipMode = isInPipModeState.value,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -301,7 +327,8 @@ class MainActivity : ComponentActivity() {
                                         onNext = { viewModel.audioNext() },
                                         onStop = { viewModel.stopAudio() },
                                         onRegisterProgressConsumer = { viewModel.registerAudioProgressConsumer() },
-                                        onUnregisterProgressConsumer = { viewModel.unregisterAudioProgressConsumer() }
+                                        onUnregisterProgressConsumer = { viewModel.unregisterAudioProgressConsumer() },
+                                        onPrevious = { viewModel.audioPrevious() }
                                     )
                                 }
                             }
@@ -581,7 +608,21 @@ private fun ScreenRouter(
             onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
             onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
             onRefresh = { viewModel.loadCategory(screen.category) },
-            modifier = modifier
+            modifier = modifier,
+            favoriteAudioPaths = prefs.favoriteAudioPaths.toSet(),
+            audioPlayHistory = prefs.audioPlayHistory,
+            audioPlayCounts = prefs.audioPlayCounts,
+            hasSavedAudioQueue = prefs.audioLastQueuePaths.isNotEmpty(),
+            onRestoreLastQueue = {
+                viewModel.restoreLastAudioQueuePaused(notify = true)
+            },
+            playlists = prefs.playlists,
+            onSavePlaylists = { playlists -> viewModel.savePlaylists(playlists) },
+            onPlayQueue = { paths, idx -> viewModel.playAudioQueue(paths, idx) },
+            onToggleFavoriteAudio = { path -> viewModel.toggleFavoriteAudio(path) },
+            onPlayNext = { path -> viewModel.insertAudioPlayNext(path) },
+            onAddToQueue = { path -> viewModel.appendAudioToQueue(path) },
+            onNotify = { viewModel.showToast(it) }
         )
         is AppScreen.Apps -> AppsScreen(
             uiState = uiState,
@@ -654,6 +695,8 @@ private fun ScreenRouter(
             onResetFileAssociations = { viewModel.prefs.resetFileAssociations() },
             onAddSafTree = onAddSafTree,
             onRemoveSafTree = { uri -> viewModel.removeSafTree(uri) },
+            safTreeStatuses = uiState.safTreeStatuses,
+            onOpenSafTree = { uri -> viewModel.openSafTree(uri) },
             onApplyBackupSnapshot = {
                 viewModel.prefs.applySnapshotPreservingSaf(it)
                 viewModel.reloadMusicDsp()
@@ -769,6 +812,21 @@ private fun ScreenRouter(
             onSetSleepTimer = { mode, minutes -> viewModel.setAudioSleepTimer(mode, minutes) },
             onCancelSleepTimer = { viewModel.cancelAudioSleepTimer() },
             onNotify = { viewModel.showToast(it) },
+            showRemainingTime = prefs.audioShowRemainingTime,
+            favoriteAudioPaths = prefs.favoriteAudioPaths.toSet(),
+            useBinaryUnits = prefs.sizeUnitBinary,
+            onToggleRemainingTime = { viewModel.prefs.setAudioShowRemainingTime(it) },
+            onSelectSpeedAndPitch = { spd, pitch -> viewModel.setAudioSpeedAndPitch(spd, pitch) },
+            onSetAbLoop = { a, b, active -> viewModel.setAudioAbLoop(a, b, active) },
+            onClearAbLoop = { viewModel.clearAudioAbLoop() },
+            onMoveQueueItem = { from, to -> viewModel.moveAudioQueueItem(from, to) },
+            onRemoveQueueItem = { idx -> viewModel.removeAudioQueueItem(idx) },
+            onClearQueue = { viewModel.clearAudioQueue() },
+            onToggleFavorite = { p -> viewModel.toggleFavoriteAudio(p) },
+            onSaveQueueAsPlaylist = { name -> viewModel.saveAudioQueueAsPlaylist(name) },
+            onShowInFolder = { p -> File(p).parent?.let { viewModel.openFolderInBrowser(it) } },
+            onShareTrack = { p -> viewModel.shareItems(listOf(p)) },
+            onAudioTagsSaved = { p -> viewModel.invalidateAudioArtworkAndRefresh(p) },
             modifier = modifier
         )
         is AppScreen.TextEditor -> TextEditorScreen(

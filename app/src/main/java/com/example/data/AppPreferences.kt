@@ -15,6 +15,7 @@ import com.example.core.fs.FolderSortConfig
 import com.example.core.fs.LocalPlaylist
 import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.MusicAudioPresetId
+import com.example.core.fs.RepeatMode
 import com.example.core.fs.SearchMatcher
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
@@ -118,7 +119,19 @@ data class UserPrefs(
     val customVideoPresets: List<CustomVideoPreset> = emptyList(),
     val subtitleStylePrefs: SubtitleStylePrefs = SubtitleStylePrefs(),
     val videoBehaviorPrefs: VideoPlayerBehaviorPrefs = VideoPlayerBehaviorPrefs(),
-    val videoPositions: Map<String, Long> = emptyMap()
+    val videoPositions: Map<String, Long> = emptyMap(),
+    // Music library & player expansion preferences
+    val favoriteAudioPaths: List<String> = emptyList(),
+    val audioPlayHistory: List<String> = emptyList(),
+    val audioPlayCounts: Map<String, Int> = emptyMap(),
+    val audioShowRemainingTime: Boolean = false,
+    val audioLastQueuePaths: List<String> = emptyList(),
+    val audioLastQueueIndex: Int = 0,
+    val audioLastPositionMs: Long = 0L,
+    val audioPitchSemitones: Float = 0f,
+    val audioPlaybackSpeed: Float = 1.0f,
+    val audioShuffle: Boolean = false,
+    val audioRepeatMode: RepeatMode = RepeatMode.OFF
 ) {
     fun effectiveDisplayFor(folderPath: String?): DisplaySettings =
         DisplayLayoutMath.resolveEffectiveSettings(displaySettings, folderDisplayOverrides, folderPath)
@@ -252,7 +265,20 @@ class AppPreferences(context: Context) {
             customVideoPresets = decodeCustomVideoPresets(prefs.getString(KEY_CUSTOM_VIDEO_PRESETS, null)),
             subtitleStylePrefs = decodeSubtitleStyle(prefs.getString(KEY_SUBTITLE_STYLE, null)),
             videoBehaviorPrefs = decodeVideoBehavior(prefs.getString(KEY_VIDEO_BEHAVIOR, null)),
-            videoPositions = decodeLongMap(prefs.getString(KEY_VIDEO_POSITIONS, null))
+            videoPositions = decodeLongMap(prefs.getString(KEY_VIDEO_POSITIONS, null)),
+            favoriteAudioPaths = decodeList(prefs.getString(KEY_AUDIO_FAVORITES, null)),
+            audioPlayHistory = decodeList(prefs.getString(KEY_AUDIO_HISTORY, null)),
+            audioPlayCounts = decodeIntMap(prefs.getString(KEY_AUDIO_PLAY_COUNTS, null)),
+            audioShowRemainingTime = prefs.getBoolean(KEY_AUDIO_SHOW_REMAINING, false),
+            audioLastQueuePaths = decodeList(prefs.getString(KEY_AUDIO_LAST_QUEUE, null)),
+            audioLastQueueIndex = prefs.getInt(KEY_AUDIO_LAST_INDEX, 0).coerceAtLeast(0),
+            audioLastPositionMs = prefs.getLong(KEY_AUDIO_LAST_POS, 0L).coerceAtLeast(0L),
+            audioPitchSemitones = prefs.getFloat(KEY_AUDIO_PITCH_ST, 0f).coerceIn(-12f, 12f),
+            audioPlaybackSpeed = prefs.getFloat(KEY_AUDIO_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
+            audioShuffle = prefs.getBoolean(KEY_AUDIO_SHUFFLE, false),
+            audioRepeatMode = runCatching {
+                RepeatMode.valueOf(prefs.getString(KEY_AUDIO_REPEAT_MODE, RepeatMode.OFF.name)!!)
+            }.getOrDefault(RepeatMode.OFF)
         )
     }
 
@@ -782,6 +808,87 @@ class AppPreferences(context: Context) {
         _state.value = _state.value.copy(videoPositions = map)
     }
 
+    fun toggleFavoriteAudio(path: String): Boolean {
+        if (path.isBlank()) return false
+        val current = _state.value.favoriteAudioPaths
+        val added = path !in current
+        val updated = if (added) (listOf(path) + current).take(MAX_AUDIO_FAVORITES)
+        else current.filterNot { it == path }
+        prefs.edit().putString(KEY_AUDIO_FAVORITES, encodeList(updated)).apply()
+        _state.value = _state.value.copy(favoriteAudioPaths = updated)
+        return added
+    }
+
+    fun recordAudioPlayed(path: String) {
+        if (path.isBlank()) return
+        val history = (listOf(path) + _state.value.audioPlayHistory.filterNot { it == path }).take(MAX_AUDIO_HISTORY)
+        val counts = LinkedHashMap(_state.value.audioPlayCounts)
+        counts[path] = ((counts[path] ?: 0) + 1).coerceAtMost(999_999)
+        while (counts.size > MAX_AUDIO_HISTORY * 2) {
+            val oldest = counts.keys.firstOrNull() ?: break
+            counts.remove(oldest)
+        }
+        prefs.edit()
+            .putString(KEY_AUDIO_HISTORY, encodeList(history))
+            .putString(KEY_AUDIO_PLAY_COUNTS, encodeIntMap(counts))
+            .apply()
+        _state.value = _state.value.copy(audioPlayHistory = history, audioPlayCounts = counts)
+    }
+
+    fun setAudioShowRemainingTime(showRemaining: Boolean) {
+        prefs.edit().putBoolean(KEY_AUDIO_SHOW_REMAINING, showRemaining).apply()
+        _state.value = _state.value.copy(audioShowRemainingTime = showRemaining)
+    }
+
+    fun saveAudioPlaybackState(queuePaths: List<String>, index: Int, positionMs: Long) {
+        val bounded = queuePaths.take(MAX_AUDIO_QUEUE)
+        val safeIdx = if (bounded.isEmpty()) 0 else index.coerceIn(0, bounded.lastIndex)
+        val safePos = positionMs.coerceAtLeast(0L)
+        prefs.edit()
+            .putString(KEY_AUDIO_LAST_QUEUE, encodeList(bounded))
+            .putInt(KEY_AUDIO_LAST_INDEX, safeIdx)
+            .putLong(KEY_AUDIO_LAST_POS, safePos)
+            .apply()
+        _state.value = _state.value.copy(
+            audioLastQueuePaths = bounded,
+            audioLastQueueIndex = safeIdx,
+            audioLastPositionMs = safePos
+        )
+    }
+
+    fun setAudioSpeedAndPitch(speed: Float, pitchSemitones: Float) {
+        val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+        val safePitch = pitchSemitones.coerceIn(-12f, 12f)
+        prefs.edit()
+            .putFloat(KEY_AUDIO_SPEED, safeSpeed)
+            .putFloat(KEY_AUDIO_PITCH_ST, safePitch)
+            .apply()
+        _state.value = _state.value.copy(audioPlaybackSpeed = safeSpeed, audioPitchSemitones = safePitch)
+    }
+
+    fun setAudioShuffle(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUDIO_SHUFFLE, enabled).apply()
+        _state.value = _state.value.copy(audioShuffle = enabled)
+    }
+
+    fun setAudioRepeatMode(mode: RepeatMode) {
+        prefs.edit().putString(KEY_AUDIO_REPEAT_MODE, mode.name).apply()
+        _state.value = _state.value.copy(audioRepeatMode = mode)
+    }
+
+    fun clearAudioPlaybackState() {
+        prefs.edit()
+            .remove(KEY_AUDIO_LAST_QUEUE)
+            .remove(KEY_AUDIO_LAST_INDEX)
+            .remove(KEY_AUDIO_LAST_POS)
+            .apply()
+        _state.value = _state.value.copy(
+            audioLastQueuePaths = emptyList(),
+            audioLastQueueIndex = 0,
+            audioLastPositionMs = 0L
+        )
+    }
+
     fun resetMediaAndDspSettings() {
         prefs.edit()
             .remove(KEY_MEDIA_EFFICIENCY_MODE)
@@ -793,6 +900,11 @@ class AppPreferences(context: Context) {
             .remove(KEY_SUBTITLE_STYLE)
             .remove(KEY_VIDEO_BEHAVIOR)
             .remove(KEY_VIDEO_POSITIONS)
+            .remove(KEY_AUDIO_SHOW_REMAINING)
+            .remove(KEY_AUDIO_SPEED)
+            .remove(KEY_AUDIO_PITCH_ST)
+            .remove(KEY_AUDIO_SHUFFLE)
+            .remove(KEY_AUDIO_REPEAT_MODE)
             .apply()
         _state.value = _state.value.copy(
             mediaEfficiencyMode = MediaEfficiencyMode.ORIGINAL,
@@ -803,7 +915,12 @@ class AppPreferences(context: Context) {
             customVideoPresets = emptyList(),
             subtitleStylePrefs = SubtitleStylePrefs(),
             videoBehaviorPrefs = VideoPlayerBehaviorPrefs(),
-            videoPositions = emptyMap()
+            videoPositions = emptyMap(),
+            audioShowRemainingTime = false,
+            audioPlaybackSpeed = 1.0f,
+            audioPitchSemitones = 0f,
+            audioShuffle = false,
+            audioRepeatMode = RepeatMode.OFF
         )
     }
 
@@ -867,6 +984,11 @@ class AppPreferences(context: Context) {
             .putString(KEY_CUSTOM_VIDEO_PRESETS, encodeCustomVideoPresets(merged.customVideoPresets.take(MAX_CUSTOM_PRESETS)))
             .putString(KEY_SUBTITLE_STYLE, encodeSubtitleStyle(merged.subtitleStylePrefs.normalized()))
             .putString(KEY_VIDEO_BEHAVIOR, encodeVideoBehavior(merged.videoBehaviorPrefs.normalized()))
+            .putBoolean(KEY_AUDIO_SHOW_REMAINING, merged.audioShowRemainingTime)
+            .putFloat(KEY_AUDIO_SPEED, merged.audioPlaybackSpeed.coerceIn(0.5f, 2.0f))
+            .putFloat(KEY_AUDIO_PITCH_ST, merged.audioPitchSemitones.coerceIn(-12f, 12f))
+            .putBoolean(KEY_AUDIO_SHUFFLE, merged.audioShuffle)
+            .putString(KEY_AUDIO_REPEAT_MODE, merged.audioRepeatMode.name)
             .apply {
                 if (!merged.startFavoritePath.isNullOrBlank()) putString(KEY_START_FAVORITE_PATH, merged.startFavoritePath)
                 else remove(KEY_START_FAVORITE_PATH)
@@ -1177,6 +1299,20 @@ class AppPreferences(context: Context) {
         private const val KEY_SUBTITLE_STYLE = "subtitle_style_prefs"
         private const val KEY_VIDEO_BEHAVIOR = "video_behavior_prefs"
         private const val KEY_VIDEO_POSITIONS = "video_resume_positions"
+        private const val MAX_AUDIO_FAVORITES = 500
+        private const val MAX_AUDIO_HISTORY = 120
+        private const val MAX_AUDIO_QUEUE = 400
+        private const val KEY_AUDIO_FAVORITES = "audio_favorites"
+        private const val KEY_AUDIO_HISTORY = "audio_play_history"
+        private const val KEY_AUDIO_PLAY_COUNTS = "audio_play_counts"
+        private const val KEY_AUDIO_SHOW_REMAINING = "audio_show_remaining"
+        private const val KEY_AUDIO_LAST_QUEUE = "audio_last_queue"
+        private const val KEY_AUDIO_LAST_INDEX = "audio_last_index"
+        private const val KEY_AUDIO_LAST_POS = "audio_last_pos"
+        private const val KEY_AUDIO_PITCH_ST = "audio_pitch_semitones"
+        private const val KEY_AUDIO_SPEED = "audio_playback_speed"
+        private const val KEY_AUDIO_SHUFFLE = "audio_shuffle"
+        private const val KEY_AUDIO_REPEAT_MODE = "audio_repeat_mode"
 
         internal fun encodeAudioDspProfile(p: AudioDspProfile): String = JSONObject().apply {
             put("enabled", p.enabled)

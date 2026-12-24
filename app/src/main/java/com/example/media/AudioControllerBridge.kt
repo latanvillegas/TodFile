@@ -225,11 +225,127 @@ class AudioControllerBridge(private val app: Application) {
     }
 
     fun setPlaybackSpeed(speed: Float) {
+        setSpeedAndPitch(speed, _state.value.pitchSemitones)
+    }
+
+    fun setSpeedAndPitch(speed: Float, pitchSemitones: Float) {
         val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+        val safePitch = pitchSemitones.coerceIn(-12f, 12f)
         withController(createIfNeeded = false) { c ->
-            c.setPlaybackSpeed(safeSpeed)
-            _state.value = _state.value.copy(playbackSpeed = safeSpeed)
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_SET_SPEED_PITCH,
+                Bundle().apply {
+                    putFloat(TodFilesAudioService.EXTRA_SPEED, safeSpeed)
+                    putFloat(TodFilesAudioService.EXTRA_PITCH_SEMITONES, safePitch)
+                }
+            )
+            _state.value = _state.value.copy(playbackSpeed = safeSpeed, pitchSemitones = safePitch)
         }
+    }
+
+    fun setAbLoop(pointAMs: Long?, pointBMs: Long?, active: Boolean) {
+        val valid = active && pointAMs != null && pointBMs != null && pointBMs > pointAMs + 250L
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_SET_AB_LOOP,
+                Bundle().apply {
+                    putLong(TodFilesAudioService.EXTRA_AB_POINT_A, pointAMs ?: -1L)
+                    putLong(TodFilesAudioService.EXTRA_AB_POINT_B, pointBMs ?: -1L)
+                    putBoolean(TodFilesAudioService.EXTRA_AB_ACTIVE, valid)
+                }
+            )
+        }
+        _state.value = _state.value.copy(abPointAMs = pointAMs, abPointBMs = pointBMs, abLoopActive = valid)
+    }
+
+    fun clearAbLoop() = setAbLoop(null, null, false)
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_MOVE_QUEUE_ITEM,
+                Bundle().apply {
+                    putInt(TodFilesAudioService.EXTRA_QUEUE_FROM, fromIndex)
+                    putInt(TodFilesAudioService.EXTRA_QUEUE_TO, toIndex)
+                }
+            )
+        }
+    }
+
+    fun removeQueueItem(index: Int) {
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_REMOVE_QUEUE_ITEM,
+                Bundle().apply { putInt(TodFilesAudioService.EXTRA_QUEUE_INDEX, index) }
+            )
+        }
+    }
+
+    fun insertPlayNext(path: String) {
+        if (!MediaSourceGuard.isAllowedSource(path)) return
+        withController(createIfNeeded = true) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_INSERT_QUEUE_NEXT,
+                Bundle().apply { putString(TodFilesAudioService.EXTRA_QUEUE_PATH, path) }
+            )
+        }
+    }
+
+    fun appendToQueue(path: String) {
+        if (!MediaSourceGuard.isAllowedSource(path)) return
+        withController(createIfNeeded = true) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_APPEND_QUEUE_ITEM,
+                Bundle().apply { putString(TodFilesAudioService.EXTRA_QUEUE_PATH, path) }
+            )
+        }
+    }
+
+    fun clearQueue() {
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(c, TodFilesAudioService.CMD_CLEAR_QUEUE, Bundle.EMPTY)
+        }
+    }
+
+    fun invalidateArtwork(path: String) {
+        withController(createIfNeeded = false) { c ->
+            sendCustomCommand(
+                c,
+                TodFilesAudioService.CMD_INVALIDATE_ARTWORK,
+                Bundle().apply { putString(TodFilesAudioService.EXTRA_QUEUE_PATH, path) }
+            )
+        }
+    }
+
+    fun restoreQueuePaused(paths: List<String>, index: Int, positionMs: Long): Boolean {
+        val (safePaths, safeIdx) = MediaSourceGuard.filterAllowedSources(paths, index)
+        if (safePaths.isEmpty() || safeIdx < 0) return false
+        val items = safePaths.mapNotNull { path ->
+            val fallbackTitle = if (path.startsWith("content://", ignoreCase = true)) {
+                Uri.parse(path).lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.')
+                    ?.takeIf { it.isNotBlank() } ?: app.getString(R.string.audio_local_artist)
+            } else {
+                File(path).nameWithoutExtension.ifBlank { File(path).name }
+            }
+            OfflineMediaFactory.buildLocalMediaItem(
+                pathOrUri = path,
+                title = fallbackTitle,
+                artist = app.getString(R.string.audio_local_artist)
+            )
+        }
+        if (items.isEmpty()) return false
+        withController(createIfNeeded = true) { c ->
+            c.setMediaItems(items, safeIdx.coerceIn(0, items.lastIndex), positionMs.coerceAtLeast(0L))
+            c.prepare()
+            c.pause()
+        }
+        return true
     }
 
     /**
@@ -420,7 +536,15 @@ class AudioControllerBridge(private val app: Application) {
             audioSessionId = prev.audioSessionId,
             sleepTimerMode = prev.sleepTimerMode,
             sleepTimerEndElapsedMs = prev.sleepTimerEndElapsedMs,
-            sleepTimerRemainingMs = remMs
+            sleepTimerRemainingMs = remMs,
+            pitchSemitones = prev.pitchSemitones,
+            abPointAMs = if (prev.currentPath == currentPath) prev.abPointAMs else null,
+            abPointBMs = if (prev.currentPath == currentPath) prev.abPointBMs else null,
+            abLoopActive = if (prev.currentPath == currentPath) prev.abLoopActive else false,
+            mimeType = if (prev.currentPath == currentPath) prev.mimeType else "",
+            sampleRateHz = if (prev.currentPath == currentPath) prev.sampleRateHz else 0,
+            bitrateBps = if (prev.currentPath == currentPath) prev.bitrateBps else 0,
+            channelCount = if (prev.currentPath == currentPath) prev.channelCount else 0
         )
     }
 
@@ -450,11 +574,22 @@ class AudioControllerBridge(private val app: Application) {
             (sleepEnd - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
         } else 0L
 
+        val abA = extras.getLong(TodFilesAudioService.EXTRA_AB_POINT_A, -1L).takeIf { it >= 0L }
+        val abB = extras.getLong(TodFilesAudioService.EXTRA_AB_POINT_B, -1L).takeIf { it >= 0L }
+        val abActive = extras.getBoolean(TodFilesAudioService.EXTRA_AB_ACTIVE, false)
         _state.value = _state.value.copy(
             audioSessionId = sessionId,
             sleepTimerMode = sleepMode,
             sleepTimerEndElapsedMs = sleepEnd,
-            sleepTimerRemainingMs = sleepRem
+            sleepTimerRemainingMs = sleepRem,
+            pitchSemitones = extras.getFloat(TodFilesAudioService.EXTRA_PITCH_SEMITONES, _state.value.pitchSemitones),
+            abPointAMs = abA,
+            abPointBMs = abB,
+            abLoopActive = abActive,
+            mimeType = extras.getString(TodFilesAudioService.EXTRA_TECH_MIME, _state.value.mimeType).orEmpty(),
+            sampleRateHz = extras.getInt(TodFilesAudioService.EXTRA_TECH_SAMPLE_RATE, _state.value.sampleRateHz),
+            bitrateBps = extras.getInt(TodFilesAudioService.EXTRA_TECH_BITRATE, _state.value.bitrateBps),
+            channelCount = extras.getInt(TodFilesAudioService.EXTRA_TECH_CHANNELS, _state.value.channelCount)
         )
 
         val engine = runCatching {
