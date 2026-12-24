@@ -764,7 +764,7 @@ fun BrowserScreen(
                             if (groupedSections.isEmpty()) {
                                 items.map { it.path }
                             } else {
-                                buildList {
+                                buildList<String?> {
                                     groupedSections.forEach { section ->
                                         add(section.items.firstOrNull()?.path)
                                         section.items.forEach { add(it.path) }

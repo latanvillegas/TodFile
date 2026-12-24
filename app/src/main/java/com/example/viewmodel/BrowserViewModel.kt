@@ -12,7 +12,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
-import com.example.ui.screens.AudioMetadataCache
+import com.example.data.AudioMetadataCache
 import com.example.core.fs.AnalysisProgressState
 import com.example.core.fs.AnalysisReport
 import com.example.core.fs.AppEntry

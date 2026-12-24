@@ -144,9 +144,12 @@ object SmartPlaylistEngine {
         val byPath = allAudio.associateBy { it.path }
 
         val favorites = allAudio
+            .asSequence()
             .filter { it.path in favoritePaths }
+            .distinctBy { it.path }
             .sortedBy { it.name.lowercase() }
             .take(cap)
+            .toList()
 
         val mostPlayed = playCounts.entries
             .asSequence()
@@ -164,8 +167,11 @@ object SmartPlaylistEngine {
             .toList()
 
         val recentlyAdded = allAudio
-            .sortedByDescending { it.lastModifiedMs }
+            .asSequence()
+            .distinctBy { it.path }
+            .sortedByDescending { it.lastModified }
             .take(cap)
+            .toList()
 
         return listOf(
             SmartPlaylist(SmartPlaylistId.FAVORITES, favorites),

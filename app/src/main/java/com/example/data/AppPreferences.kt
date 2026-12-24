@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.core.fs.AudioDspProfile
 import com.example.core.fs.AudioDspScope
+import com.example.core.fs.AudioQueueLogic
 import com.example.core.fs.CustomAudioPreset
 import com.example.core.fs.CustomVideoPreset
 import com.example.core.fs.DateFormatStyle
@@ -841,17 +842,16 @@ class AppPreferences(context: Context) {
     }
 
     fun saveAudioPlaybackState(queuePaths: List<String>, index: Int, positionMs: Long) {
-        val bounded = queuePaths.take(MAX_AUDIO_QUEUE)
-        val safeIdx = if (bounded.isEmpty()) 0 else index.coerceIn(0, bounded.lastIndex)
-        val safePos = positionMs.coerceAtLeast(0L)
+        val window = AudioQueueLogic.windowForPersistence(queuePaths, index, MAX_AUDIO_QUEUE)
+        val safePos = if (window.paths.isEmpty()) 0L else positionMs.coerceAtLeast(0L)
         prefs.edit()
-            .putString(KEY_AUDIO_LAST_QUEUE, encodeList(bounded))
-            .putInt(KEY_AUDIO_LAST_INDEX, safeIdx)
+            .putString(KEY_AUDIO_LAST_QUEUE, encodeList(window.paths))
+            .putInt(KEY_AUDIO_LAST_INDEX, window.index)
             .putLong(KEY_AUDIO_LAST_POS, safePos)
             .apply()
         _state.value = _state.value.copy(
-            audioLastQueuePaths = bounded,
-            audioLastQueueIndex = safeIdx,
+            audioLastQueuePaths = window.paths,
+            audioLastQueueIndex = window.index,
             audioLastPositionMs = safePos
         )
     }

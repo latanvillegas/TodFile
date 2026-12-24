@@ -130,7 +130,6 @@ import com.example.ui.components.PackageBadgeRow
 import com.example.ui.components.viewModeIcon
 import com.example.ui.components.viewModeLabelRes
 import android.media.MediaMetadataRetriever
-import android.util.LruCache
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Favorite
@@ -143,6 +142,7 @@ import com.example.core.fs.MusicLibraryTab
 import com.example.core.fs.MusicSortOption
 import com.example.core.fs.SmartPlaylistEngine
 import com.example.core.fs.SmartPlaylistId
+import com.example.data.AudioMetadataCache
 import com.example.data.SafTreeStatus
 import com.example.ui.components.AudioVinylPlaceholder
 import com.example.ui.components.PlaylistDialog
@@ -158,36 +158,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
-
-/**
- * Bounded in-memory LRU cache for extracted audio metadata keyed by path, size, and mtime.
- * Trimmed automatically on onTrimMemory and invalidated on tag/artwork edits.
- */
-object AudioMetadataCache {
-    private const val MAX_ENTRIES = 5000
-    private val cache = LruCache<String, AudioTrackMeta>(MAX_ENTRIES)
-
-    fun keyFor(item: FileItem): String = "${item.path}|${item.sizeBytes}|${item.lastModifiedMs}"
-
-    fun get(item: FileItem): AudioTrackMeta? = cache.get(keyFor(item))
-
-    fun put(item: FileItem, meta: AudioTrackMeta) {
-        cache.put(keyFor(item), meta)
-    }
-
-    fun invalidatePath(path: String) {
-        val prefix = "$path|"
-        cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
-    }
-
-    fun trimToHalf() {
-        cache.trimToSize((MAX_ENTRIES / 2).coerceAtLeast(100))
-    }
-
-    fun clear() {
-        cache.evictAll()
-    }
-}
 
 @Composable
 private fun SimpleTopBar(
@@ -285,7 +255,10 @@ fun CategoryScreen(
         val cachedHits = LinkedHashMap<String, AudioTrackMeta>()
         val missing = ArrayList<FileItem>()
         for (item in allAudio) {
-            if (item.path in audioMetaMap) continue
+            val existing = audioMetaMap[item.path]
+            if (existing != null && existing.sizeBytes == item.size && existing.lastModified == item.lastModified) {
+                continue
+            }
             val cached = AudioMetadataCache.get(item)
             if (cached != null) {
                 cachedHits[item.path] = cached
@@ -333,8 +306,8 @@ fun CategoryScreen(
                                     genre = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty().trim(),
                                     folderPath = f.parent.orEmpty(),
                                     folderName = f.parentFile?.name.orEmpty(),
-                                    sizeBytes = item.sizeBytes,
-                                    lastModified = item.lastModifiedMs
+                                    sizeBytes = item.size,
+                                    lastModified = item.lastModified
                                 )
                             }.getOrElse {
                                 AudioTrackMeta(
@@ -342,8 +315,8 @@ fun CategoryScreen(
                                     title = f.nameWithoutExtension,
                                     folderPath = f.parent.orEmpty(),
                                     folderName = f.parentFile?.name.orEmpty(),
-                                    sizeBytes = item.sizeBytes,
-                                    lastModified = item.lastModifiedMs
+                                    sizeBytes = item.size,
+                                    lastModified = item.lastModified
                                 )
                             }
                             AudioMetadataCache.put(item, meta)
@@ -399,7 +372,7 @@ fun CategoryScreen(
             MusicLibraryTab.FAVORITES -> baseItems.filter { it.path in favoriteAudioPaths }
             MusicLibraryTab.RECENTS -> {
                 val ordered = audioPlayHistory.mapNotNull { byPath[it] }
-                if (ordered.isNotEmpty()) ordered else baseItems.sortedByDescending { it.lastModifiedMs }.take(50)
+                if (ordered.isNotEmpty()) ordered else baseItems.sortedByDescending { it.lastModified }.take(50)
             }
             MusicLibraryTab.ALBUMS -> if (selectedAudioGroup != null) {
                 baseItems.filter { (audioMetaMap[it.path]?.album?.ifBlank { unknownGroupLabel } ?: unknownGroupLabel) == selectedAudioGroup }
@@ -419,8 +392,8 @@ fun CategoryScreen(
             MusicSortOption.TITLE -> pool.sortedBy { it.name.lowercase() }
             MusicSortOption.ARTIST -> pool.sortedBy { (audioMetaMap[it.path]?.artist ?: "~").lowercase() }
             MusicSortOption.ALBUM -> pool.sortedBy { (audioMetaMap[it.path]?.album ?: "~").lowercase() }
-            MusicSortOption.RECENT -> pool.sortedByDescending { it.lastModifiedMs }
-            MusicSortOption.SIZE -> pool.sortedByDescending { it.sizeBytes }
+            MusicSortOption.RECENT -> pool.sortedByDescending { it.lastModified }
+            MusicSortOption.SIZE -> pool.sortedByDescending { it.size }
         }
     }
 
@@ -678,7 +651,7 @@ fun CategoryScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${groupItems.size} · ${FileTypeClassifier.formatBytes(groupItems.sumOf { it.sizeBytes }, userPrefs.sizeUnitBinary)}",
+                                            text = "${groupItems.size} · ${FileTypeClassifier.formatBytes(groupItems.sumOf { it.size }, userPrefs.sizeUnitBinary)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = ext.mutedText
                                         )

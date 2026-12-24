@@ -30,6 +30,7 @@ import com.example.core.fs.AbLoopState
 import com.example.core.fs.AudioDspScope
 import com.example.core.fs.AudioErrorRecoveryGuard
 import com.example.core.fs.AudioPitchMath
+import com.example.core.fs.AudioQueueLogic
 import com.example.core.fs.MediaErrorCategory
 import com.example.core.fs.MediaSlot
 import com.example.core.fs.MediaSourceGuard
@@ -679,21 +680,24 @@ class TodFilesAudioService : MediaSessionService() {
         val active = player ?: return
         val count = active.mediaItemCount
         if (count <= 0) return
-        val paths = ArrayList<String>(minOf(count, 400))
-        for (i in 0 until minOf(count, 400)) {
+        val rawCurrent = active.currentMediaItemIndex.coerceIn(0, count - 1)
+        val paths = ArrayList<String>(count)
+        var mappedCurrent = 0
+        for (i in 0 until count) {
             val id = active.getMediaItemAt(i).mediaId
             if (id.isNotBlank() && MediaSourceGuard.isAllowedSource(id)) {
+                if (i == rawCurrent) mappedCurrent = paths.size
                 paths.add(id)
             }
         }
         if (paths.isEmpty()) return
-        val idx = active.currentMediaItemIndex.coerceIn(0, paths.lastIndex)
+        val window = AudioQueueLogic.windowForPersistence(paths, mappedCurrent, 400)
         val pos = active.currentPosition.coerceAtLeast(0L)
         if (immediate) {
-            appPrefs.saveAudioPlaybackState(paths, idx, pos)
+            appPrefs.saveAudioPlaybackState(window.paths, window.index, pos)
         } else {
             serviceScope.launch(Dispatchers.IO) {
-                appPrefs.saveAudioPlaybackState(paths, idx, pos)
+                appPrefs.saveAudioPlaybackState(window.paths, window.index, pos)
             }
         }
     }

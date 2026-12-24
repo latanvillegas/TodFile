@@ -4,8 +4,8 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import com.example.data.ExternalUriResolver
+import com.example.data.AudioMetadataCache
 import com.example.data.MediaThumbnailLoader
-import com.example.ui.screens.AudioMetadataCache
 import com.example.ui.theme.PaperTextureCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
