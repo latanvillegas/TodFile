@@ -45,4 +45,36 @@ object AudioQueueLogic {
             else -> 0
         }
     }
+
+    /**
+     * Returns a bounded contiguous window centered around [currentIndex] when persisting
+     * large queues so the active track and its resume position are never dropped or misaligned.
+     */
+    fun windowForPersistence(
+        queuePaths: List<String>,
+        currentIndex: Int,
+        maxEntries: Int
+    ): PersistedQueueWindow {
+        if (queuePaths.isEmpty() || maxEntries <= 0) {
+            return PersistedQueueWindow(emptyList(), 0, wasTruncated = queuePaths.isNotEmpty())
+        }
+        val safeCurrent = currentIndex.coerceIn(0, queuePaths.lastIndex)
+        if (queuePaths.size <= maxEntries) {
+            return PersistedQueueWindow(queuePaths, safeCurrent, wasTruncated = false)
+        }
+        val start = (safeCurrent - maxEntries / 2).coerceIn(0, queuePaths.size - maxEntries)
+        val endExclusive = start + maxEntries
+        return PersistedQueueWindow(
+            paths = queuePaths.subList(start, endExclusive).toList(),
+            index = safeCurrent - start,
+            wasTruncated = true
+        )
+    }
 }
+
+data class PersistedQueueWindow(
+    val paths: List<String>,
+    val index: Int,
+    val wasTruncated: Boolean
+)
+

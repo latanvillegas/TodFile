@@ -36,7 +36,21 @@ enum class ViewMode {
 enum class ThemeMode {
     SYSTEM,
     LIGHT,
-    DARK_AMOLED
+    DARK_AMOLED,
+    PAPER_SEPIA,
+    PAPER_BOOK,
+    PAPER_KRAFT,
+    PAPER_LAID,
+    PAPER_CHARCOAL,
+    PAPER_IVORY,
+    PAPER_MINERAL,
+    PAPER_RECYCLED;
+
+    val isPaperTheme: Boolean
+        get() = ordinal >= PAPER_SEPIA.ordinal
+
+    val isDarkPalette: Boolean
+        get() = this == DARK_AMOLED || this == PAPER_CHARCOAL
 }
 
 enum class MediaCategory {

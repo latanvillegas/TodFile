@@ -79,4 +79,77 @@ object TodFilesColors {
     val HomeTextMutedLight = Color(0xFF5A6370)
 
     val HomeProgressCyan = Color(0xFF2DA9E6)
+
+    // 8 Realistic Paper Theme palettes (existing pure #FFFFFF Light & #000000 AMOLED preserved untouched)
+    // A. Papel Sepia Antiguo
+    val PaperSepiaBg = Color(0xFFF2E6CE)
+    val PaperSepiaSurface = Color(0xFFFAF2E1)
+    val PaperSepiaInk = Color(0xFF2B1E12)
+    val PaperSepiaMuted = Color(0xFF6B5640)
+    val PaperSepiaAccent = Color(0xFF8C4A27)
+    val PaperSepiaBorder = Color(0xFFD6C2A1)
+    val PaperSepiaPressed = Color(0xFFE7D7B9)
+
+    // B. Papel Libro Clásico
+    val PaperBookBg = Color(0xFFF8F4E8)
+    val PaperBookSurface = Color(0xFFFFFDF7)
+    val PaperBookInk = Color(0xFF221F1B)
+    val PaperBookMuted = Color(0xFF656056)
+    val PaperBookAccent = Color(0xFF355E4B)
+    val PaperBookBorder = Color(0xFFDDD5C4)
+    val PaperBookPressed = Color(0xFFEDE6D5)
+
+    // C. Papel Kraft Natural
+    val PaperKraftBg = Color(0xFFE2CCA8)
+    val PaperKraftSurface = Color(0xFFEAD7B7)
+    val PaperKraftInk = Color(0xFF26190F)
+    val PaperKraftMuted = Color(0xFF5D4631)
+    val PaperKraftAccent = Color(0xFF7D3C1D)
+    val PaperKraftBorder = Color(0xFFC4AA82)
+    val PaperKraftPressed = Color(0xFFD6BC94)
+
+    // D. Papel Verjurado de Archivo
+    val PaperLaidBg = Color(0xFFF4EFE6)
+    val PaperLaidSurface = Color(0xFFFBF8F1)
+    val PaperLaidInk = Color(0xFF1D2733)
+    val PaperLaidMuted = Color(0xFF586470)
+    val PaperLaidAccent = Color(0xFF2B547E)
+    val PaperLaidBorder = Color(0xFFD4CFC4)
+    val PaperLaidPressed = Color(0xFFE8E2D7)
+
+    // E. Papel Carbón Nocturno
+    val PaperCharcoalBg = Color(0xFF1A1816)
+    val PaperCharcoalSurface = Color(0xFF23201D)
+    val PaperCharcoalInk = Color(0xFFE8DFD1)
+    val PaperCharcoalMuted = Color(0xFFA79C8C)
+    val PaperCharcoalAccent = Color(0xFFC89B62)
+    val PaperCharcoalBorder = Color(0xFF3A342E)
+    val PaperCharcoalPressed = Color(0xFF2D2925)
+
+    // F. Papel Marfil
+    val PaperIvoryBg = Color(0xFFFFF9E9)
+    val PaperIvorySurface = Color(0xFFFFFCF3)
+    val PaperIvoryInk = Color(0xFF39372D)
+    val PaperIvoryMuted = Color(0xFF746F5F)
+    val PaperIvoryAccent = Color(0xFF9A875B)
+    val PaperIvoryBorder = Color(0xFFE2DAC3)
+    val PaperIvoryPressed = Color(0xFFF3ECD8)
+
+    // G. Papel Gris Mineral
+    val PaperMineralBg = Color(0xFFE1E2DF)
+    val PaperMineralSurface = Color(0xFFEFF0ED)
+    val PaperMineralInk = Color(0xFF353A3C)
+    val PaperMineralMuted = Color(0xFF60676A)
+    val PaperMineralAccent = Color(0xFF52676D)
+    val PaperMineralBorder = Color(0xFFC6C8C4)
+    val PaperMineralPressed = Color(0xFFD5D7D3)
+
+    // H. Papel Reciclado
+    val PaperRecycledBg = Color(0xFFD5CBB7)
+    val PaperRecycledSurface = Color(0xFFE3DAC9)
+    val PaperRecycledInk = Color(0xFF423F35)
+    val PaperRecycledMuted = Color(0xFF696456)
+    val PaperRecycledAccent = Color(0xFF70654F)
+    val PaperRecycledBorder = Color(0xFFB8AE98)
+    val PaperRecycledPressed = Color(0xFFC9BFA9)
 }

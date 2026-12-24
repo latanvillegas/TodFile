@@ -26,8 +26,11 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
+import com.example.core.fs.AbLoopState
 import com.example.core.fs.AudioDspScope
 import com.example.core.fs.AudioErrorRecoveryGuard
+import com.example.core.fs.AudioPitchMath
+import com.example.core.fs.AudioQueueLogic
 import com.example.core.fs.MediaErrorCategory
 import com.example.core.fs.MediaSlot
 import com.example.core.fs.MediaSourceGuard
@@ -35,6 +38,8 @@ import com.example.core.fs.PlaybackObservationAction
 import com.example.core.fs.RepeatMode
 import com.example.core.fs.SleepTimerMode
 import com.example.data.AppPreferences
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.example.data.MediaThumbnailLoader
 import com.example.media.AudioEffectsController
 import com.example.media.OfflineMediaFactory
@@ -71,7 +76,15 @@ data class AudioPlaybackState(
     val audioSessionId: Int = 0,
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
     val sleepTimerEndElapsedMs: Long = 0L,
-    val sleepTimerRemainingMs: Long = 0L
+    val sleepTimerRemainingMs: Long = 0L,
+    val pitchSemitones: Float = 0f,
+    val abPointAMs: Long? = null,
+    val abPointBMs: Long? = null,
+    val abLoopActive: Boolean = false,
+    val mimeType: String = "",
+    val sampleRateHz: Int = 0,
+    val bitrateBps: Int = 0,
+    val channelCount: Int = 0
 ) {
     val currentPath: String? get() = queue.getOrNull(currentIndex)
     val hasTrack: Boolean get() = currentPath != null
@@ -95,7 +108,15 @@ data class AudioPlaybackState(
             audioSessionId == other.audioSessionId &&
             sleepTimerMode == other.sleepTimerMode &&
             sleepTimerEndElapsedMs == other.sleepTimerEndElapsedMs &&
-            sleepTimerRemainingMs == other.sleepTimerRemainingMs
+            sleepTimerRemainingMs == other.sleepTimerRemainingMs &&
+            pitchSemitones == other.pitchSemitones &&
+            abPointAMs == other.abPointAMs &&
+            abPointBMs == other.abPointBMs &&
+            abLoopActive == other.abLoopActive &&
+            mimeType == other.mimeType &&
+            sampleRateHz == other.sampleRateHz &&
+            bitrateBps == other.bitrateBps &&
+            channelCount == other.channelCount
     }
 
     override fun hashCode(): Int {
@@ -116,6 +137,14 @@ data class AudioPlaybackState(
         result = 31 * result + sleepTimerMode.hashCode()
         result = 31 * result + sleepTimerEndElapsedMs.hashCode()
         result = 31 * result + sleepTimerRemainingMs.hashCode()
+        result = 31 * result + pitchSemitones.hashCode()
+        result = 31 * result + (abPointAMs?.hashCode() ?: 0)
+        result = 31 * result + (abPointBMs?.hashCode() ?: 0)
+        result = 31 * result + abLoopActive.hashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + sampleRateHz
+        result = 31 * result + bitrateBps
+        result = 31 * result + channelCount
         return result
     }
 }
@@ -143,6 +172,12 @@ class TodFilesAudioService : MediaSessionService() {
     private lateinit var sleepTimer: SleepTimerController
     private lateinit var appPrefs: AppPreferences
     private var lastChannelCount: Int = 2
+    private var lastSampleRateHz: Int = 0
+    private var lastBitrateBps: Int = 0
+    private var lastMimeType: String = ""
+    private var currentPitchSemitones: Float = 0f
+    private var abLoop = AbLoopState()
+    private var abLoopJob: Job? = null
 
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -150,8 +185,17 @@ class TodFilesAudioService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+            // Reset A-B loop on track change so loop markers never leak to another song
+            val prevHadLoop = abLoop.pointAMs != null || abLoop.pointBMs != null || abLoop.active
+            if (prevHadLoop && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                resetAbLoop()
+            }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            ) {
                 if (sleepTimer.notifyItemEndedOrTransitioned()) {
+                    resetAbLoop()
+                    saveAudioQueueSnapshot()
                     return
                 }
             }
@@ -159,7 +203,30 @@ class TodFilesAudioService : MediaSessionService() {
                 errorGuard.reset()
                 lastArtworkMediaId = null
             }
+            saveAudioQueueSnapshot()
+            mediaItem?.mediaId?.takeIf { it.isNotBlank() && MediaSourceGuard.isAllowedSource(it) }?.let { id ->
+                serviceScope.launch(Dispatchers.IO) {
+                    appPrefs.recordAudioPlayed(id)
+                }
+            }
             enrichCurrentTrackMetadataAsync(mediaItem)
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            serviceScope.launch(Dispatchers.IO) {
+                appPrefs.setAudioShuffle(shuffleModeEnabled)
+            }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            val mode = when (repeatMode) {
+                Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+                Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                else -> RepeatMode.OFF
+            }
+            serviceScope.launch(Dispatchers.IO) {
+                appPrefs.setAudioRepeatMode(mode)
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -187,9 +254,13 @@ class TodFilesAudioService : MediaSessionService() {
                 if (player?.playerError == null) {
                     errorGuard.reset()
                 }
-            } else if (handle != null && player?.playWhenReady == false) {
-                PlaybackCoordinator.onPlaybackStopped(handle)
+            } else {
+                if (handle != null && player?.playWhenReady == false) {
+                    PlaybackCoordinator.onPlaybackStopped(handle)
+                }
+                saveAudioQueueSnapshot()
             }
+            updateAbLoopJob()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -199,6 +270,7 @@ class TodFilesAudioService : MediaSessionService() {
                 applyMusicDspFromPrefs()
             } else if (playbackState == Player.STATE_ENDED) {
                 sleepTimer.notifyItemEndedOrTransitioned()
+                saveAudioQueueSnapshot()
                 coordinationHandle?.let { PlaybackCoordinator.onPlaybackStopped(it) }
             }
         }
@@ -238,7 +310,14 @@ class TodFilesAudioService : MediaSessionService() {
                     .add(SessionCommand(CMD_RELOAD_MUSIC_DSP, Bundle.EMPTY))
                     .add(SessionCommand(CMD_SET_SLEEP_TIMER, Bundle.EMPTY))
                     .add(SessionCommand(CMD_SET_SPEED_PITCH, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_AB_LOOP, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_MOVE_QUEUE_ITEM, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_REMOVE_QUEUE_ITEM, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_INSERT_QUEUE_NEXT, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_APPEND_QUEUE_ITEM, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_CLEAR_QUEUE, Bundle.EMPTY))
                     .add(SessionCommand(CMD_QUERY_MEDIA_EXT, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_INVALIDATE_ARTWORK, Bundle.EMPTY))
                     .build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(sessionCommands)
@@ -348,11 +427,119 @@ class TodFilesAudioService : MediaSessionService() {
                 }
                 CMD_SET_SPEED_PITCH -> {
                     val spd = args.getFloat(EXTRA_SPEED, 1.0f).coerceIn(0.5f, 2.0f)
-                    val preserve = args.getBoolean(EXTRA_PRESERVE_PITCH, true)
-                    player?.playbackParameters = PlaybackParameters(spd, if (preserve) 1.0f else spd)
+                    val hasSemitones = args.containsKey(EXTRA_PITCH_SEMITONES)
+                    val pitchFactor = if (hasSemitones) {
+                        val st = args.getFloat(EXTRA_PITCH_SEMITONES, 0f).coerceIn(
+                            AudioPitchMath.MIN_SEMITONES, AudioPitchMath.MAX_SEMITONES
+                        )
+                        currentPitchSemitones = st
+                        AudioPitchMath.semitonesToPitchFactor(st)
+                    } else {
+                        val preserve = args.getBoolean(EXTRA_PRESERVE_PITCH, true)
+                        currentPitchSemitones = 0f
+                        if (preserve) 1.0f else spd
+                    }
+                    player?.let { p ->
+                        p.playbackParameters = PlaybackParameters(spd, pitchFactor)
+                        // Disable hardware offload whenever pitch or speed deviates from neutral
+                        val needsSoftware = kotlin.math.abs(spd - 1.0f) > 0.01f || kotlin.math.abs(pitchFactor - 1.0f) > 0.01f
+                        if (needsSoftware) {
+                            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                                .setAudioOffloadPreferences(
+                                    AudioOffloadPreferences.Builder()
+                                        .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                                        .build()
+                                ).build()
+                        } else {
+                            applyMusicDspFromPrefs()
+                        }
+                    }
+                    serviceScope.launch(Dispatchers.IO) {
+                        appPrefs.setAudioSpeedAndPitch(spd, currentPitchSemitones)
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_SET_AB_LOOP -> {
+                    val aVal = if (args.containsKey(EXTRA_AB_POINT_A)) args.getLong(EXTRA_AB_POINT_A, -1L).takeIf { it >= 0L } else null
+                    val bVal = if (args.containsKey(EXTRA_AB_POINT_B)) args.getLong(EXTRA_AB_POINT_B, -1L).takeIf { it >= 0L } else null
+                    val activeFlag = args.getBoolean(EXTRA_AB_ACTIVE, false)
+                    abLoop = AbLoopState(pointAMs = aVal, pointBMs = bVal, active = activeFlag && aVal != null && bVal != null && bVal > aVal + 250L)
+                    updateAbLoopJob()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_MOVE_QUEUE_ITEM -> {
+                    val from = args.getInt(EXTRA_QUEUE_FROM, -1)
+                    val to = args.getInt(EXTRA_QUEUE_TO, -1)
+                    player?.let { p ->
+                        if (from in 0 until p.mediaItemCount && to in 0 until p.mediaItemCount && from != to) {
+                            p.moveMediaItem(from, to)
+                        }
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_REMOVE_QUEUE_ITEM -> {
+                    val idx = args.getInt(EXTRA_QUEUE_INDEX, -1)
+                    player?.let { p ->
+                        if (idx in 0 until p.mediaItemCount) {
+                            p.removeMediaItem(idx)
+                        }
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_INSERT_QUEUE_NEXT -> {
+                    val raw = args.getString(EXTRA_QUEUE_PATH).orEmpty()
+                    val item = if (MediaSourceGuard.isAllowedSource(raw)) {
+                        OfflineMediaFactory.buildLocalMediaItem(raw, title = fallbackTitleFor(raw), artist = getString(R.string.audio_local_artist))
+                    } else null
+                    player?.let { p ->
+                        if (item != null) {
+                            val insertAt = if (p.mediaItemCount == 0) 0 else (p.currentMediaItemIndex + 1).coerceIn(0, p.mediaItemCount)
+                            p.addMediaItem(insertAt, item)
+                            if (p.mediaItemCount == 1) {
+                                p.prepare()
+                                p.play()
+                            }
+                        }
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_APPEND_QUEUE_ITEM -> {
+                    val raw = args.getString(EXTRA_QUEUE_PATH).orEmpty()
+                    val item = if (MediaSourceGuard.isAllowedSource(raw)) {
+                        OfflineMediaFactory.buildLocalMediaItem(raw, title = fallbackTitleFor(raw), artist = getString(R.string.audio_local_artist))
+                    } else null
+                    player?.let { p ->
+                        if (item != null) {
+                            p.addMediaItem(item)
+                            if (p.mediaItemCount == 1) {
+                                p.prepare()
+                                p.play()
+                            }
+                        }
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_CLEAR_QUEUE -> {
+                    resetAbLoop()
+                    player?.let { p ->
+                        p.stop()
+                        p.clearMediaItems()
+                    }
+                    serviceScope.launch(Dispatchers.IO) {
+                        appPrefs.clearAudioPlaybackState()
+                    }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
                 }
                 CMD_QUERY_MEDIA_EXT -> {
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
+                }
+                CMD_INVALIDATE_ARTWORK -> {
+                    val targetPath = args.getString(EXTRA_QUEUE_PATH)
+                    val current = player?.currentMediaItem
+                    if (current != null && (targetPath.isNullOrBlank() || current.mediaId == targetPath)) {
+                        lastArtworkMediaId = null
+                        enrichCurrentTrackMetadataAsync(current)
+                    }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
                 }
                 else -> Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
@@ -394,9 +581,33 @@ class TodFilesAudioService : MediaSessionService() {
 
         audioEffects.captureOriginalOffloadPolicy(exoPlayer)
         coordinationHandle = PlaybackCoordinator.register(MediaSlot.AUDIO, exoPlayer)
+        val initialPrefs = appPrefs.reloadFromDisk()
+        exoPlayer.shuffleModeEnabled = initialPrefs.audioShuffle
+        exoPlayer.repeatMode = when (initialPrefs.audioRepeatMode) {
+            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        }
+        val savedSpeed = initialPrefs.audioPlaybackSpeed.coerceIn(0.5f, 2.0f)
+        val savedPitchSt = initialPrefs.audioPitchSemitones.coerceIn(
+            AudioPitchMath.MIN_SEMITONES, AudioPitchMath.MAX_SEMITONES
+        )
+        currentPitchSemitones = savedPitchSt
+        val savedPitchFactor = AudioPitchMath.semitonesToPitchFactor(savedPitchSt)
+        if (kotlin.math.abs(savedSpeed - 1.0f) > 0.01f || kotlin.math.abs(savedPitchFactor - 1.0f) > 0.01f) {
+            exoPlayer.playbackParameters = PlaybackParameters(savedSpeed, savedPitchFactor)
+        }
         exoPlayer.addListener(playerListener)
         player = exoPlayer
-        applyMusicDspFromPrefs(reloadDisk = true)
+        applyMusicDspFromPrefs(reloadDisk = false)
+        if (kotlin.math.abs(savedSpeed - 1.0f) > 0.01f || kotlin.math.abs(savedPitchFactor - 1.0f) > 0.01f) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setAudioOffloadPreferences(
+                    AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+                        .build()
+                ).build()
+        }
 
         // Intercept playback starts from ALL MediaSession controllers (own app, Bluetooth,
         // headsets, media notifications, and lockscreen) BEFORE ExoPlayer starts playing.
@@ -445,7 +656,10 @@ class TodFilesAudioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        saveAudioQueueSnapshot(immediate = true)
         sleepTimer.cancel()
+        abLoopJob?.cancel()
+        abLoopJob = null
         artworkJob?.cancel()
         lastArtworkMediaId = null
         coordinationHandle?.let { PlaybackCoordinator.unregister(it) }
@@ -462,11 +676,68 @@ class TodFilesAudioService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun saveAudioQueueSnapshot(immediate: Boolean = false) {
+        val active = player ?: return
+        val count = active.mediaItemCount
+        if (count <= 0) return
+        val rawCurrent = active.currentMediaItemIndex.coerceIn(0, count - 1)
+        val paths = ArrayList<String>(count)
+        var mappedCurrent = 0
+        for (i in 0 until count) {
+            val id = active.getMediaItemAt(i).mediaId
+            if (id.isNotBlank() && MediaSourceGuard.isAllowedSource(id)) {
+                if (i == rawCurrent) mappedCurrent = paths.size
+                paths.add(id)
+            }
+        }
+        if (paths.isEmpty()) return
+        val window = AudioQueueLogic.windowForPersistence(paths, mappedCurrent, 400)
+        val pos = active.currentPosition.coerceAtLeast(0L)
+        if (immediate) {
+            appPrefs.saveAudioPlaybackState(window.paths, window.index, pos)
+        } else {
+            serviceScope.launch(Dispatchers.IO) {
+                appPrefs.saveAudioPlaybackState(window.paths, window.index, pos)
+            }
+        }
+    }
+
+    private fun resetAbLoop() {
+        abLoop = AbLoopState()
+        abLoopJob?.cancel()
+        abLoopJob = null
+    }
+
+    private fun updateAbLoopJob() {
+        val active = player
+        val shouldRun = abLoop.active && abLoop.isValid && active?.isPlaying == true
+        if (!shouldRun) {
+            abLoopJob?.cancel()
+            abLoopJob = null
+            return
+        }
+        if (abLoopJob?.isActive == true) return
+        abLoopJob = serviceScope.launch {
+            while (isActive && abLoop.active && abLoop.isValid) {
+                val p = player ?: break
+                if (!p.isPlaying) break
+                val pointA = abLoop.pointAMs ?: break
+                if (abLoop.shouldLoopAt(p.currentPosition)) {
+                    p.seekTo(pointA)
+                }
+                delay(150L)
+            }
+        }
+    }
+
     private fun updateChannelCountFromPlayer() {
         val active = player ?: return
         val fmt = active.audioFormat
-        if (fmt != null && fmt.channelCount > 0) {
-            lastChannelCount = fmt.channelCount.coerceIn(1, 8)
+        if (fmt != null) {
+            if (fmt.channelCount > 0) lastChannelCount = fmt.channelCount.coerceIn(1, 8)
+            if (fmt.sampleRate > 0) lastSampleRateHz = fmt.sampleRate
+            if (fmt.bitrate > 0) lastBitrateBps = fmt.bitrate
+            fmt.sampleMimeType?.takeIf { it.isNotBlank() }?.let { lastMimeType = it }
         }
     }
 
@@ -507,6 +778,14 @@ class TodFilesAudioService : MediaSessionService() {
             putFloatArray(EXTRA_DSP_BAND_MINS, dsp.bands.map { it.minDb }.toFloatArray())
             putFloatArray(EXTRA_DSP_BAND_MAXS, dsp.bands.map { it.maxDb }.toFloatArray())
             putFloatArray(EXTRA_DSP_BAND_GAINS, dsp.bands.map { it.effectiveGainDb }.toFloatArray())
+            putFloat(EXTRA_PITCH_SEMITONES, currentPitchSemitones)
+            putLong(EXTRA_AB_POINT_A, abLoop.pointAMs ?: -1L)
+            putLong(EXTRA_AB_POINT_B, abLoop.pointBMs ?: -1L)
+            putBoolean(EXTRA_AB_ACTIVE, abLoop.active)
+            putString(EXTRA_TECH_MIME, lastMimeType)
+            putInt(EXTRA_TECH_SAMPLE_RATE, lastSampleRateHz)
+            putInt(EXTRA_TECH_BITRATE, lastBitrateBps)
+            putInt(EXTRA_TECH_CHANNELS, lastChannelCount)
         }
     }
 
@@ -551,18 +830,20 @@ class TodFilesAudioService : MediaSessionService() {
         lastArtworkMediaId = source
         artworkJob?.cancel()
 
+        val embeddedFromMedia3 = item.mediaMetadata.artworkData
         artworkJob = serviceScope.launch {
             val isContentUri = source.startsWith("content://", ignoreCase = true)
             val fallbackTitle = fallbackTitleFor(source)
             val fallbackArtist = getString(R.string.audio_local_artist)
             val enriched = withContext(Dispatchers.IO) {
-                val (title, artist, album) = readTrackTags(source, isContentUri, fallbackTitle, fallbackArtist)
+                val (tags, tech) = readTrackTagsAndTech(source, isContentUri, fallbackTitle, fallbackArtist)
                 val artBytes = MediaThumbnailLoader.loadAudioArtwork(
                     path = source,
                     context = this@TodFilesAudioService,
-                    reqSizePx = 384
+                    reqSizePx = 384,
+                    embeddedBytes = embeddedFromMedia3
                 )?.let { compressArtworkForSession(it) }
-                Triple(Triple(title, artist, album), artBytes, source)
+                Triple(Pair(tags, tech), artBytes, source)
             }
             val active = player ?: return@launch
             if (active.playerError != null) return@launch
@@ -570,7 +851,11 @@ class TodFilesAudioService : MediaSessionService() {
             val currentItem = active.currentMediaItem ?: return@launch
             if (currentItem.mediaId != enriched.third || currentIdx < 0) return@launch
 
-            val (tags, artBytes, _) = enriched
+            val (tags, tech) = enriched.first
+            val artBytes = enriched.second
+            if (tech.first > 0) lastBitrateBps = tech.first
+            if (tech.second > 0) lastSampleRateHz = tech.second
+            if (tech.third.isNotBlank() && lastMimeType.isBlank()) lastMimeType = tech.third
             val metaBuilder = currentItem.mediaMetadata.buildUpon()
                 .setTitle(tags.first)
                 .setArtist(tags.second)
@@ -585,12 +870,12 @@ class TodFilesAudioService : MediaSessionService() {
         }
     }
 
-    private fun readTrackTags(
+    private fun readTrackTagsAndTech(
         path: String,
         isContentUri: Boolean,
         fallbackTitle: String,
         fallbackArtist: String
-    ): Triple<String, String, String?> {
+    ): Pair<Triple<String, String, String?>, Triple<Int, Int, String>> {
         val retriever = MediaMetadataRetriever()
         return runCatching {
             if (isContentUri) {
@@ -604,8 +889,11 @@ class TodFilesAudioService : MediaSessionService() {
                 ?.takeIf { it.isNotBlank() } ?: fallbackArtist
             val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                 ?.takeIf { it.isNotBlank() }
-            Triple(title, artist, album)
-        }.getOrDefault(Triple(fallbackTitle, fallbackArtist, null)).also {
+            val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            val sampleRate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+            val mime = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).orEmpty()
+            Pair(Triple(title, artist, album), Triple(bitrate, sampleRate, mime))
+        }.getOrDefault(Pair(Triple(fallbackTitle, fallbackArtist, null), Triple(0, 0, ""))).also {
             runCatching { retriever.release() }
         }
     }
@@ -641,7 +929,14 @@ class TodFilesAudioService : MediaSessionService() {
         const val CMD_RELOAD_MUSIC_DSP = "com.example.todfiles.CMD_RELOAD_MUSIC_DSP"
         const val CMD_SET_SLEEP_TIMER = "com.example.todfiles.CMD_SET_SLEEP_TIMER"
         const val CMD_SET_SPEED_PITCH = "com.example.todfiles.CMD_SET_SPEED_PITCH"
+        const val CMD_SET_AB_LOOP = "com.example.todfiles.CMD_SET_AB_LOOP"
+        const val CMD_MOVE_QUEUE_ITEM = "com.example.todfiles.CMD_MOVE_QUEUE_ITEM"
+        const val CMD_REMOVE_QUEUE_ITEM = "com.example.todfiles.CMD_REMOVE_QUEUE_ITEM"
+        const val CMD_INSERT_QUEUE_NEXT = "com.example.todfiles.CMD_INSERT_QUEUE_NEXT"
+        const val CMD_APPEND_QUEUE_ITEM = "com.example.todfiles.CMD_APPEND_QUEUE_ITEM"
+        const val CMD_CLEAR_QUEUE = "com.example.todfiles.CMD_CLEAR_QUEUE"
         const val CMD_QUERY_MEDIA_EXT = "com.example.todfiles.CMD_QUERY_MEDIA_EXT"
+        const val CMD_INVALIDATE_ARTWORK = "com.example.todfiles.CMD_INVALIDATE_ARTWORK"
 
         const val EXTRA_AUDIO_SESSION_ID = "audio_session_id"
         const val EXTRA_SLEEP_MODE = "sleep_mode"
@@ -649,6 +944,18 @@ class TodFilesAudioService : MediaSessionService() {
         const val EXTRA_SLEEP_END_ELAPSED = "sleep_end_elapsed"
         const val EXTRA_SPEED = "playback_speed"
         const val EXTRA_PRESERVE_PITCH = "preserve_pitch"
+        const val EXTRA_PITCH_SEMITONES = "pitch_semitones"
+        const val EXTRA_AB_POINT_A = "ab_point_a"
+        const val EXTRA_AB_POINT_B = "ab_point_b"
+        const val EXTRA_AB_ACTIVE = "ab_active"
+        const val EXTRA_QUEUE_FROM = "queue_from"
+        const val EXTRA_QUEUE_TO = "queue_to"
+        const val EXTRA_QUEUE_INDEX = "queue_index"
+        const val EXTRA_QUEUE_PATH = "queue_path"
+        const val EXTRA_TECH_MIME = "tech_mime"
+        const val EXTRA_TECH_SAMPLE_RATE = "tech_sample_rate"
+        const val EXTRA_TECH_BITRATE = "tech_bitrate"
+        const val EXTRA_TECH_CHANNELS = "tech_channels"
 
         const val EXTRA_DSP_REQ_ENABLED = "dsp_req_enabled"
         const val EXTRA_DSP_EFF_ENABLED = "dsp_eff_enabled"

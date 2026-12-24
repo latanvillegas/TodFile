@@ -8,6 +8,7 @@ import com.example.core.fs.DisplaySettings
 import com.example.core.fs.FileGroupMode
 import com.example.core.fs.LocalPlaylist
 import com.example.core.fs.MediaEfficiencyMode
+import com.example.core.fs.RepeatMode
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
 import com.example.core.fs.ThemeMode
@@ -155,6 +156,11 @@ object PreferencesBackupManager {
             put("customVideoPresets", JSONArray(AppPreferences.encodeCustomVideoPresets(prefs.customVideoPresets)))
             put("subtitleStyle", JSONObject(AppPreferences.encodeSubtitleStyle(prefs.subtitleStylePrefs)))
             put("videoBehavior", JSONObject(AppPreferences.encodeVideoBehavior(prefs.videoBehaviorPrefs)))
+            put("audioShowRemainingTime", prefs.audioShowRemainingTime)
+            put("audioPlaybackSpeed", prefs.audioPlaybackSpeed.toDouble())
+            put("audioPitchSemitones", prefs.audioPitchSemitones.toDouble())
+            put("audioShuffle", prefs.audioShuffle)
+            put("audioRepeatMode", prefs.audioRepeatMode.name)
             // Explicitly excludes ephemeral audioSessionId, DSP engine instances, GPU state, and resume positions.
         }
         root.put("mediaSettings", mediaSettings)
@@ -376,7 +382,12 @@ object PreferencesBackupManager {
                     (customVideo + next.customVideoPresets).distinctBy { it.id }.take(MAX_CUSTOM_PRESETS)
                 },
                 subtitleStylePrefs = subStyle,
-                videoBehaviorPrefs = behavior
+                videoBehaviorPrefs = behavior,
+                audioShowRemainingTime = if (m.has("audioShowRemainingTime")) m.optBoolean("audioShowRemainingTime", next.audioShowRemainingTime) else next.audioShowRemainingTime,
+                audioPlaybackSpeed = if (m.has("audioPlaybackSpeed")) m.optDouble("audioPlaybackSpeed", next.audioPlaybackSpeed.toDouble()).let { if (it.isFinite()) it.toFloat().coerceIn(0.5f, 2.0f) else next.audioPlaybackSpeed } else next.audioPlaybackSpeed,
+                audioPitchSemitones = if (m.has("audioPitchSemitones")) m.optDouble("audioPitchSemitones", next.audioPitchSemitones.toDouble()).let { if (it.isFinite()) it.toFloat().coerceIn(-12f, 12f) else next.audioPitchSemitones } else next.audioPitchSemitones,
+                audioShuffle = if (m.has("audioShuffle")) m.optBoolean("audioShuffle", next.audioShuffle) else next.audioShuffle,
+                audioRepeatMode = safeEnum(m.optString("audioRepeatMode"), next.audioRepeatMode)
             )
         }
 

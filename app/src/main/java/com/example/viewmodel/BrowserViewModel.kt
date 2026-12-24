@@ -5,12 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.AudioMetadataCache
 import com.example.core.fs.AnalysisProgressState
 import com.example.core.fs.AnalysisReport
 import com.example.core.fs.AppEntry
@@ -76,6 +78,7 @@ import com.example.data.MediaCategoryRepository
 import com.example.data.MediaThumbnailLoader
 import com.example.data.PackageInspectorRepository
 import com.example.data.SafOperationsRepository
+import com.example.data.SafTreeStatus
 import com.example.data.SplitPackageInstaller
 import com.example.data.StorageVolumesRepository
 import com.example.data.TechnicalToolsRepository
@@ -170,7 +173,8 @@ data class BrowserUiState(
     val pendingOpenChoice: PendingOpenChoice? = null,
     val cacheBytes: Long = 0L,
     val thumbnailCacheBytes: Long = 0L,
-    val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L)
+    val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
+    val safTreeStatuses: List<SafTreeStatus> = emptyList()
 ) {
     val trashTotalBytes: Long get() = trashEntries.sumOf { it.size.coerceAtLeast(0L) }
 }
@@ -245,7 +249,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         viewModelScope.launch {
             val volumes = volumesRepo.loadVolumes()
-            _uiState.value = _uiState.value.copy(volumes = volumes)
+            val safStatuses = withContext(Dispatchers.IO) {
+                userPrefs.value.safTreeUris.map { safRepo.inspectTreeStatus(it) }
+            }
+            _uiState.value = _uiState.value.copy(volumes = volumes, safTreeStatuses = safStatuses)
             if (granted) {
                 val showHidden = userPrefs.value.showHidden
                 val summaries = mediaRepo.loadCategorySummaries(showHidden = showHidden)
@@ -1860,7 +1867,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun seekAudio(positionMs: Long) = audioBridge.seekTo(positionMs)
     fun toggleAudioShuffle() = audioBridge.toggleShuffle()
     fun cycleAudioRepeat() = audioBridge.cycleRepeatMode()
-    fun setAudioSpeed(speed: Float) = audioBridge.setPlaybackSpeed(speed)
+    fun setAudioSpeed(speed: Float) = setAudioSpeedAndPitch(speed, audioState.value.pitchSemitones)
+    fun setAudioSpeedAndPitch(speed: Float, pitchSemitones: Float) {
+        val safeSpeed = speed.coerceIn(0.5f, 2.0f)
+        val safePitch = pitchSemitones.coerceIn(-12f, 12f)
+        prefs.setAudioSpeedAndPitch(safeSpeed, safePitch)
+        audioBridge.setSpeedAndPitch(safeSpeed, safePitch)
+    }
+    fun setAudioAbLoop(pointAMs: Long?, pointBMs: Long?, active: Boolean) =
+        audioBridge.setAbLoop(pointAMs, pointBMs, active)
+    fun clearAudioAbLoop() = audioBridge.clearAbLoop()
+    fun moveAudioQueueItem(fromIndex: Int, toIndex: Int) = audioBridge.moveQueueItem(fromIndex, toIndex)
+    fun removeAudioQueueItem(index: Int) = audioBridge.removeQueueItem(index)
+    fun insertAudioPlayNext(path: String) {
+        audioBridge.insertPlayNext(path)
+        showToast(getApplication<Application>().getString(R.string.audio_added_play_next))
+    }
+    fun appendAudioToQueue(path: String) {
+        audioBridge.appendToQueue(path)
+        showToast(getApplication<Application>().getString(R.string.audio_added_to_queue))
+    }
+    fun clearAudioQueue() = audioBridge.clearQueue()
+    fun restoreAudioQueuePaused(paths: List<String>, index: Int, positionMs: Long): Boolean =
+        audioBridge.restoreQueuePaused(paths, index, positionMs)
+    fun toggleFavoriteAudio(path: String): Boolean {
+        val added = prefs.toggleFavoriteAudio(path)
+        showToast(
+            getApplication<Application>().getString(
+                if (added) R.string.audio_favorite_added else R.string.audio_favorite_removed
+            )
+        )
+        return added
+    }
+    fun saveAudioQueueAsPlaylist(name: String) {
+        val clean = name.trim().take(60)
+        val tracks = audioState.value.queue
+        if (clean.isEmpty() || tracks.isEmpty()) return
+        val newPlaylist = LocalPlaylist(
+            id = "pl_${System.currentTimeMillis()}_${clean.hashCode().toUInt()}",
+            name = clean,
+            trackPaths = tracks.distinct(),
+            updatedAt = System.currentTimeMillis()
+        )
+        val updated = (listOf(newPlaylist) + userPrefs.value.playlists).take(100)
+        prefs.savePlaylists(updated)
+        showToast(getApplication<Application>().getString(R.string.playlist_saved_toast, clean))
+    }
     fun pauseAudioIfActive() = audioBridge.pauseIfActive()
     fun stopAudio() = audioBridge.stopAndClear()
     fun registerAudioProgressConsumer() = audioBridge.registerProgressConsumer()
@@ -2102,24 +2154,109 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
     }
 
-    fun persistSafTree(treeUri: Uri) {
+    fun refreshSafTreeStatuses() {
+        viewModelScope.launch {
+            val statuses = withContext(Dispatchers.IO) {
+                userPrefs.value.safTreeUris.map { safRepo.inspectTreeStatus(it) }
+            }
+            _uiState.value = _uiState.value.copy(safTreeStatuses = statuses)
+        }
+    }
+
+    fun persistSafTree(treeUri: Uri, grantedFlags: Int = 0) {
         val ctx = getApplication<Application>()
-        if (safRepo.takePersistablePermission(treeUri, write = true)) {
-            prefs.addSafTreeUri(treeUri.toString())
-            showToast(ctx.getString(R.string.settings_saf_added, safRepo.resolveTreeDisplayName(treeUri)))
-        } else {
-            showToast(ctx.getString(R.string.err_permission_denied))
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                safRepo.takePersistablePermissionDetailed(treeUri, grantedFlags)
+            }
+            if (result.granted) {
+                prefs.addSafTreeUri(treeUri.toString())
+                refreshSafTreeStatuses()
+                val msg = if (result.canWrite) {
+                    ctx.getString(R.string.settings_saf_added, result.displayName)
+                } else {
+                    ctx.getString(R.string.settings_saf_added_readonly, result.displayName)
+                }
+                showToast(msg)
+            } else {
+                val errMsg = result.error?.let { FileOpErrorMapper.toMessage(ctx, it) }
+                    ?: ctx.getString(R.string.settings_saf_grant_failed)
+                showToast(errMsg)
+            }
+        }
+    }
+
+    fun openSafTree(uriString: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) { safRepo.inspectTreeStatus(uriString) }
+            refreshSafTreeStatuses()
+            if (!status.isPersisted || !status.canRead || !status.isProviderAvailable) {
+                showToast(ctx.getString(R.string.settings_saf_revoked_notice))
+                return@launch
+            }
+            val opened = runCatching {
+                val treeUri = Uri.parse(uriString)
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    if (status.canWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(flags)
+                }
+                ctx.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (!opened) {
+                showToast(ctx.getString(R.string.msg_no_app_to_open))
+            }
         }
     }
 
     fun removeSafTree(uriString: String) {
-        runCatching { safRepo.releasePersistablePermission(Uri.parse(uriString)) }
-        prefs.removeSafTreeUri(uriString)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { safRepo.releasePersistablePermission(Uri.parse(uriString)) }
+            }
+            prefs.removeSafTreeUri(uriString)
+            refreshSafTreeStatuses()
+            showToast(getApplication<Application>().getString(R.string.settings_saf_revoked_done))
+        }
     }
 
     fun invalidateAudioArtworkAndRefresh(path: String) {
         MediaThumbnailLoader.invalidatePath(path)
+        AudioMetadataCache.invalidatePath(path)
+        if (!path.startsWith("content://", ignoreCase = true)) {
+            File(path).parent?.let { MediaThumbnailLoader.invalidateAudioDirectory(it) }
+        }
+        audioBridge.invalidateArtwork(path)
         refreshActiveList()
+    }
+
+    fun restoreLastAudioQueuePaused(notify: Boolean = false): Boolean {
+        val current = userPrefs.value
+        if (current.audioLastQueuePaths.isEmpty()) {
+            if (notify) {
+                showToast(getApplication<Application>().getString(R.string.audio_restore_last_queue_empty))
+            }
+            return false
+        }
+        val ok = audioBridge.restoreQueuePaused(
+            paths = current.audioLastQueuePaths,
+            index = current.audioLastQueueIndex,
+            positionMs = current.audioLastPositionMs
+        )
+        if (notify) {
+            showToast(
+                getApplication<Application>().getString(
+                    if (ok) R.string.audio_restore_last_queue_done else R.string.audio_restore_last_queue_empty
+                )
+            )
+        }
+        return ok
     }
 
     fun savePlaylists(playlists: List<LocalPlaylist>) {

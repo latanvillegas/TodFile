@@ -86,6 +86,39 @@ object Id3TagWriter {
         }
     }
 
+    /**
+     * Read-only bounded extractor for ID3v2 USLT (unsynchronized lyrics) frame.
+     * Never writes to disk or mutates audio payload.
+     */
+    fun readMp3Lyrics(file: File): String? = runCatching {
+        if (!isWritableFormat(file) || !file.exists() || !file.isFile) return null
+        val parsed = parseId3Header(file) ?: return null
+        val frame = parsed.frames.firstOrNull { it.id == "USLT" } ?: return null
+        decodeUslt(frame.payload)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun decodeUslt(payload: ByteArray): String? {
+        if (payload.size <= 4) return null
+        val enc = payload[0].toInt() and 0xFF
+        val charset = when (enc) {
+            1, 2 -> Charsets.UTF_16
+            3 -> Charsets.UTF_8
+            else -> Charsets.ISO_8859_1
+        }
+        // Skip encoding (1 byte) + language (3 bytes) + null-terminated content descriptor
+        val step = if (enc == 1 || enc == 2) 2 else 1
+        var idx = 4
+        while (idx + step <= payload.size) {
+            val isNull = if (step == 2) payload[idx] == 0.toByte() && payload[idx + 1] == 0.toByte()
+            else payload[idx] == 0.toByte()
+            idx += step
+            if (isNull) break
+        }
+        if (idx >= payload.size) return null
+        val textBytes = payload.copyOfRange(idx, payload.size.coerceAtMost(idx + 512 * 1024))
+        return String(textBytes, charset).trim('\u0000', ' ', '\r', '\n').takeIf { it.isNotBlank() }
+    }
+
     suspend fun writeMp3Tags(
         file: File,
         updated: AudioTagData,

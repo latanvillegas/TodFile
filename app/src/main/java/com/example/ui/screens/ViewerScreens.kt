@@ -98,8 +98,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -129,15 +131,41 @@ import com.example.service.AudioPlaybackState
 import com.example.ui.components.EncoreEqualizerBars
 import com.example.ui.components.HyperOsSquircleBadge
 import com.example.ui.components.extractVibrantAccent
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import com.example.core.fs.AudioPitchMath
+import com.example.ui.components.AudioLyricsView
+import com.example.ui.components.AudioMetadataDialog
+import com.example.ui.components.AudioSpeedPitchDialog
+import com.example.ui.components.AudioTechInfoDialog
+import com.example.ui.components.AudioVinylPlaceholder
+import com.example.ui.components.TextInputDialog
+import com.example.ui.theme.paperSurface
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -777,19 +805,53 @@ fun AudioPlayerScreen(
     onDeleteCustomMusicPreset: (String) -> Unit = {},
     onSetSleepTimer: (SleepTimerMode, Int) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
-    onNotify: (String) -> Unit = {}
+    onNotify: (String) -> Unit = {},
+    showRemainingTime: Boolean = false,
+    favoriteAudioPaths: Set<String> = emptySet(),
+    useBinaryUnits: Boolean = true,
+    onToggleRemainingTime: (Boolean) -> Unit = {},
+    onSelectSpeedAndPitch: (Float, Float) -> Unit = { spd, _ -> onSelectSpeed(spd) },
+    onSetAbLoop: (Long?, Long?, Boolean) -> Unit = { _, _, _ -> },
+    onClearAbLoop: () -> Unit = {},
+    onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveQueueItem: (Int) -> Unit = {},
+    onClearQueue: () -> Unit = {},
+    onToggleFavorite: (String) -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
+    onShowInFolder: (String) -> Unit = {},
+    onShareTrack: (String) -> Unit = {},
+    onAudioTagsSaved: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
     var artwork by remember(audio.currentPath, audio.artworkKey) { mutableStateOf<Bitmap?>(null) }
     var showQueue by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showDspDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showTechInfoDialog by remember { mutableStateOf(false) }
+    var showMetadataDialog by remember { mutableStateOf(false) }
+    var showSavePlaylistDialog by remember { mutableStateOf(false) }
+    var seekHudText by remember { mutableStateOf<String?>(null) }
+    var seekHudToken by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val currentPath = audio.currentPath
+    val isFavorite = currentPath != null && currentPath in favoriteAudioPaths
 
     DisposableEffect(Unit) {
         onRegisterProgressConsumer()
         onDispose { onUnregisterProgressConsumer() }
+    }
+
+    LaunchedEffect(seekHudToken) {
+        if (seekHudToken > 0) {
+            delay(750L)
+            seekHudText = null
+        }
     }
 
     LaunchedEffect(audio.currentPath, audio.artworkKey) {
@@ -797,9 +859,7 @@ fun AudioPlayerScreen(
         val targetKey = audio.artworkKey
         val bytes = audio.artworkBytes
         val loaded = if (bytes != null && bytes.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-            }
+            MediaThumbnailLoader.decodeArtworkBytes(bytes, targetKey ?: targetPath, reqSizePx = 512)
         } else {
             targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 512) }
         }
@@ -819,12 +879,14 @@ fun AudioPlayerScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .background(baseBg)
+            .paperSurface()
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to accent.copy(alpha = if (ext.isAmoledDark) 0.28f else 0.16f),
-                        0.55f to baseBg,
-                        1.0f to baseBg
+                        0.0f to accent.copy(alpha = if (ext.isPaperTheme) 0.14f else if (ext.isAmoledDark) 0.28f else 0.16f),
+                        0.55f to if (ext.isPaperTheme) Color.Transparent else baseBg,
+                        1.0f to if (ext.isPaperTheme) Color.Transparent else baseBg
                     )
                 )
             )
@@ -870,7 +932,7 @@ fun AudioPlayerScreen(
                     Icon(
                         imageVector = Icons.Filled.Speed,
                         contentDescription = stringResource(R.string.audio_speed),
-                        tint = if (audio.playbackSpeed != 1.0f) accent else MaterialTheme.colorScheme.onBackground
+                        tint = if (audio.playbackSpeed != 1.0f || audio.pitchSemitones != 0f) accent else MaterialTheme.colorScheme.onBackground
                     )
                 }
                 IconButton(onClick = { showQueue = !showQueue }) {
@@ -879,6 +941,95 @@ fun AudioPlayerScreen(
                         contentDescription = stringResource(R.string.audio_queue),
                         tint = if (showQueue) accent else MaterialTheme.colorScheme.onBackground
                     )
+                }
+                Box {
+                    IconButton(onClick = { showMoreMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.cd_more)
+                        )
+                    }
+                    DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                        if (currentPath != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.audio_favorite_toggle)) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = null,
+                                        tint = if (isFavorite) accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = { showMoreMenu = false; onToggleFavorite(currentPath) }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.audio_lyrics_title)) },
+                            leadingIcon = { Icon(Icons.Filled.Lyrics, contentDescription = null) },
+                            trailingIcon = { if (showLyrics) Text("✓", color = accent) },
+                            onClick = {
+                                showMoreMenu = false
+                                showQueue = false
+                                showLyrics = !showLyrics
+                            }
+                        )
+                        HorizontalDivider(thickness = 1.dp, color = ext.border)
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.video_ab_set_a)) },
+                            onClick = {
+                                showMoreMenu = false
+                                val a = audio.positionMs
+                                val keepB = audio.abPointBMs?.takeIf { it > a + 250L }
+                                onSetAbLoop(a, keepB, keepB != null)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.video_ab_set_b)) },
+                            enabled = audio.abPointAMs != null && audio.positionMs > (audio.abPointAMs ?: 0L) + 250L,
+                            onClick = {
+                                showMoreMenu = false
+                                onSetAbLoop(audio.abPointAMs, audio.positionMs, true)
+                            }
+                        )
+                        if (audio.abPointAMs != null || audio.abPointBMs != null || audio.abLoopActive) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.video_ab_clear)) },
+                                onClick = { showMoreMenu = false; onClearAbLoop() }
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = ext.border)
+                        if (audio.queue.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.audio_save_queue_playlist)) },
+                                leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null) },
+                                onClick = { showMoreMenu = false; showSavePlaylistDialog = true }
+                            )
+                        }
+                        if (currentPath != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.audio_tags_title)) },
+                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                onClick = { showMoreMenu = false; showMetadataDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.video_tech_info_title)) },
+                                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                                onClick = { showMoreMenu = false; showTechInfoDialog = true }
+                            )
+                            if (!currentPath.startsWith("content://", ignoreCase = true)) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.audio_show_in_folder)) },
+                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                                    onClick = { showMoreMenu = false; onShowInFolder(currentPath) }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_share)) },
+                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                onClick = { showMoreMenu = false; onShareTrack(currentPath) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -893,20 +1044,65 @@ fun AudioPlayerScreen(
 
             if (showQueue) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "${stringResource(R.string.audio_queue)} (${audio.queue.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.audio_queue)} (${audio.queue.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (audio.queue.isNotEmpty()) {
+                        IconButton(onClick = { showSavePlaylistDialog = true }) {
+                            Icon(Icons.Filled.PlaylistAdd, contentDescription = stringResource(R.string.audio_save_queue_playlist))
+                        }
+                        IconButton(onClick = onClearQueue) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = stringResource(R.string.audio_clear_queue))
+                        }
+                    }
+                }
+                val density = LocalDensity.current
+                val rowHeightPx = with(density) { 56.dp.toPx() }
+                var draggedIndex by remember(audio.queue) { mutableStateOf<Int?>(null) }
+                var dragOffsetY by remember(audio.queue) { mutableFloatStateOf(0f) }
                 LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     itemsIndexed(audio.queue, key = { idx, path -> "$idx:$path" }) { idx, path ->
                         val current = idx == audio.currentIndex
+                        val isDragging = draggedIndex == idx
                         QueueTrackRow(
                             path = path,
                             isCurrent = current,
                             isPlaying = audio.isPlaying,
+                            canMoveUp = idx > 0,
+                            canMoveDown = idx < audio.queue.lastIndex,
                             accent = accent,
-                            onClick = { onPlayQueueItem(idx) }
+                            isDragging = isDragging,
+                            dragTranslationY = if (isDragging) dragOffsetY else 0f,
+                            onDragStart = {
+                                draggedIndex = idx
+                                dragOffsetY = 0f
+                            },
+                            onDragDelta = { deltaY ->
+                                dragOffsetY += deltaY
+                            },
+                            onDragEnd = {
+                                val steps = kotlin.math.round(dragOffsetY / rowHeightPx).toInt()
+                                val target = (idx + steps).coerceIn(0, audio.queue.lastIndex)
+                                draggedIndex = null
+                                dragOffsetY = 0f
+                                if (target != idx) {
+                                    onMoveQueueItem(idx, target)
+                                }
+                            },
+                            onDragCancel = {
+                                draggedIndex = null
+                                dragOffsetY = 0f
+                            },
+                            onClick = { onPlayQueueItem(idx) },
+                            onMoveUp = { onMoveQueueItem(idx, idx - 1) },
+                            onMoveDown = { onMoveQueueItem(idx, idx + 1) },
+                            onRemove = { onRemoveQueueItem(idx) }
                         )
                     }
                 }
@@ -916,32 +1112,84 @@ fun AudioPlayerScreen(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
-                    val artShape = RoundedCornerShape(28.dp)
+                    var dragAccum by remember { mutableFloatStateOf(0f) }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(256.dp)
-                            .clip(artShape)
-                            .border(1.dp, accent.copy(alpha = 0.35f), artShape)
-                            .background(accent.copy(alpha = 0.14f))
+                            .then(
+                                if (showLyrics) Modifier.fillMaxWidth().weight(1f, fill = true).padding(vertical = 8.dp)
+                                else Modifier.size(256.dp)
+                            )
+                            .pointerInput(audio.currentPath, showLyrics) {
+                                if (!showLyrics) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { dragAccum = 0f },
+                                        onDragCancel = { dragAccum = 0f },
+                                        onDragEnd = {
+                                            if (dragAccum <= -72f) onNext()
+                                            else if (dragAccum >= 72f) onPrevious()
+                                            dragAccum = 0f
+                                        },
+                                        onHorizontalDrag = { _, delta -> dragAccum += delta }
+                                    )
+                                }
+                            }
+                            .pointerInput(audio.positionMs, audio.durationMs) {
+                                detectTapGestures(
+                                    onTap = { if (!showLyrics) showLyrics = true },
+                                    onDoubleTap = { offset ->
+                                        val isRight = offset.x > size.width / 2f
+                                        val delta = if (isRight) 10_000L else -10_000L
+                                        val target = (audio.positionMs + delta).coerceIn(0L, audio.durationMs.coerceAtLeast(0L))
+                                        onSeek(target)
+                                        seekHudText = if (isRight) "+10s" else "-10s"
+                                        seekHudToken++
+                                    }
+                                )
+                            }
                     ) {
-                        if (artwork != null) {
-                            Image(
-                                bitmap = artwork!!.asImageBitmap(),
-                                contentDescription = audio.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        if (showLyrics) {
+                            AudioLyricsView(
+                                trackPath = audio.currentPath,
+                                positionMs = audio.positionMs,
+                                accentColor = accent,
+                                onSeek = onSeek
                             )
                         } else {
-                            Icon(
-                                Icons.Filled.AudioFile,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(96.dp)
-                            )
+                            val artShape = RoundedCornerShape(28.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(artShape)
+                                    .border(1.dp, accent.copy(alpha = 0.35f), artShape)
+                                    .background(accent.copy(alpha = 0.14f))
+                            ) {
+                                if (artwork != null) {
+                                    Image(
+                                        bitmap = artwork!!.asImageBitmap(),
+                                        contentDescription = audio.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    AudioVinylPlaceholder(accentColor = accent, size = 180.dp)
+                                }
+                            }
+                        }
+                        seekHudText?.let { hud ->
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color.Black.copy(alpha = 0.72f))
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                Text(hud, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            }
                         }
                     }
-                    Spacer(Modifier.height(34.dp))
+                    Spacer(Modifier.height(if (showLyrics) 12.dp else 34.dp))
                     Text(
                         text = audio.title.ifBlank { audio.currentPath?.let { audioDisplayTitle(it) }.orEmpty() },
                         style = MaterialTheme.typography.headlineMedium,
@@ -959,26 +1207,94 @@ fun AudioPlayerScreen(
                 }
             }
 
-            Slider(
-                value = if (audio.durationMs > 0) (audio.positionMs.toFloat() / audio.durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                onValueChange = { frac ->
-                    onSeek((frac * audio.durationMs).toLong())
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = ext.border
+            val sliderFrac = if (isScrubbing) {
+                scrubFraction
+            } else if (audio.durationMs > 0) {
+                (audio.positionMs.toFloat() / audio.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (isScrubbing && audio.durationMs > 0L) {
+                    val previewMs = (scrubFraction * audio.durationMs).toLong()
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(bottom = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accent)
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = FileTypeClassifier.formatDuration(previewMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.Black
+                        )
+                    }
+                }
+                Slider(
+                    value = sliderFrac,
+                    onValueChange = { frac ->
+                        isScrubbing = true
+                        scrubFraction = frac
+                    },
+                    onValueChangeFinished = {
+                        if (isScrubbing) {
+                            isScrubbing = false
+                            onSeek((scrubFraction * audio.durationMs).toLong())
+                        }
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = ext.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (isScrubbing) 20.dp else 0.dp)
+                        .drawWithContent {
+                            drawContent()
+                            if (audio.durationMs > 0L) {
+                                val aFrac = audio.abPointAMs?.let { (it.toFloat() / audio.durationMs).coerceIn(0f, 1f) }
+                                val bFrac = audio.abPointBMs?.let { (it.toFloat() / audio.durationMs).coerceIn(0f, 1f) }
+                                val padPx = 10.dp.toPx()
+                                val trackW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                aFrac?.let { f ->
+                                    val x = padPx + trackW * f
+                                    drawLine(Color(0xFF00E676), Offset(x, size.height * 0.25f), Offset(x, size.height * 0.75f), strokeWidth = 4f)
+                                }
+                                bFrac?.let { f ->
+                                    val x = padPx + trackW * f
+                                    drawLine(Color(0xFFFF9100), Offset(x, size.height * 0.25f), Offset(x, size.height * 0.75f), strokeWidth = 4f)
+                                }
+                            }
+                        }
                 )
-            )
+            }
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(FileTypeClassifier.formatDuration(audio.positionMs), style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
-                if (audio.playbackSpeed != 1.0f) {
-                    Text("${audio.playbackSpeed}×", style = MaterialTheme.typography.labelSmall, color = accent)
+                val displayPos = if (isScrubbing && audio.durationMs > 0) (scrubFraction * audio.durationMs).toLong() else audio.positionMs
+                Text(FileTypeClassifier.formatDuration(displayPos), style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+                val statusBits = buildList {
+                    if (audio.playbackSpeed != 1.0f) add("${audio.playbackSpeed}×")
+                    if (audio.pitchSemitones != 0f) add(AudioPitchMath.formatSemitones(audio.pitchSemitones))
+                    if (audio.abLoopActive) add("A–B")
                 }
-                Text(FileTypeClassifier.formatDuration(audio.durationMs), style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
+                if (statusBits.isNotEmpty()) {
+                    Text(statusBits.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = accent)
+                }
+                val endLabel = if (showRemainingTime && audio.durationMs > 0L) {
+                    "-${FileTypeClassifier.formatDuration((audio.durationMs - displayPos).coerceAtLeast(0L))}"
+                } else {
+                    FileTypeClassifier.formatDuration(audio.durationMs)
+                }
+                Text(
+                    text = endLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.mutedText,
+                    modifier = Modifier.clickable { onToggleRemainingTime(!showRemainingTime) }
+                )
             }
             Spacer(Modifier.height(14.dp))
             Row(
@@ -1025,34 +1341,12 @@ fun AudioPlayerScreen(
     }
 
     if (showSpeedDialog) {
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            title = { Text(stringResource(R.string.audio_speed)) },
-            text = {
-                Column {
-                    MediaSourceGuard.PLAYBACK_SPEEDS.forEach { spd ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectSpeed(spd)
-                                    showSpeedDialog = false
-                                }
-                                .padding(vertical = 10.dp, horizontal = 8.dp)
-                        ) {
-                            RadioButton(selected = spd == audio.playbackSpeed, onClick = null)
-                            Spacer(Modifier.width(10.dp))
-                            Text("${spd}×", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSpeedDialog = false }) {
-                    Text(stringResource(R.string.action_close))
-                }
-            }
+        AudioSpeedPitchDialog(
+            currentSpeed = audio.playbackSpeed,
+            currentPitchSemitones = audio.pitchSemitones,
+            accentColor = accent,
+            onApply = { spd, pitch -> onSelectSpeedAndPitch(spd, pitch) },
+            onDismiss = { showSpeedDialog = false }
         )
     }
 
@@ -1088,6 +1382,36 @@ fun AudioPlayerScreen(
             onDismiss = { showSleepDialog = false }
         )
     }
+
+    if (showTechInfoDialog) {
+        AudioTechInfoDialog(
+            audio = audio,
+            useBinaryUnits = useBinaryUnits,
+            onDismiss = { showTechInfoDialog = false }
+        )
+    }
+
+    if (showMetadataDialog && currentPath != null) {
+        AudioMetadataDialog(
+            filePath = currentPath,
+            onSaved = onAudioTagsSaved,
+            onNotify = onNotify,
+            onDismiss = { showMetadataDialog = false }
+        )
+    }
+
+    if (showSavePlaylistDialog) {
+        TextInputDialog(
+            title = stringResource(R.string.audio_save_queue_playlist),
+            initialValue = "",
+            confirmLabel = stringResource(R.string.action_save),
+            onDismiss = { showSavePlaylistDialog = false },
+            onConfirm = { name ->
+                showSavePlaylistDialog = false
+                onSaveQueueAsPlaylist(name)
+            }
+        )
+    }
 }
 
 @Composable
@@ -1095,8 +1419,19 @@ private fun QueueTrackRow(
     path: String,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     accent: Color,
-    onClick: () -> Unit
+    isDragging: Boolean = false,
+    dragTranslationY: Float = 0f,
+    onDragStart: () -> Unit = {},
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
+    onClick: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRemove: () -> Unit
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
@@ -1114,11 +1449,48 @@ private fun QueueTrackRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = dragTranslationY
+                shadowElevation = if (isDragging) 8f else 0f
+                alpha = if (isDragging) 0.94f else 1f
+            }
             .clip(RoundedCornerShape(14.dp))
-            .background(if (isCurrent) accent.copy(alpha = 0.14f) else Color.Transparent)
+            .background(
+                when {
+                    isDragging -> MaterialTheme.colorScheme.surfaceVariant
+                    isCurrent -> accent.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 10.dp)
+            .padding(vertical = 6.dp, horizontal = 8.dp)
     ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 32.dp, height = 40.dp)
+                .pointerInput(path, canMoveUp, canMoveDown) {
+                    if (canMoveUp || canMoveDown) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { onDragStart() },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragCancel() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount.y)
+                            }
+                        )
+                    }
+                }
+        ) {
+            Icon(
+                imageVector = Icons.Filled.DragHandle,
+                contentDescription = stringResource(R.string.audio_queue_drag_handle),
+                tint = if (isDragging) accent else ext.mutedText,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -1137,10 +1509,10 @@ private fun QueueTrackRow(
             } else if (isCurrent) {
                 EncoreEqualizerBars(color = accent, isPlaying = isPlaying, barHeight = 14.dp)
             } else {
-                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = ext.mutedText, modifier = Modifier.size(20.dp))
+                AudioVinylPlaceholder(accentColor = ext.mutedText, size = 34.dp)
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Text(
             text = audioDisplayTitle(path),
             style = MaterialTheme.typography.titleSmall,
@@ -1150,8 +1522,21 @@ private fun QueueTrackRow(
             modifier = Modifier.weight(1f)
         )
         if (isCurrent && thumb != null) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
             EncoreEqualizerBars(color = accent, isPlaying = isPlaying, barHeight = 12.dp)
+        }
+        if (canMoveUp) {
+            IconButton(onClick = onMoveUp) {
+                Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.audio_queue_move_up), modifier = Modifier.size(18.dp))
+            }
+        }
+        if (canMoveDown) {
+            IconButton(onClick = onMoveDown) {
+                Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.audio_queue_move_down), modifier = Modifier.size(18.dp))
+            }
+        }
+        IconButton(onClick = onRemove) {
+            Icon(Icons.Filled.RemoveCircleOutline, contentDescription = stringResource(R.string.audio_queue_remove), modifier = Modifier.size(18.dp))
         }
     }
 }

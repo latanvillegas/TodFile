@@ -32,6 +32,23 @@ data class SafDocumentEntry(
     val canRename: Boolean
 )
 
+data class SafGrantResult(
+    val granted: Boolean,
+    val canRead: Boolean,
+    val canWrite: Boolean,
+    val displayName: String,
+    val error: FileOpError? = null
+)
+
+data class SafTreeStatus(
+    val uriString: String,
+    val displayName: String,
+    val isPersisted: Boolean,
+    val canRead: Boolean,
+    val canWrite: Boolean,
+    val isProviderAvailable: Boolean
+)
+
 /**
  * Storage Access Framework (SAF) operations repository for SD cards, USB drives,
  * and external document providers.
@@ -39,6 +56,7 @@ data class SafDocumentEntry(
  * Security & durability invariants:
  * - Never fabricates physical filesystem paths for content:// URIs.
  * - Takes persistable URI permissions only when explicitly authorized by the user and supported.
+ * - Validates scheme == content and DocumentsContract.isTreeUri before persisting.
  * - Checks real provider capabilities via ExternalUriResolver.queryCapabilities / DocumentFile.
  * - Uses incremental streaming for FS<->SAF and SAF<->SAF copies.
  * - Verifies destination existence and expected size before deleting source on cross-provider moves;
@@ -48,21 +66,80 @@ class SafOperationsRepository(private val context: Context) {
 
     private val resolver get() = context.contentResolver
 
-    fun takePersistablePermission(treeUri: Uri, write: Boolean = true): Boolean {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
-        return runCatching {
-            resolver.takePersistableUriPermission(treeUri, flags)
+    fun takePersistablePermission(treeUri: Uri, write: Boolean = true): Boolean =
+        takePersistablePermissionDetailed(
+            treeUri = treeUri,
+            grantedFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        ).granted
+
+    /**
+     * Takes only the persistable permission flags actually returned by the system document picker
+     * Intent, validates that [treeUri] is a content:// tree URI, and verifies the resulting entry
+     * in [ContentResolver.getPersistedUriPermissions]. Never throws on provider restrictions.
+     */
+    fun takePersistablePermissionDetailed(treeUri: Uri, grantedFlags: Int): SafGrantResult {
+        if (!treeUri.scheme.equals("content", ignoreCase = true)) {
+            return SafGrantResult(
+                granted = false, canRead = false, canWrite = false,
+                displayName = treeUri.toString(), error = FileOpError.InvalidName
+            )
+        }
+        val isTree = runCatching { DocumentsContract.isTreeUri(treeUri) }.getOrDefault(false)
+        if (!isTree) {
+            return SafGrantResult(
+                granted = false, canRead = false, canWrite = false,
+                displayName = treeUri.lastPathSegment ?: treeUri.toString(),
+                error = FileOpError.InvalidName
+            )
+        }
+        val rwMask = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val effectiveFlags = (grantedFlags and rwMask).let { masked ->
+            if (masked == 0) rwMask else masked
+        }
+        val wantWrite = (effectiveFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+
+        val tookRw = runCatching {
+            resolver.takePersistableUriPermission(treeUri, effectiveFlags)
             true
-        }.getOrElse {
-            if (write) {
-                runCatching {
-                    resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    true
-                }.getOrDefault(false)
-            } else {
-                false
-            }
+        }.getOrDefault(false)
+
+        val tookAny = if (tookRw) {
+            true
+        } else if (wantWrite) {
+            // Fallback gracefully to read-only if the provider refuses persistable write
+            runCatching {
+                resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        val target = treeUri.toString()
+        val persisted = runCatching {
+            resolver.persistedUriPermissions.firstOrNull { it.uri.toString() == target }
+        }.getOrNull()
+
+        val hasRead = persisted?.isReadPermission == true
+        val hasWrite = persisted?.isWritePermission == true
+        val displayName = resolveTreeDisplayName(treeUri)
+
+        return if (tookAny && hasRead) {
+            SafGrantResult(
+                granted = true,
+                canRead = true,
+                canWrite = hasWrite,
+                displayName = displayName
+            )
+        } else {
+            SafGrantResult(
+                granted = false,
+                canRead = hasRead,
+                canWrite = hasWrite,
+                displayName = displayName,
+                error = FileOpError.PermissionDenied
+            )
         }
     }
 
@@ -75,6 +152,44 @@ class SafOperationsRepository(private val context: Context) {
         val target = uri.toString()
         resolver.persistedUriPermissions.any { it.uri.toString() == target && it.isReadPermission }
     }.getOrDefault(false)
+
+    fun inspectTreeStatus(uriString: String): SafTreeStatus {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+        if (uri == null || !uri.scheme.equals("content", ignoreCase = true)) {
+            return SafTreeStatus(
+                uriString = uriString,
+                displayName = uriString,
+                isPersisted = false,
+                canRead = false,
+                canWrite = false,
+                isProviderAvailable = false
+            )
+        }
+        val persisted = runCatching {
+            resolver.persistedUriPermissions.firstOrNull { it.uri.toString() == uriString }
+        }.getOrNull()
+        val authority = uri.authority
+        val providerAvailable = !authority.isNullOrBlank() && runCatching {
+            context.packageManager.resolveContentProvider(authority, 0) != null
+        }.getOrDefault(false)
+        val hasRead = persisted?.isReadPermission == true
+        val hasWrite = persisted?.isWritePermission == true
+        val canReadNow = if (providerAvailable && hasRead) {
+            runCatching { DocumentFile.fromTreeUri(context, uri)?.canRead() == true }.getOrDefault(false)
+        } else false
+        val canWriteNow = if (providerAvailable && hasWrite) {
+            runCatching { DocumentFile.fromTreeUri(context, uri)?.canWrite() == true }.getOrDefault(false)
+        } else false
+        return SafTreeStatus(
+            uriString = uriString,
+            displayName = if (providerAvailable && hasRead) resolveTreeDisplayName(uri)
+            else uri.lastPathSegment?.substringAfterLast(':') ?: uriString,
+            isPersisted = hasRead,
+            canRead = canReadNow,
+            canWrite = canWriteNow,
+            isProviderAvailable = providerAvailable
+        )
+    }
 
     fun resolveTreeDisplayName(treeUri: Uri): String = runCatching {
         DocumentFile.fromTreeUri(context, treeUri)?.name?.takeIf { it.isNotBlank() }
