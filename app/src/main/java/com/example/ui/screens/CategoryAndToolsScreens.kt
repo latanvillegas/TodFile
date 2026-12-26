@@ -81,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -158,6 +159,38 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+
+/**
+ * Resolve real local artwork for the album, not just its first track. Lazy rows
+ * cancel the search on scroll/disposal; loader concurrency and caches are shared.
+ */
+@Composable
+private fun AudioAlbumArtwork(albumName: String, tracks: List<FileItem>) {
+    val context = LocalContext.current
+    var artwork by remember(albumName, tracks) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(albumName, tracks) {
+        for (track in tracks) {
+            currentCoroutineContext().ensureActive()
+            val candidate = MediaThumbnailLoader.loadAudioArtwork(track.path, context, reqSizePx = 192)
+            if (candidate != null && !candidate.isRecycled) {
+                artwork = candidate
+                break
+            }
+            yield()
+        }
+    }
+    val cover = artwork?.takeIf { !it.isRecycled }
+    if (cover != null) {
+        Image(
+            bitmap = cover.asImageBitmap(),
+            contentDescription = albumName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        AudioVinylPlaceholder(accentColor = TodFilesColors.EncoreTeal, size = 38.dp)
+    }
+}
 
 @Composable
 private fun SimpleTopBar(
@@ -636,6 +669,8 @@ fun CategoryScreen(
                                             tint = TodFilesColors.FolderAmber,
                                             modifier = Modifier.size(36.dp)
                                         )
+                                    } else if (audioTab == MusicLibraryTab.ALBUMS && groupName != unknownGroupLabel) {
+                                        AudioAlbumArtwork(groupName, groupItems)
                                     } else {
                                         AudioVinylPlaceholder(
                                             accentColor = TodFilesColors.EncoreTeal,

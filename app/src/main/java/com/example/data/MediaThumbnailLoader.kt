@@ -15,6 +15,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -27,11 +28,13 @@ import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.ImageFormat
 import com.example.core.fs.ImageFormatSniffer
+import com.example.core.fs.Id3TagWriter
 import com.example.core.fs.SingleFlightGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -74,6 +77,12 @@ object MediaThumbnailLoader {
     }
 
     private val negativeCache = LruCache<String, Boolean>(512)
+    // Audio misses may be transient (MediaStore indexing, permissions, new sidecars).
+    private const val AUDIO_MISS_TTL_MS = 60_000L
+    private val audioMisses = LruCache<String, Long>(512)
+
+    private fun recentlyMissingAudio(key: String): Boolean =
+        audioMisses.get(key)?.let { SystemClock.elapsedRealtime() - it < AUDIO_MISS_TTL_MS } == true
 
     private val singleFlight = SingleFlightGate<String, Bitmap?>(loaderScope)
 
@@ -97,6 +106,7 @@ object MediaThumbnailLoader {
     fun clear() {
         cache.evictAll()
         negativeCache.evictAll()
+        audioMisses.evictAll()
     }
 
     fun invalidatePath(path: String) {
@@ -105,12 +115,13 @@ object MediaThumbnailLoader {
         toEvict.forEach { cache.remove(it) }
         val negToEvict = negativeCache.snapshot().keys.filter { it.contains(":$normalized:") }
         negToEvict.forEach { negativeCache.remove(it) }
+        audioMisses.snapshot().keys.filter { it.contains(":$normalized:") }.forEach { audioMisses.remove(it) }
     }
 
     fun invalidateAudioDirectory(parentPath: String) {
         val prefix = parentPath.trimEnd('/') + "/"
         cache.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { cache.remove(it) }
-        negativeCache.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { negativeCache.remove(it) }
+        audioMisses.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { audioMisses.remove(it) }
     }
 
     /**
@@ -128,10 +139,7 @@ object MediaThumbnailLoader {
         if (key != null) {
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
         }
-        val decoded = runCatching {
-            decodeSampledBytes(bytes, maxDim = bucketPx)
-                ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
-        }.getOrNull()
+        val decoded = mediaRetrieverPermits.withPermit { decodeAudioPicture(bytes, bucketPx) }
         if (decoded != null && key != null) {
             cache.put(key, decoded)
         }
@@ -501,93 +509,133 @@ object MediaThumbnailLoader {
         if (!src.isAllowed) return@withContext null
         val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
         val key = fingerprintKey("art", path, bucketPx.toString(), context)
+        // Explicit session artwork must not join a path-only flight that may return a miss.
+        if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
+            val supplied = mediaRetrieverPermits.withPermit {
+                decodeAudioPicture(embeddedBytes, bucketPx)
+            }
+            if (supplied != null) {
+                cache.put(key, supplied)
+                audioMisses.remove(key)
+                return@withContext supplied
+            }
+        }
         cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-        if (embeddedBytes == null && negativeCache.get(key) == true) return@withContext null
+        if (recentlyMissingAudio(key)) return@withContext null
         singleFlight.awaitOrLaunch(key) {
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
-            if (embeddedBytes == null && negativeCache.get(key) == true) return@awaitOrLaunch null
+            if (recentlyMissingAudio(key)) return@awaitOrLaunch null
             mediaRetrieverPermits.withPermit {
-                coroutineContext.ensureActive()
+                currentCoroutineContext().ensureActive()
                 if (src.isContentUri && context == null) return@withPermit null
 
-                // 1. Media3 MediaMetadata / APIC / PictureFrame bytes supplied by active session
-                val fromMedia3 = embeddedBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
-                    runCatching {
-                        decodeSampledBytes(bytes, maxDim = bucketPx)
-                            ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
-                    }.getOrNull()
-                }
-                if (fromMedia3 != null) {
-                    cache.put(key, fromMedia3)
-                    return@withPermit fromMedia3
-                }
-
-                // 2. Embedded artwork via MediaMetadataRetriever (file, content://, SAF FD)
-                coroutineContext.ensureActive()
-                val fromRetriever = run {
+                // Try path/URI and descriptor independently: some Android extractors accept
+                // a descriptor even when opening the same file by name or content URI fails.
+                fun readEmbedded(setSource: (MediaMetadataRetriever) -> Unit): Bitmap? = runCatching {
                     val retriever = MediaMetadataRetriever()
-                    runCatching {
-                        if (src.isContentUri) {
-                            retriever.setDataSource(context, Uri.parse(src.normalizedSource))
-                        } else {
-                            retriever.setDataSource(src.localFilePath ?: src.normalizedSource)
-                        }
-                        val bytes = retriever.embeddedPicture ?: return@runCatching null
-                        decodeSampledBytes(bytes, maxDim = bucketPx)
-                            ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
-                    }.also {
+                    try {
+                        setSource(retriever)
+                        retriever.embeddedPicture?.let { decodeAudioPicture(it, bucketPx) }
+                    } finally {
                         runCatching { retriever.release() }
-                    }.getOrNull()
-                }
-                if (fromRetriever != null) {
-                    cache.put(key, fromRetriever)
-                    return@withPermit fromRetriever
-                }
+                    }
+                }.getOrNull()
 
-                // 3. MediaStore / provider ContentResolver.loadThumbnail (API 29+)
-                coroutineContext.ensureActive()
-                val fromResolver = if (context != null) {
-                    loadAudioThumbnailViaResolver(context, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx)
-                } else null
-                if (fromResolver != null) {
-                    cache.put(key, fromResolver)
-                    return@withPermit fromResolver
-                }
-
-                // 4. Local sidecar artwork: exact <audio_basename>.(jpg|jpeg|png|webp)
-                // 5. Conservative album-folder sidecar (cover/folder/album/front/artwork) only in real album folders
-                coroutineContext.ensureActive()
-                val fromSidecar = if (!src.isContentUri) {
-                    src.localFilePath?.let { findLocalAudioSidecarArtwork(it, bucketPx) }
-                } else null
-
-                if (fromSidecar != null) {
-                    cache.put(key, fromSidecar)
+                val local = src.localFilePath?.let { File(it) }
+                val fromRetriever = if (src.isContentUri) {
+                    val uri = Uri.parse(src.normalizedSource)
+                    readEmbedded { it.setDataSource(context!!, uri) }
+                        ?: runCatching {
+                            context!!.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                                readEmbedded { it.setDataSource(fd.fileDescriptor) }
+                            }
+                        }.getOrNull()
                 } else {
-                    negativeCache.put(key, true)
+                    readEmbedded { it.setDataSource(src.localFilePath ?: src.normalizedSource) }
+                        ?: local?.let { file ->
+                            runCatching {
+                                FileInputStream(file).use { input ->
+                                    readEmbedded { it.setDataSource(input.fd) }
+                                }
+                            }.getOrNull()
+                        }
                 }
-                fromSidecar
+                currentCoroutineContext().ensureActive()
+                // Use the existing bounded ID3 parser read-only if the platform extractor
+                // cannot expose MP3 APIC frames; never rewrite tags or audio.
+                val fromId3 = if (fromRetriever == null && local != null && Id3TagWriter.isWritableFormat(local)) {
+                    Id3TagWriter.readMp3Tags(local).getOrNull()?.artworkBytes
+                        ?.let { decodeAudioPicture(it, bucketPx) }
+                } else null
+                currentCoroutineContext().ensureActive()
+
+                // A track-specific sidecar is stronger evidence than a generic album image.
+                val resolved = fromRetriever ?: fromId3
+                    ?: local?.let { findLocalAudioSidecarArtwork(it.path, bucketPx, exactOnly = true) }
+                    ?: context?.let {
+                        loadAudioThumbnailViaResolver(it, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx)
+                    }
+                    ?: local?.let { findLocalAudioSidecarArtwork(it.path, bucketPx, exactOnly = false) }
+                currentCoroutineContext().ensureActive()
+                // Do not overwrite a cover supplied by the playback session during this flight.
+                cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
+                if (resolved != null) {
+                    cache.put(key, resolved)
+                    audioMisses.remove(key)
+                } else {
+                    audioMisses.put(key, SystemClock.elapsedRealtime())
+                }
+                resolved
             }
         }
     }
 
-    private fun findLocalAudioSidecarArtwork(audioPath: String, bucketPx: Int): Bitmap? {
+    private fun decodeAudioPicture(bytes: ByteArray, bucketPx: Int): Bitmap? = runCatching {
+        if (bytes.isEmpty() || bytes.size > MAX_THUMB_BUFFER_BYTES) return@runCatching null
+        val bitmap = decodeSampledBytes(bytes, bucketPx) ?: runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                val ratio = minOf(1f, bucketPx.toFloat() / maxOf(width, height).coerceAtLeast(1))
+                decoder.setTargetSize((width * ratio).toInt().coerceAtLeast(1), (height * ratio).toInt().coerceAtLeast(1))
+            }
+        }.getOrNull()
+        bitmap?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+    }.getOrNull()
+
+    private fun findLocalAudioSidecarArtwork(audioPath: String, bucketPx: Int, exactOnly: Boolean): Bitmap? {
         val audioFile = File(audioPath)
         val parent = audioFile.parentFile ?: return null
         if (!parent.exists() || !parent.isDirectory) return null
         val baseName = audioFile.nameWithoutExtension
 
-        // Exact track sidecar (safe in any folder)
-        if (baseName.isNotBlank()) {
+        // Exact track sidecar (safe in any folder), including common capitalized extensions.
+        if (exactOnly) {
+            if (baseName.isBlank()) return null
             for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
-                val exact = File(parent, "$baseName.$ext")
-                if (exact.exists() && exact.isFile && exact.length() in 64L..(10L * 1024L * 1024L)) {
-                    decodeSampledFile(exact, bucketPx)?.let { return it }
+                for (variant in listOf(ext, ext.uppercase())) {
+                    val exact = File(parent, "$baseName.$variant")
+                    if (exact.isFile && exact.length() in 64L..(10L * 1024L * 1024L)) {
+                        decodeSampledFile(exact, bucketPx)?.let { return it }
+                    }
                 }
             }
+            // Limit directory enumeration and only accept an exact, case-insensitive basename.
+            val entries = runCatching { parent.listFiles() }.getOrNull() ?: return null
+            if (entries.size > 160) return null
+            for (entry in entries) {
+                if (entry.isFile &&
+                    AudioArtworkRules.matchesExactTrackSidecar(baseName, entry.nameWithoutExtension, entry.extension) &&
+                    entry.length() in 64L..(10L * 1024L * 1024L)
+                ) {
+                    decodeSampledFile(entry, bucketPx)?.let { return it }
+                }
+            }
+            return null
         }
 
-        // Conservative album folder cover (rejected in Downloads, WhatsApp, DCIM, mixed folders)
+        // Conservative album folder cover (rejected in Downloads, WhatsApp, DCIM, mixed folders).
         if (!AudioArtworkRules.isSafeAlbumFolderName(parent.name)) return null
         val entries = runCatching { parent.listFiles() }.getOrNull() ?: return null
         if (entries.size > 160) return null
@@ -638,28 +686,61 @@ object MediaThumbnailLoader {
         isContentUri: Boolean,
         localPath: String?,
         bucketPx: Int
-    ): Bitmap? = runCatching {
-        val targetUri: Uri = if (isContentUri) {
-            Uri.parse(source)
-        } else {
-            val path = localPath ?: return null
-            val mediaUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(MediaStore.Audio.Media._ID)
-            val id = context.contentResolver.query(
-                mediaUri,
+    ): Bitmap? {
+        val resolver = context.contentResolver
+        fun thumbnail(uri: Uri): Bitmap? = runCatching {
+            resolver.loadThumbnail(uri, Size(bucketPx, bucketPx), CancellationSignal())
+                .let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+        }.getOrNull()
+
+        val mediaUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val targetUri = if (isContentUri) Uri.parse(source) else mediaUri
+        if (isContentUri) {
+            thumbnail(targetUri)?.let { return it }
+            if (targetUri.authority != MediaStore.AUTHORITY) return null
+        }
+        // Resolve the actual MediaStore row and album ID, not an arbitrary image
+        // from the folder; providers which do not expose albums simply fall back.
+        val row = runCatching {
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.ALBUM_ID,
+                MediaStore.MediaColumns.VOLUME_NAME
+            )
+            if (!isContentUri && localPath == null) return null
+            resolver.query(
+                targetUri,
                 projection,
-                "${MediaStore.Audio.Media.DATA}=?",
-                arrayOf(path),
+                if (isContentUri) null else "${MediaStore.Audio.Media.DATA}=?",
+                if (isContentUri) null else arrayOf(localPath!!),
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getLong(0) else null
-            } ?: return null
-            ContentUris.withAppendedId(mediaUri, id)
+                if (cursor.moveToFirst()) Triple(cursor.getLong(0), cursor.getLong(1), cursor.getString(2)) else null
+            }
+        }.getOrNull()
+        if (row == null) {
+            // Preserve the original track-only lookup on providers that reject extra columns.
+            if (isContentUri || localPath == null) return null
+            val id = runCatching {
+                resolver.query(
+                    mediaUri, arrayOf(MediaStore.Audio.Media._ID),
+                    "${MediaStore.Audio.Media.DATA}=?", arrayOf(localPath), null
+                )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+            }.getOrNull() ?: return null
+            return thumbnail(ContentUris.withAppendedId(mediaUri, id))
         }
-        val signal = CancellationSignal()
-        val raw = context.contentResolver.loadThumbnail(targetUri, Size(bucketPx, bucketPx), signal)
-        scaleDown(raw, bucketPx, recyclePrivateSource = true)
-    }.getOrNull()
+        val volume = row.third?.takeIf { it.isNotBlank() }
+        val volumeMediaUri = volume?.let {
+            runCatching { MediaStore.Audio.Media.getContentUri(it) }.getOrNull()
+        } ?: mediaUri
+        val trackUri = ContentUris.withAppendedId(volumeMediaUri, row.first)
+        thumbnail(trackUri)?.let { return it }
+        if (row.second <= 0L || volume == null) return null
+        val albumUri = runCatching {
+            ContentUris.withAppendedId(MediaStore.Audio.Albums.getContentUri(volume), row.second)
+        }.getOrNull() ?: return null
+        return thumbnail(albumUri)
+    }
 
     suspend fun loadPackageFileIcon(
         apkPath: String,

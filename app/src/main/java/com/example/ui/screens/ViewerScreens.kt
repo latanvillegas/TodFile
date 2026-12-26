@@ -860,11 +860,10 @@ fun AudioPlayerScreen(
         val bytes = audio.artworkBytes
         val loaded = if (bytes != null && bytes.isNotEmpty()) {
             MediaThumbnailLoader.decodeArtworkBytes(bytes, targetKey ?: targetPath, reqSizePx = 512)
-        } else {
-            targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 512) }
-        }
+        } else null
+        val resolved = loaded ?: targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 512) }
         if (audio.currentPath == targetPath && audio.artworkKey == targetKey) {
-            artwork = loaded
+            artwork = resolved
         }
     }
 

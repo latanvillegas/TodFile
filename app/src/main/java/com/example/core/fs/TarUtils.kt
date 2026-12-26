@@ -418,6 +418,7 @@ object TarUtils {
                 tarOut.write(ByteArray(BLOCK_SIZE * 2))
                 tarOut.flush()
             }
+            checkActive()
             AtomicFileOps.replaceAtomically(tempFile, outputArchive)
             outputArchive
         } catch (t: Throwable) {

@@ -86,6 +86,10 @@ object AudioArtworkRules {
         "emulated", "0", "sdcard", "storage", "android", "data", "obb"
     )
 
+    fun matchesExactTrackSidecar(trackBase: String, coverBase: String, extension: String): Boolean =
+        trackBase.isNotBlank() && trackBase.equals(coverBase, ignoreCase = true) &&
+            extension.lowercase() in SIDECAR_EXTENSIONS
+
     fun isSafeAlbumFolderName(folderName: String): Boolean {
         val norm = folderName.trim().lowercase()
         if (norm.isEmpty()) return false
@@ -181,4 +185,3 @@ object SmartPlaylistEngine {
         )
     }
 }
-

@@ -342,6 +342,7 @@ object ExtendedArchiveUtils {
                     }
                     out.finish()
                 }
+                checkActive()
                 AtomicFileOps.replaceAtomically(tmp, outputArchive)
                 outputArchive
             } catch (t: Throwable) {
@@ -665,6 +666,7 @@ object ExtendedArchiveUtils {
                         out.flush()
                     }
                 }
+                checkActive()
                 AtomicFileOps.replaceAtomically(tmpOut, outputArchive)
                 outputArchive
             } catch (t: Throwable) {

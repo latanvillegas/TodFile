@@ -48,6 +48,7 @@ import com.example.core.fs.SortOrder
 import com.example.core.fs.StorageVolumeInfo
 import com.example.core.fs.TrashEntry
 import com.example.core.fs.ViewMode
+import com.example.core.fs.ArchiveCompressionRunner
 import com.example.core.fs.ArchiveFormat
 import com.example.core.fs.ArchiveFormatSniffer
 import com.example.core.fs.ArchivePasswordRequiredException
@@ -90,13 +91,17 @@ import com.example.service.AudioPlaybackState
 import com.example.service.InstallSessionState
 import com.example.service.PackageInstallReceiver
 import com.example.ui.components.ArchiveOutputFormat
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
@@ -203,6 +208,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var searchJob: Job? = null
     private var analysisJob: Job? = null
     private var activeOpJob: Job? = null
+    // Serialize compression through cancellation/cleanup, including rapid restarts.
+    private val compressionMutex = Mutex()
     private var installJob: Job? = null
     private var returnScreenBeforeViewer: AppScreen? = null
     private var activePreviewTempFile: File? = null
@@ -1499,53 +1506,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             null -> if (archiveName.lowercase().endsWith(".zip")) archiveName else "$archiveName.zip"
         }
         val outFile = File(destDir, cleanName)
-        activeOpJob?.cancel()
-        activeOpJob = viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
-            try {
-                val result = if (tarContainer != null) {
-                    TarUtils.compress(
-                        sources = paths.map { File(it) },
-                        outputArchive = outFile,
-                        container = tarContainer,
-                        checkActive = { coroutineContext.ensureActive() },
-                        onByteProgress = { p ->
-                            val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
-                            val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
-                            _uiState.value = _uiState.value.copy(
-                                busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel$totalLabel)"
-                            )
-                        }
-                    )
-                } else {
-                    ZipUtils.compress(
-                        sources = paths.map { File(it) },
-                        outputZip = outFile,
-                        checkActive = { coroutineContext.ensureActive() },
-                        compressionLevel = level,
-                        onByteProgress = { p ->
-                            val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
-                            val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
-                            _uiState.value = _uiState.value.copy(
-                                busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel$totalLabel)"
-                            )
-                        }
-                    )
-                }
-                result.onSuccess {
-                    clearSelection()
-                    refreshActiveList()
-                    showToast(ctx.getString(R.string.msg_created_item, it.name))
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    showToast(FileOpErrorMapper.toMessage(ctx, err))
-                }
-            } catch (_: CancellationException) {
-                showToast(ctx.getString(R.string.err_cancelled))
-            } finally {
-                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
-                activeOpJob = null
+        startArchiveCompression { checkActive, onProgress ->
+            val sources = paths.map { File(it) }
+            if (tarContainer != null) {
+                TarUtils.compress(
+                    sources = sources,
+                    outputArchive = outFile,
+                    container = tarContainer,
+                    checkActive = checkActive,
+                    onByteProgress = onProgress
+                )
+            } else {
+                ZipUtils.compress(
+                    sources = sources,
+                    outputZip = outFile,
+                    checkActive = checkActive,
+                    compressionLevel = level,
+                    onByteProgress = onProgress
+                )
             }
         }
     }
@@ -1566,58 +1544,85 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else -> archiveName
         }
         val outFile = File(destDir, cleanName)
+        val cacheDir = getApplication<Application>().cacheDir
+        startArchiveCompression { checkActive, onProgress ->
+            val sources = paths.map { File(it) }
+            when (format) {
+                ArchiveOutputFormat.SEVEN_ZIP -> ExtendedArchiveUtils.compress7z(
+                    sources = sources,
+                    outputArchive = outFile,
+                    onProgress = onProgress,
+                    checkActive = checkActive
+                )
+                ArchiveOutputFormat.TAR_BZ2 -> ExtendedArchiveUtils.compressTarWith(
+                    sources = sources,
+                    outputArchive = outFile,
+                    compression = ExtendedTarCompression.BZIP2,
+                    tempCacheDir = cacheDir,
+                    onProgress = onProgress,
+                    checkActive = checkActive
+                )
+                ArchiveOutputFormat.TAR_XZ -> ExtendedArchiveUtils.compressTarWith(
+                    sources = sources,
+                    outputArchive = outFile,
+                    compression = ExtendedTarCompression.XZ,
+                    tempCacheDir = cacheDir,
+                    onProgress = onProgress,
+                    checkActive = checkActive
+                )
+                else -> Result.failure(IllegalArgumentException("Unsupported extended format"))
+            }
+        }
+    }
+
+    private fun startArchiveCompression(
+        compress: suspend (checkActive: () -> Unit, onProgress: (ZipProgressState) -> Unit) -> Result<File>
+    ) {
         activeOpJob?.cancel()
-        activeOpJob = viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
+        val ctx = getApplication<Application>()
+        val message = ctx.getString(R.string.msg_compressing)
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
             try {
-                val sources = paths.map { File(it) }
-                val onProgress: (ZipProgressState) -> Unit = { p ->
-                    val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
-                    _uiState.value = _uiState.value.copy(
-                        busyMessage = "${ctx.getString(R.string.msg_compressing)} (${p.completedItems} · $bytesLabel)"
-                    )
+                // Cancellation must finish deleting the previous temp archive before
+                // the same output path can be used again.
+                val result = compressionMutex.withLock {
+                    ArchiveCompressionRunner.run { checkActive ->
+                        compress(checkActive) { p ->
+                            checkActive()
+                            val bytesLabel = FileTypeClassifier.formatBytes(p.bytesProcessed)
+                            val totalLabel = if (p.totalBytes > 0L) " / ${FileTypeClassifier.formatBytes(p.totalBytes)}" else ""
+                            _uiState.update { state ->
+                                if (!state.isBusy || owner?.isActive != true) state
+                                else state.copy(busyMessage = "$message (${p.completedItems} · $bytesLabel$totalLabel)")
+                            }
+                        }
+                    }
                 }
-                val result = when (format) {
-                    ArchiveOutputFormat.SEVEN_ZIP -> ExtendedArchiveUtils.compress7z(
-                        sources = sources,
-                        outputArchive = outFile,
-                        onProgress = onProgress,
-                        checkActive = { coroutineContext.ensureActive() }
-                    )
-                    ArchiveOutputFormat.TAR_BZ2 -> ExtendedArchiveUtils.compressTarWith(
-                        sources = sources,
-                        outputArchive = outFile,
-                        compression = ExtendedTarCompression.BZIP2,
-                        tempCacheDir = ctx.cacheDir,
-                        onProgress = onProgress,
-                        checkActive = { coroutineContext.ensureActive() }
-                    )
-                    ArchiveOutputFormat.TAR_XZ -> ExtendedArchiveUtils.compressTarWith(
-                        sources = sources,
-                        outputArchive = outFile,
-                        compression = ExtendedTarCompression.XZ,
-                        tempCacheDir = ctx.cacheDir,
-                        onProgress = onProgress,
-                        checkActive = { coroutineContext.ensureActive() }
-                    )
-                    else -> Result.failure(IllegalArgumentException("Unsupported extended format"))
-                }
-                result.onSuccess {
+                coroutineContext.ensureActive()
+                if (activeOpJob !== owner) return@launch
+                result.onSuccess { archive ->
                     clearSelection()
                     refreshActiveList()
-                    showToast(ctx.getString(R.string.msg_created_item, it.name))
+                    showToast(ctx.getString(R.string.msg_created_item, archive.name))
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
                     showToast(FileOpErrorMapper.toMessage(ctx, err))
                 }
-            } catch (_: CancellationException) {
-                showToast(ctx.getString(R.string.err_cancelled))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                if (activeOpJob === owner) showToast(FileOpErrorMapper.toMessage(ctx, err))
             } finally {
-                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
-                activeOpJob = null
+                if (activeOpJob === owner) {
+                    _uiState.update { it.copy(isBusy = false, busyMessage = "") }
+                    activeOpJob = null
+                }
             }
         }
+        activeOpJob = job
+        _uiState.update { it.copy(isBusy = true, busyMessage = message) }
+        job.start()
     }
 
     fun restoreTrash(entry: TrashEntry) {

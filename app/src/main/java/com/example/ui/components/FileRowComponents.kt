@@ -728,11 +728,10 @@ fun MiniAudioPlayerBar(
         val bytes = audio.artworkBytes
         val loaded = if (bytes != null && bytes.isNotEmpty()) {
             MediaThumbnailLoader.decodeArtworkBytes(bytes, targetKey, reqSizePx = 128)
-        } else {
-            targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 128) }
-        }
+        } else null
+        val resolved = loaded ?: targetPath?.let { MediaThumbnailLoader.loadAudioArtwork(it, context, reqSizePx = 128) }
         if (audio.currentPath == targetPath && audio.artworkKey == targetKey) {
-            artwork = loaded
+            artwork = resolved
         }
     }
     val accent = remember(artwork) { extractVibrantAccent(artwork, TodFilesColors.EncoreTeal) }

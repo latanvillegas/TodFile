@@ -633,6 +633,7 @@ object ZipUtils {
 
                     sources.forEach { src -> addEntry(src, "") }
                 }
+                checkActive()
                 AtomicFileOps.replaceAtomically(tempZip, outputZip)
                 outputZip
             } catch (t: Throwable) {
