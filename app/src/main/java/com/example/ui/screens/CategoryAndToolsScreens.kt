@@ -509,7 +509,10 @@ fun CategoryScreen(
                 IconButton(onClick = { showCustomizeDialog = true }) {
                     Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
                 }
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = {
+                    if (category == MediaCategory.AUDIO) MediaThumbnailLoader.refreshAudioArtwork()
+                    onRefresh()
+                }) {
                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
                 }
             }

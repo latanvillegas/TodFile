@@ -28,8 +28,9 @@ import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.ImageFormat
 import com.example.core.fs.ImageFormatSniffer
-import com.example.core.fs.Id3TagWriter
+import com.example.core.fs.LocalAudioArtworkReader
 import com.example.core.fs.SingleFlightGate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +45,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -80,6 +82,7 @@ object MediaThumbnailLoader {
     // Audio misses may be transient (MediaStore indexing, permissions, new sidecars).
     private const val AUDIO_MISS_TTL_MS = 60_000L
     private val audioMisses = LruCache<String, Long>(512)
+    private val audioGeneration = AtomicLong(0)
 
     private fun recentlyMissingAudio(key: String): Boolean =
         audioMisses.get(key)?.let { SystemClock.elapsedRealtime() - it < AUDIO_MISS_TTL_MS } == true
@@ -104,8 +107,17 @@ object MediaThumbnailLoader {
     }
 
     fun clear() {
+        audioGeneration.incrementAndGet()
         cache.evictAll()
         negativeCache.evictAll()
+        audioMisses.evictAll()
+    }
+
+    /** Explicit audio refresh must re-check external tags, sibling encodings and sidecars. */
+    fun refreshAudioArtwork() {
+        audioGeneration.incrementAndGet()
+        cache.snapshot().keys.filter { it.startsWith("art:") || it.startsWith("artbytes:") }
+            .forEach { cache.remove(it) }
         audioMisses.evictAll()
     }
 
@@ -508,7 +520,7 @@ object MediaThumbnailLoader {
         val src = ImageFormatSniffer.classifySource(path)
         if (!src.isAllowed) return@withContext null
         val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
-        val key = fingerprintKey("art", path, bucketPx.toString(), context)
+        val key = fingerprintKey("art", path, "$bucketPx:${audioGeneration.get()}", context)
         // Explicit session artwork must not join a path-only flight that may return a miss.
         if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
             val supplied = mediaRetrieverPermits.withPermit {
@@ -529,8 +541,36 @@ object MediaThumbnailLoader {
                 currentCoroutineContext().ensureActive()
                 if (src.isContentUri && context == null) return@withPermit null
 
-                // Try path/URI and descriptor independently: some Android extractors accept
-                // a descriptor even when opening the same file by name or content URI fails.
+                val operationContext = currentCoroutineContext()
+                val checkActive = Runnable { operationContext.ensureActive() }
+                val local = src.localFilePath?.let { File(it) }
+
+                // Read real embedded images directly from their container, including
+                // WAV ID3 chunks after the audio payload, FLAC PICTURE and Ogg/MP4 tags.
+                // A SAF provider may expose only a pipe; the platform fallback covers it.
+                val fromContainer = try {
+                    val bytes = if (local != null) {
+                        LocalAudioArtworkReader.read(local, checkActive)
+                    } else if (src.isContentUri && context != null) {
+                        context.contentResolver.openAssetFileDescriptor(Uri.parse(src.normalizedSource), "r")
+                            ?.use { descriptor ->
+                                descriptor.createInputStream().use { input ->
+                                    LocalAudioArtworkReader.read(
+                                        input.channel, descriptor.startOffset, descriptor.declaredLength, checkActive
+                                    )
+                                }
+                            }
+                    } else null
+                    bytes?.let { decodeAudioPicture(it, bucketPx) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                operationContext.ensureActive()
+
+                // Independent Android extractor fallback for containers or tag variants
+                // the bounded local reader cannot interpret.
                 fun readEmbedded(setSource: (MediaMetadataRetriever) -> Unit): Bitmap? = runCatching {
                     val retriever = MediaMetadataRetriever()
                     try {
@@ -541,8 +581,7 @@ object MediaThumbnailLoader {
                     }
                 }.getOrNull()
 
-                val local = src.localFilePath?.let { File(it) }
-                val fromRetriever = if (src.isContentUri) {
+                val fromRetriever = if (fromContainer != null) null else if (src.isContentUri) {
                     val uri = Uri.parse(src.normalizedSource)
                     readEmbedded { it.setDataSource(context!!, uri) }
                         ?: runCatching {
@@ -560,20 +599,20 @@ object MediaThumbnailLoader {
                             }.getOrNull()
                         }
                 }
-                currentCoroutineContext().ensureActive()
-                // Use the existing bounded ID3 parser read-only if the platform extractor
-                // cannot expose MP3 APIC frames; never rewrite tags or audio.
-                val fromId3 = if (fromRetriever == null && local != null && Id3TagWriter.isWritableFormat(local)) {
-                    Id3TagWriter.readMp3Tags(local).getOrNull()?.artworkBytes
-                        ?.let { decodeAudioPicture(it, bucketPx) }
-                } else null
-                currentCoroutineContext().ensureActive()
+                operationContext.ensureActive()
 
-                // A track-specific sidecar is stronger evidence than a generic album image.
-                val resolved = fromRetriever ?: fromId3
+                // Never invent an image: use the actual cover of this track, its
+                // exact image sidecar, or an unambiguous same-name alternate encoding.
+                val resolved = fromContainer ?: fromRetriever
                     ?: local?.let { findLocalAudioSidecarArtwork(it.path, bucketPx, exactOnly = true) }
+                    ?: local?.let { file ->
+                        LocalAudioArtworkReader.readMatchingVariant(file, checkActive)
+                            ?.let { decodeAudioPicture(it, bucketPx) }
+                    }
                     ?: context?.let {
-                        loadAudioThumbnailViaResolver(it, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx)
+                        loadAudioThumbnailViaResolver(
+                            it, src.normalizedSource, src.isContentUri, src.localFilePath, bucketPx, checkActive
+                        )
                     }
                     ?: local?.let { findLocalAudioSidecarArtwork(it.path, bucketPx, exactOnly = false) }
                 currentCoroutineContext().ensureActive()
@@ -685,13 +724,18 @@ object MediaThumbnailLoader {
         source: String,
         isContentUri: Boolean,
         localPath: String?,
-        bucketPx: Int
+        bucketPx: Int,
+        checkActive: Runnable
     ): Bitmap? {
         val resolver = context.contentResolver
-        fun thumbnail(uri: Uri): Bitmap? = runCatching {
-            resolver.loadThumbnail(uri, Size(bucketPx, bucketPx), CancellationSignal())
-                .let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
-        }.getOrNull()
+        fun thumbnail(uri: Uri): Bitmap? {
+            checkActive.run()
+            return runCatching {
+                resolver.loadThumbnail(uri, Size(bucketPx, bucketPx), CancellationSignal())
+                    .let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+            }.getOrNull()
+        }
+        data class AudioRow(val id: Long, val albumId: Long, val volume: String?, val albumName: String?)
 
         val mediaUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val targetUri = if (isContentUri) Uri.parse(source) else mediaUri
@@ -705,7 +749,8 @@ object MediaThumbnailLoader {
             val projection = arrayOf(
                 MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.ALBUM_ID,
-                MediaStore.MediaColumns.VOLUME_NAME
+                MediaStore.MediaColumns.VOLUME_NAME,
+                MediaStore.Audio.Media.ALBUM
             )
             if (!isContentUri && localPath == null) return null
             resolver.query(
@@ -715,7 +760,7 @@ object MediaThumbnailLoader {
                 if (isContentUri) null else arrayOf(localPath!!),
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) Triple(cursor.getLong(0), cursor.getLong(1), cursor.getString(2)) else null
+                if (cursor.moveToFirst()) AudioRow(cursor.getLong(0), cursor.getLong(1), cursor.getString(2), cursor.getString(3)) else null
             }
         }.getOrNull()
         if (row == null) {
@@ -729,17 +774,46 @@ object MediaThumbnailLoader {
             }.getOrNull() ?: return null
             return thumbnail(ContentUris.withAppendedId(mediaUri, id))
         }
-        val volume = row.third?.takeIf { it.isNotBlank() }
-        val volumeMediaUri = volume?.let {
+        val volume = row.volume?.takeIf { it.isNotBlank() }
+        val specificMediaUri = volume?.let {
             runCatching { MediaStore.Audio.Media.getContentUri(it) }.getOrNull()
-        } ?: mediaUri
-        val trackUri = ContentUris.withAppendedId(volumeMediaUri, row.first)
+        }
+        val volumeMediaUri = specificMediaUri ?: mediaUri
+        val trackUri = ContentUris.withAppendedId(volumeMediaUri, row.id)
         thumbnail(trackUri)?.let { return it }
-        if (row.second <= 0L || volume == null) return null
+        if (row.albumId <= 0L || volume == null || specificMediaUri == null ||
+            volume == MediaStore.VOLUME_EXTERNAL || row.albumName.isNullOrBlank() || row.albumName.equals("<unknown>", ignoreCase = true)
+        ) return null
         val albumUri = runCatching {
-            ContentUris.withAppendedId(MediaStore.Audio.Albums.getContentUri(volume), row.second)
-        }.getOrNull() ?: return null
-        return thumbnail(albumUri)
+            ContentUris.withAppendedId(MediaStore.Audio.Albums.getContentUri(volume), row.albumId)
+        }.getOrNull()
+        albumUri?.let { thumbnail(it) }?.let { return it }
+
+        // Only a known, identical MediaStore album ID on the same volume qualifies.
+        // Collect at most four peers and close the cursor before extracting artwork.
+        val peers: List<Pair<Long, String?>> = runCatching {
+            resolver.query(
+                volumeMediaUri,
+                arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA),
+                "${MediaStore.Audio.Media.ALBUM_ID}=? AND ${MediaStore.Audio.Media._ID}!=?",
+                arrayOf(row.albumId.toString(), row.id.toString()),
+                "${MediaStore.Audio.Media._ID} ASC"
+            )?.use { cursor ->
+                buildList<Pair<Long, String?>> {
+                    while (size < 4 && cursor.moveToNext()) add(cursor.getLong(0) to cursor.getString(1))
+                }
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+        for ((peerId, peerPath) in peers) {
+            checkActive.run()
+            val peerSource = peerPath?.let { ImageFormatSniffer.classifySource(it) }
+            val embedded = peerSource?.takeIf { it.isAllowed }?.localFilePath
+                ?.let { LocalAudioArtworkReader.read(File(it), checkActive) }
+                ?.let { decodeAudioPicture(it, bucketPx) }
+            if (embedded != null) return embedded
+            thumbnail(ContentUris.withAppendedId(volumeMediaUri, peerId))?.let { return it }
+        }
+        return null
     }
 
     suspend fun loadPackageFileIcon(
