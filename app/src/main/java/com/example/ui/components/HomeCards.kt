@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.paperCardSurface
+import com.example.ui.theme.paperMatteIconLayer
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
@@ -94,9 +96,8 @@ fun HomeStorageHeroCard(
         modifier = modifier
             .fillMaxWidth()
             .hyperOsPressScale(interaction, pressedScale = 0.98f)
-            .clip(HomeHeroCardShape)
-            .background(cardBg)
-            .border(1.dp, cardBorder, HomeHeroCardShape)
+            .then(if (ext.isPaperTheme) Modifier.paperCardSurface(20.dp, tag)
+                else Modifier.clip(HomeHeroCardShape).background(cardBg).border(1.dp, cardBorder, HomeHeroCardShape))
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(bounded = true),
@@ -216,7 +217,7 @@ fun HomeStorageHeroCard(
                                 .fillMaxWidth(clamped.coerceAtLeast(0.02f))
                                 .fillMaxHeight()
                                 .clip(HomeProgressShape)
-                                .background(TodFilesColors.HomeProgressCyan)
+                                .background(if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.HomeProgressCyan)
                         )
                     }
                 }
@@ -309,9 +310,8 @@ fun HomeCategoryCard(
             .fillMaxWidth()
             .heightIn(min = minHeight)
             .hyperOsPressScale(interaction, pressedScale = 0.95f)
-            .clip(HomeCategoryCardShape)
-            .background(cardBg)
-            .border(1.dp, cardBorder, HomeCategoryCardShape)
+            .then(if (ext.isPaperTheme) Modifier.paperCardSurface(18.dp, tag)
+                else Modifier.clip(HomeCategoryCardShape).background(cardBg).border(1.dp, cardBorder, HomeCategoryCardShape))
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(bounded = true),
@@ -324,7 +324,7 @@ fun HomeCategoryCard(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(iconSize)
+            modifier = Modifier.size(iconSize).paperMatteIconLayer(ext.themeMode)
         ) {
             iconContent()
         }

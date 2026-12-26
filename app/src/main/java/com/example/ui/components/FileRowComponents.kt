@@ -97,6 +97,7 @@ import com.example.core.fs.ViewMode
 import com.example.data.MediaThumbnailLoader
 import com.example.service.AudioPlaybackState
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.paperCardSurface
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesMotion
@@ -740,6 +741,7 @@ fun MiniAudioPlayerBar(
         animationSpec = TodFilesMotion.expressiveSpring(),
         label = "encoreMiniAccent"
     )
+    val controlAccent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else animatedAccent
     val pillShape = RoundedCornerShape(22.dp)
     val progress = if (audio.durationMs > 0L) {
         (audio.positionMs.toFloat() / audio.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -753,9 +755,9 @@ fun MiniAudioPlayerBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(pillShape)
-                .border(1.dp, animatedAccent.copy(alpha = 0.45f), pillShape)
-                .background(MaterialTheme.colorScheme.surface)
+                .then(if (ext.isPaperTheme) Modifier.paperCardSurface(22.dp, "mini_audio")
+                    else Modifier.clip(pillShape).border(1.dp, animatedAccent.copy(alpha = 0.45f), pillShape)
+                        .background(MaterialTheme.colorScheme.surface))
                 .clickable(onClick = onOpenFull)
         ) {
             Row(
@@ -801,7 +803,7 @@ fun MiniAudioPlayerBar(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         EncoreEqualizerBars(
-                            color = animatedAccent,
+                            color = controlAccent,
                             isPlaying = audio.isPlaying,
                             barHeight = 12.dp
                         )
@@ -825,7 +827,7 @@ fun MiniAudioPlayerBar(
                     Icon(
                         imageVector = if (audio.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = stringResource(R.string.cd_play_pause),
-                        tint = animatedAccent
+                        tint = controlAccent
                     )
                 }
                 IconButton(onClick = onNext) {
@@ -850,8 +852,8 @@ fun MiniAudioPlayerBar(
                     .padding(bottom = 6.dp)
                     .height(2.5.dp)
                     .clip(TodFilesRadius.Pill),
-                color = animatedAccent,
-                trackColor = ext.border,
+                color = controlAccent,
+                trackColor = if (ext.isPaperTheme) ext.progressTrack else ext.border,
                 strokeCap = StrokeCap.Round
             )
         }

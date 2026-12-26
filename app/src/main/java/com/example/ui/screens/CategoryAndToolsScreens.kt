@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -151,6 +152,7 @@ import com.example.ui.components.pinchToZoomViewMode
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
+import com.example.ui.theme.PaperThemeSwatchOptionRow
 import com.example.ui.theme.paperSurface
 import com.example.ui.theme.themePreviewSwatches
 import com.example.viewmodel.BrowserUiState
@@ -2153,7 +2155,7 @@ fun SettingsScreen(
                         }
                         if (status == null || (status.isPersisted && status.isProviderAvailable)) {
                             TextButton(onClick = { onOpenSafTree(uriStr) }) {
-                                Text(stringResource(R.string.settings_saf_open), color = TodFilesColors.SettingsTeal)
+                                Text(stringResource(R.string.settings_saf_open), color = if (LocalTodFilesColors.current.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal)
                             }
                         }
                         TextButton(onClick = { pendingRevokeSafUri = uriStr }) {
@@ -2325,14 +2327,16 @@ fun SettingsScreen(
             shape = TodFilesRadius.OneUiCard,
             title = { Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleLarge) },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        text = stringResource(R.string.theme_section_classic),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TodFilesColors.SettingsTeal,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
-                    )
-                    classicOptions.forEach { (mode, labelRes) ->
+                LazyColumn(modifier = Modifier.selectableGroup()) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.theme_section_classic),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (LocalTodFilesColors.current.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                        )
+                    }
+                    items(classicOptions, key = { it.first.name }) { (mode, labelRes) ->
                         val (bgSwatch, accentSwatch) = themePreviewSwatches(mode)
                         ThemeSwatchOptionRow(
                             label = stringResource(labelRes),
@@ -2342,23 +2346,23 @@ fun SettingsScreen(
                             onClick = { onThemeChange(mode); showThemeDialog = false }
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(thickness = 1.dp, color = ext.border)
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.theme_section_paper),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TodFilesColors.SettingsTeal,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    paperOptions.forEach { (mode, labelRes) ->
-                        val (bgSwatch, accentSwatch) = themePreviewSwatches(mode)
-                        ThemeSwatchOptionRow(
+                    item {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(thickness = 1.dp, color = ext.border)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.theme_section_paper),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (LocalTodFilesColors.current.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                    items(paperOptions, key = { it.first.name }) { (mode, labelRes) ->
+                        PaperThemeSwatchOptionRow(
+                            mode = mode,
                             label = stringResource(labelRes),
-                            bgColor = bgSwatch,
-                            accentColor = accentSwatch,
                             selected = mode == userPrefs.themeMode,
-                            onClick = { onThemeChange(mode); showThemeDialog = false }
+                            onSelect = { onThemeChange(mode); showThemeDialog = false }
                         )
                     }
                 }
@@ -2503,7 +2507,7 @@ private fun SettingsSectionHeader(title: String) {
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp
         ),
-        color = TodFilesColors.SettingsTeal,
+        color = if (LocalTodFilesColors.current.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 6.dp)
@@ -2573,8 +2577,8 @@ private fun SettingsCheckboxRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = CheckboxDefaults.colors(
-                checkedColor = TodFilesColors.SettingsTeal,
-                checkmarkColor = Color.White,
+                checkedColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                checkmarkColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.onPrimary else Color.White,
                 uncheckedColor = ext.mutedText
             )
         )

@@ -21,6 +21,7 @@ class TodFilesApplication : Application() {
         super.onCreate()
         val isLowRam = getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
         MediaThumbnailLoader.configureForMemory(isLowRam)
+        PaperTextureCache.configureForMemory(isLowRam)
     }
 
     @Suppress("DEPRECATION")

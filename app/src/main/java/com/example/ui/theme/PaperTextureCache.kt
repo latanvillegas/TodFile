@@ -2,140 +2,251 @@ package com.example.ui.theme
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Shader
 import android.util.LruCache
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.fs.ThemeMode
-import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
-/**
- * Bounded procedural tileable 128x128 paper texture generator using BitmapShader(TileMode.REPEAT).
- * - Keeps at most 2 textures in memory (evicted automatically on theme switch or onTrimMemory).
- * - Returns null on SYSTEM, LIGHT, and DARK_AMOLED (zero GPU/CPU overhead on existing themes).
- * - Drawn strictly beneath UI chrome/backgrounds, never over photos, album art, thumbnails, docs, or video.
- */
-object PaperTextureCache {
-    private const val TILE_SIZE = 128
-    private const val MAX_CACHED_TEXTURES = 2
+private data class PaperSpec(
+    val material: PaperGrain.Material,
+    val sheet: Color,
+    val card: Color,
+    val ink: Color,
+    val muted: Color,
+    val accent: Color,
+    val edge: Color,
+)
 
-    private val cache = object : LruCache<ThemeMode, BitmapShader>(MAX_CACHED_TEXTURES) {}
-    private val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-
-    fun shaderFor(mode: ThemeMode): BitmapShader? {
-        if (!mode.isPaperTheme) return null
-        cache.get(mode)?.let { return it }
-        val bitmap = generateTileBitmap(mode)
-        val shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        cache.put(mode, shader)
-        return shader
-    }
-
-    fun clear() {
-        cache.evictAll()
-        paint.shader = null
-    }
-
-    private fun generateTileBitmap(mode: ThemeMode): Bitmap {
-        val pixels = IntArray(TILE_SIZE * TILE_SIZE)
-        val rng = Random(mode.name.hashCode() * 31 + 17)
-
-        val grainAmp: Int
-        val fiberCount: Int
-        val fleckCount: Int
-        val laidLines: Boolean
-        val darkTone: Boolean
-        val warmTint: Int
-
-        when (mode) {
-            ThemeMode.PAPER_SEPIA -> { grainAmp = 9; fiberCount = 65; fleckCount = 120; laidLines = false; darkTone = false; warmTint = 0x004B3014 }
-            ThemeMode.PAPER_BOOK -> { grainAmp = 6; fiberCount = 45; fleckCount = 55; laidLines = false; darkTone = false; warmTint = 0x003D3222 }
-            ThemeMode.PAPER_KRAFT -> { grainAmp = 14; fiberCount = 140; fleckCount = 220; laidLines = false; darkTone = false; warmTint = 0x004E2F12 }
-            ThemeMode.PAPER_LAID -> { grainAmp = 6; fiberCount = 40; fleckCount = 45; laidLines = true; darkTone = false; warmTint = 0x002B3440 }
-            ThemeMode.PAPER_CHARCOAL -> { grainAmp = 9; fiberCount = 50; fleckCount = 80; laidLines = false; darkTone = true; warmTint = 0x00E8DFD1 }
-            ThemeMode.PAPER_IVORY -> { grainAmp = 5; fiberCount = 36; fleckCount = 40; laidLines = false; darkTone = false; warmTint = 0x005C4F32 }
-            ThemeMode.PAPER_MINERAL -> { grainAmp = 8; fiberCount = 30; fleckCount = 140; laidLines = false; darkTone = false; warmTint = 0x00353A3C }
-            ThemeMode.PAPER_RECYCLED -> { grainAmp = 12; fiberCount = 110; fleckCount = 260; laidLines = false; darkTone = false; warmTint = 0x003B3424 }
-            else -> { grainAmp = 0; fiberCount = 0; fleckCount = 0; laidLines = false; darkTone = false; warmTint = 0 }
-        }
-
-        // Low-frequency seamless mottling + micrograin (transparent overlay blended over theme background)
-        for (y in 0 until TILE_SIZE) {
-            val rowWave = kotlin.math.sin(y * 2.0 * Math.PI / TILE_SIZE)
-            val laidRow = laidLines && (y % 4 == 0)
-            for (x in 0 until TILE_SIZE) {
-                val colWave = kotlin.math.cos(x * 2.0 * Math.PI / TILE_SIZE)
-                val chainCol = laidLines && (x % 32 == 0)
-                val mottle = ((rowWave * colWave + 1.0) * 2.5).toInt()
-                val noise = rng.nextInt(grainAmp + 1)
-                var alpha = (noise + mottle).coerceIn(0, 26)
-                if (laidRow) alpha = (alpha + 8).coerceAtMost(32)
-                if (chainCol) alpha = (alpha + 6).coerceAtMost(34)
-                val rgb = if (darkTone && rng.nextBoolean()) 0x00FFFFFF else warmTint
-                pixels[y * TILE_SIZE + x] = (alpha shl 24) or rgb
-            }
-        }
-
-        // Organic short fibers wrapping seamlessly across tile edges
-        for (i in 0 until fiberCount) {
-            val sx = rng.nextInt(TILE_SIZE)
-            val sy = rng.nextInt(TILE_SIZE)
-            val len = 3 + rng.nextInt(7)
-            val dx = if (rng.nextBoolean()) 1 else -1
-            val dy = rng.nextInt(3) - 1
-            val alpha = (7 + rng.nextInt(13)).coerceIn(0, 24)
-            val rgb = if (darkTone) 0x00E8DFD1 else warmTint
-            val color = (alpha shl 24) or rgb
-            var cx = sx
-            var cy = sy
-            for (step in 0 until len) {
-                val idx = ((cy % TILE_SIZE + TILE_SIZE) % TILE_SIZE) * TILE_SIZE +
-                    ((cx % TILE_SIZE + TILE_SIZE) % TILE_SIZE)
-                val existingA = (pixels[idx] ushr 24) and 0xFF
-                if (alpha > existingA) pixels[idx] = color
-                if (step % 2 == 0) cx += dx else cy += dy
-            }
-        }
-
-        // Subtle recycled / mineral flecks
-        for (i in 0 until fleckCount) {
-            val fx = rng.nextInt(TILE_SIZE)
-            val fy = rng.nextInt(TILE_SIZE)
-            val alpha = (10 + rng.nextInt(if (mode == ThemeMode.PAPER_RECYCLED) 20 else 12)).coerceIn(0, 32)
-            val rgb = if (darkTone) {
-                if (rng.nextInt(3) == 0) 0x00C89B62 else 0x00E8DFD1
-            } else {
-                if (abs(rng.nextInt()) % 5 == 0) 0x007C6A50 else warmTint
-            }
-            val idx = fy * TILE_SIZE + fx
-            val existingA = (pixels[idx] ushr 24) and 0xFF
-            if (alpha > existingA) pixels[idx] = (alpha shl 24) or rgb
-        }
-
-        val bitmap = Bitmap.createBitmap(TILE_SIZE, TILE_SIZE, Bitmap.Config.ARGB_8888)
-        bitmap.setPixels(pixels, 0, TILE_SIZE, 0, 0, TILE_SIZE, TILE_SIZE)
-        return bitmap
-    }
-
-    internal fun drawOn(canvas: android.graphics.Canvas, width: Float, height: Float, shader: BitmapShader) {
-        paint.shader = shader
-        canvas.drawRect(0f, 0f, width, height, paint)
+// Existing ThemeMode and TodFilesColors remain the sole persistent identity / palette.
+private fun paperSpec(mode: ThemeMode): PaperSpec? = with(TodFilesColors) {
+    when (mode) {
+        ThemeMode.PAPER_SEPIA -> PaperSpec(PaperGrain.Material.SEPIA, PaperSepiaBg, PaperSepiaSurface, PaperSepiaInk, PaperSepiaMuted, PaperSepiaAccent, PaperSepiaBorder)
+        ThemeMode.PAPER_BOOK -> PaperSpec(PaperGrain.Material.BOOK, PaperBookBg, PaperBookSurface, PaperBookInk, PaperBookMuted, PaperBookAccent, PaperBookBorder)
+        ThemeMode.PAPER_KRAFT -> PaperSpec(PaperGrain.Material.KRAFT, PaperKraftBg, PaperKraftSurface, PaperKraftInk, PaperKraftMuted, PaperKraftAccent, PaperKraftBorder)
+        ThemeMode.PAPER_LAID -> PaperSpec(PaperGrain.Material.LAID, PaperLaidBg, PaperLaidSurface, PaperLaidInk, PaperLaidMuted, PaperLaidAccent, PaperLaidBorder)
+        ThemeMode.PAPER_CHARCOAL -> PaperSpec(PaperGrain.Material.CHARCOAL, PaperCharcoalBg, PaperCharcoalSurface, PaperCharcoalInk, PaperCharcoalMuted, PaperCharcoalAccent, PaperCharcoalBorder)
+        ThemeMode.PAPER_IVORY -> PaperSpec(PaperGrain.Material.IVORY, PaperIvoryBg, PaperIvorySurface, PaperIvoryInk, PaperIvoryMuted, PaperIvoryAccent, PaperIvoryBorder)
+        ThemeMode.PAPER_MINERAL -> PaperSpec(PaperGrain.Material.MINERAL, PaperMineralBg, PaperMineralSurface, PaperMineralInk, PaperMineralMuted, PaperMineralAccent, PaperMineralBorder)
+        ThemeMode.PAPER_RECYCLED -> PaperSpec(PaperGrain.Material.RECYCLED, PaperRecycledBg, PaperRecycledSurface, PaperRecycledInk, PaperRecycledMuted, PaperRecycledAccent, PaperRecycledBorder)
+        else -> null
     }
 }
 
-/**
- * Applies the procedural tiled paper grain beneath content only when a paper theme is active.
- * Completely no-op on SYSTEM, LIGHT, and DARK_AMOLED.
- */
+internal enum class PaperSurfaceKind(val side: Int, val variant: Int) {
+    SHEET(1024, 0), CARD(512, 1), SWATCH(384, 2)
+}
+
+/** Byte-bounded bitmap ownership. No shared mutable Paint or BitmapShader. */
+object PaperTextureCache {
+    private const val MAX_BYTES = 8 * 1024 * 1024
+    private data class Key(val mode: ThemeMode, val surface: PaperSurfaceKind, val side: Int)
+    private val guard = Any()
+    private val generation = Mutex()
+    private var epoch = 0L
+    private var lowRam = false
+    private val cache = object : LruCache<Key, Bitmap>(MAX_BYTES) {
+        override fun sizeOf(key: Key, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun configureForMemory(isLowRam: Boolean) = synchronized(guard) {
+        lowRam = isLowRam
+        epoch++
+        cache.evictAll()
+        cache.resize(if (isLowRam) MAX_BYTES / 2 else MAX_BYTES)
+    }
+
+    fun clear() = synchronized(guard) {
+        epoch++
+        cache.evictAll()
+        // Active draw nodes may still own their bitmaps. Never call recycle().
+    }
+
+    internal suspend fun bitmapFor(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
+        val spec = paperSpec(mode) ?: return null
+        return withContext(Dispatchers.Default) {
+            // A single producer prevents duplicate work and bounds temporary arrays.
+            generation.withLock {
+                val (key, startEpoch) = synchronized(guard) {
+                    Key(mode, surface, if (lowRam && surface == PaperSurfaceKind.SHEET) 768 else surface.side) to epoch
+                }
+                synchronized(guard) { cache.get(key) }?.let { return@withLock it }
+                val context = coroutineContext
+                val base = if (surface == PaperSurfaceKind.CARD) spec.card else spec.sheet
+                try {
+                    val pixels = PaperGrain.render(spec.material, key.side, base.toArgb(), surface.variant,
+                        surface == PaperSurfaceKind.CARD) { context.ensureActive() }
+                    context.ensureActive()
+                    val bitmap = Bitmap.createBitmap(pixels, key.side, key.side, Bitmap.Config.ARGB_8888)
+                    context.ensureActive()
+                    synchronized(guard) { if (epoch == startEpoch) cache.put(key, bitmap) }
+                    bitmap
+                } catch (_: OutOfMemoryError) {
+                    clear()
+                    null // readable solid theme fallback
+                }
+            }
+        }
+    }
+}
+
 @Composable
-fun Modifier.paperSurface(themeMode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier {
+private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
+    // Keyed state prevents one frame of stale texture when switching themes.
+    val state = remember(mode, surface) { mutableStateOf<Bitmap?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(mode, surface, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (state.value == null) state.value = PaperTextureCache.bitmapFor(mode, surface)
+        }
+    }
+    return state.value
+}
+
+private fun Modifier.paperGrain(bitmap: Bitmap?, offsetKey: Int, bookBinding: Boolean = false): Modifier =
+    if (bitmap == null && !bookBinding) this else drawWithCache {
+        val paint = bitmap?.let {
+            // Preserve aspect ratio; increase scale only if a large viewport would expose a full repeat.
+            val scale = maxOf(density * .75f, size.width / it.width, size.height / it.height)
+            val fx = (offsetKey and 0xffff) % it.width
+            val fy = ((offsetKey ushr 16) and 0xffff) % it.height
+            val matrix = Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(-fx * scale, -fy * scale)
+            }
+            Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                shader = BitmapShader(it, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply { setLocalMatrix(matrix) }
+            }
+        }
+        val foldWidth = 22.dp.toPx().coerceAtMost(size.width / 8f)
+        val binding = if (bookBinding && foldWidth > 0f) Brush.horizontalGradient(
+            listOf(Color(0xFF75654D).copy(alpha = .12f), Color.White.copy(alpha = .07f), Color.Transparent),
+            endX = foldWidth
+        ) else null
+        onDrawBehind {
+            paint?.let { p -> drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, p) } }
+            // Binding is placed once per sheet, never baked into the repeating texture.
+            binding?.let { drawRect(it, size = Size(foldWidth, size.height)) }
+        }
+    }
+
+@Composable
+fun Modifier.paperSheetBackground(themeMode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier {
     if (!themeMode.isPaperTheme) return this
-    val shader = remember(themeMode) { PaperTextureCache.shaderFor(themeMode) } ?: return this
-    return this.drawBehind {
-        PaperTextureCache.drawOn(drawContext.canvas.nativeCanvas, size.width, size.height, shader)
+    val bitmap = rememberPaperBitmap(themeMode, PaperSurfaceKind.SHEET)
+    val layer = remember(bitmap, themeMode) {
+        Modifier.paperGrain(bitmap, 0, themeMode == ThemeMode.PAPER_BOOK)
+    }
+    return then(layer)
+}
+
+/** Preserve existing root call sites, including audio chrome (not artwork). */
+@Composable
+fun Modifier.paperSurface(themeMode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier =
+    paperSheetBackground(themeMode)
+
+/** Native soft contact shadow, independent grain and a directional cut edge. */
+@Composable
+fun Modifier.paperCardSurface(cornerRadius: Dp, stableKey: String): Modifier {
+    val mode = LocalTodFilesColors.current.themeMode
+    val spec = remember(mode) { paperSpec(mode) } ?: return this
+    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.CARD)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val edge = remember(mode) {
+        Brush.verticalGradient(listOf(
+            Color.White.copy(alpha = if (mode.isDarkPalette) .15f else .72f),
+            spec.edge.copy(alpha = .65f),
+            if (mode.isDarkPalette) Color(0xFF0A0A09) else spec.edge
+        ))
+    }
+    val surface = remember(mode, shape, bitmap, stableKey, edge) {
+        Modifier.shadow(2.dp, shape, clip = true)
+            .background(spec.card)
+            .paperGrain(bitmap, stableKey.hashCode() * 0x45d9f3b)
+            .border(1.dp, edge, shape)
+    }
+    return then(surface)
+}
+
+/** Preserve vivid category icon hues; only modulate coverage, without an offscreen filter. */
+fun Modifier.paperMatteIconLayer(mode: ThemeMode): Modifier = if (!mode.isPaperTheme) this else graphicsLayer {
+    alpha = .94f
+    compositingStrategy = CompositingStrategy.ModulateAlpha
+}
+
+@Composable
+fun PaperThemeSwatchOptionRow(mode: ThemeMode, label: String, selected: Boolean, onSelect: () -> Unit) {
+    val spec = remember(mode) { requireNotNull(paperSpec(mode)) }
+    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.SWATCH)
+    val shape = remember(mode) {
+        // Cached deterministic torn edge, non-repeating; adaptive width and font height.
+        GenericShape { size, _ ->
+            val random = Random(mode.name.hashCode())
+            val count = (size.width / 12f).toInt().coerceIn(8, 64)
+            val depth = (size.height * .055f).coerceAtMost(5f)
+            moveTo(0f, depth)
+            for (i in 1..count) lineTo(size.width * i / count, random.nextFloat() * depth)
+            lineTo(size.width, size.height - depth)
+            for (i in count - 1 downTo 0) lineTo(size.width * i / count, size.height - random.nextFloat() * depth)
+            close()
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .heightIn(min = 52.dp)
+            .shadow(2.dp, shape, clip = true)
+            .background(spec.sheet)
+            .paperGrain(bitmap, 0x31271421, mode == ThemeMode.PAPER_BOOK)
+            .border(if (selected) 2.dp else 1.dp, if (selected) spec.accent else spec.edge, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(
+            selectedColor = spec.ink, unselectedColor = spec.muted))
+        Text(label, color = spec.ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
     }
 }
