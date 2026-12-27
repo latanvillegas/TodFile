@@ -153,6 +153,7 @@ import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
 import com.example.ui.theme.PaperThemeSwatchOptionRow
+import com.example.ui.theme.paperCardSurface
 import com.example.ui.theme.paperSurface
 import com.example.ui.theme.themePreviewSwatches
 import com.example.viewmodel.BrowserUiState
@@ -201,7 +202,11 @@ private fun SimpleTopBar(
     actions: @Composable () -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
-    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surface)
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -490,7 +495,10 @@ fun CategoryScreen(
                                     text = { Text(stringResource(labelRes)) },
                                     trailingIcon = {
                                         if (audioSort == opt) {
-                                            Text("✓", color = TodFilesColors.SettingsTeal)
+                                            Text(
+                                                "✓",
+                                                color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+                                            )
                                         }
                                     },
                                     onClick = {
@@ -941,6 +949,7 @@ fun AppsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         SimpleTopBar(
             title = stringResource(R.string.cat_apps),
@@ -958,7 +967,7 @@ fun AppsScreen(
         )
         TabRow(
             selectedTabIndex = tabIndex,
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.primary
         ) {
             listOf(
@@ -1294,10 +1303,13 @@ fun AnalysisScreen(
         AnalysisGroupBy.LOCATION -> list.sortedWith(compareBy({ File(it.path).parent.orEmpty() }, { -it.size }))
     }
 
+    val analysisAccent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         SimpleTopBar(
             title = stringResource(R.string.cat_analysis),
@@ -1326,7 +1338,7 @@ fun AnalysisScreen(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.fillMaxSize().padding(32.dp)
                 ) {
-                    CircularProgressIndicator(color = TodFilesColors.SettingsTeal)
+                    CircularProgressIndicator(color = analysisAccent)
                     Spacer(Modifier.height(14.dp))
                     Text(
                         text = if (progress.phase == AnalysisPhase.HASHING_DUPLICATES) {
@@ -1351,8 +1363,8 @@ fun AnalysisScreen(
                             progress = {
                                 (progress.duplicateCandidatesChecked.toFloat() / progress.duplicateCandidatesTotal.toFloat()).coerceIn(0f, 1f)
                             },
-                            color = TodFilesColors.SettingsTeal,
-                            trackColor = ext.border,
+                            color = analysisAccent,
+                            trackColor = if (ext.isPaperTheme) ext.progressTrack else ext.border,
                             modifier = Modifier.fillMaxWidth(0.75f)
                         )
                     }
@@ -1368,7 +1380,10 @@ fun AnalysisScreen(
                 }
             }
             else -> {
-                TabRow(selectedTabIndex = activeTab, containerColor = MaterialTheme.colorScheme.background) {
+                TabRow(
+                    selectedTabIndex = activeTab,
+                    containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.background
+                ) {
                     Tab(
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },
@@ -1431,8 +1446,10 @@ fun AnalysisScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(TodFilesRadius.OneUiCard)
-                                    .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                    .then(
+                                        if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "analysis_breakdown")
+                                        else Modifier.clip(TodFilesRadius.OneUiCard).border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                    )
                                     .padding(18.dp)
                             ) {
                                 Text(stringResource(R.string.analysis_breakdown), style = MaterialTheme.typography.titleMedium)
@@ -1451,7 +1468,7 @@ fun AnalysisScreen(
                                     Text(
                                         text = report.scannedVolumeLabels.joinToString(" · "),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = TodFilesColors.SettingsTeal
+                                        color = analysisAccent
                                     )
                                 }
                                 Spacer(Modifier.height(14.dp))
@@ -1557,8 +1574,10 @@ fun AnalysisScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(TodFilesRadius.OneUiCard)
-                                        .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        .then(
+                                            if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "dup_${group.sha256}")
+                                            else Modifier.clip(TodFilesRadius.OneUiCard).border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        )
                                         .padding(12.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1577,7 +1596,7 @@ fun AnalysisScreen(
                                                 FileTypeClassifier.formatBytes(group.reclaimableBytes, userPrefs.sizeUnitBinary)
                                             ),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TodFilesColors.SettingsTeal
+                                            color = analysisAccent
                                         )
                                     }
                                     Text(
@@ -1614,8 +1633,10 @@ fun AnalysisScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(TodFilesRadius.OneUiCard)
-                                        .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        .then(
+                                            if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "analysis_empty_folders")
+                                            else Modifier.clip(TodFilesRadius.OneUiCard).border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        )
                                         .padding(14.dp)
                                 ) {
                                     HyperOsSquircleBadge(
@@ -1727,7 +1748,7 @@ fun AnalysisScreen(
                             selectedPaths = emptySet()
                             onDeleteItems(list, false)
                         }) {
-                            Text(stringResource(R.string.action_move_to_trash), color = TodFilesColors.SettingsTeal)
+                            Text(stringResource(R.string.action_move_to_trash), color = analysisAccent)
                         }
                         TextButton(onClick = { confirmPermanent = true }) {
                             Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
@@ -1782,6 +1803,7 @@ fun TrashScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         SimpleTopBar(
             title = stringResource(R.string.cat_trash),
@@ -1947,7 +1969,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .background(MaterialTheme.colorScheme.surface)
+                .background(if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(onClick = onBack, modifier = Modifier.testTag("screen_back")) {
@@ -2324,7 +2346,10 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showThemeDialog = false },
+            modifier = if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "theme_dialog") else Modifier,
             shape = TodFilesRadius.OneUiCard,
+            containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleLarge) },
             text = {
                 LazyColumn(modifier = Modifier.selectableGroup()) {

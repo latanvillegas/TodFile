@@ -104,7 +104,7 @@ object TodFilesColors {
     val PaperKraftSurface = Color(0xFFE0C49E)
     val PaperKraftInk = Color(0xFF1C1108)
     val PaperKraftMuted = Color(0xFF382313)
-    val PaperKraftAccent = Color(0xFF481D0B)
+    val PaperKraftAccent = Color(0xFF8E3516)
     val PaperKraftBorder = Color(0xFF8E6C46)
     val PaperKraftPressed = Color(0xFFB08E64)
 
@@ -149,7 +149,7 @@ object TodFilesColors {
     val PaperRecycledSurface = Color(0xFFEFE9D9)
     val PaperRecycledInk = Color(0xFF211B13)
     val PaperRecycledMuted = Color(0xFF50473A)
-    val PaperRecycledAccent = Color(0xFF344B28)
+    val PaperRecycledAccent = Color(0xFF3B662E)
     val PaperRecycledBorder = Color(0xFFA69C86)
     val PaperRecycledPressed = Color(0xFFC4BBA5)
 }

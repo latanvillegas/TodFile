@@ -63,6 +63,7 @@ import com.example.data.UserPrefs
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
+import com.example.ui.theme.paperSurface
 import com.example.viewmodel.BrowserUiState
 import java.io.File
 
@@ -83,7 +84,7 @@ fun TodFilesDrawerSheet(
 ) {
     val ext = LocalTodFilesColors.current
     var activeTab by remember { mutableIntStateOf(0) }
-    val teal = TodFilesColors.SettingsTeal
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.background,
@@ -97,6 +98,7 @@ fun TodFilesDrawerSheet(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.background)
+                .paperSurface()
         ) {
             Column(
                 modifier = Modifier
@@ -105,7 +107,7 @@ fun TodFilesDrawerSheet(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-            // 3 Top Icon Tabs matching Screenshot 2 (Folder active w/ teal underline, Star, History)
+            // 3 Top Icon Tabs matching Screenshot 2 (Folder active w/ accent underline, Star, History)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -116,7 +118,7 @@ fun TodFilesDrawerSheet(
                     contentDescription = stringResource(R.string.drawer_tab_folders),
                     selected = activeTab == 0,
                     activeColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = teal,
+                    indicatorColor = accent,
                     onClick = { activeTab = 0 },
                     modifier = Modifier.weight(1f).testTag("drawer_tab_folders")
                 )
@@ -125,7 +127,7 @@ fun TodFilesDrawerSheet(
                     contentDescription = stringResource(R.string.drawer_tab_bookmarks),
                     selected = activeTab == 1,
                     activeColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = teal,
+                    indicatorColor = accent,
                     onClick = { activeTab = 1 },
                     modifier = Modifier.weight(1f).testTag("drawer_tab_bookmarks")
                 )
@@ -134,7 +136,7 @@ fun TodFilesDrawerSheet(
                     contentDescription = stringResource(R.string.drawer_tab_history),
                     selected = activeTab == 2,
                     activeColor = MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = teal,
+                    indicatorColor = accent,
                     onClick = { activeTab = 2 },
                     modifier = Modifier.weight(1f).testTag("drawer_tab_history")
                 )
@@ -301,8 +303,8 @@ private fun FoldersDrawerTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp),
-                        color = TodFilesColors.ElectricBlue,
-                        trackColor = ext.border,
+                        color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.ElectricBlue,
+                        trackColor = if (ext.isPaperTheme) ext.progressTrack else ext.border,
                         strokeCap = StrokeCap.Round
                     )
                 }
@@ -454,7 +456,7 @@ private fun BookmarksDrawerTab(
                             Icon(
                                 imageVector = Icons.Filled.InsertDriveFile,
                                 contentDescription = null,
-                                tint = TodFilesColors.SettingsTeal,
+                                tint = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -497,6 +499,7 @@ private fun HistoryDrawerTab(
     onClearHistory: () -> Unit
 ) {
     val ext = LocalTodFilesColors.current
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
     if (recentPaths.isEmpty()) {
         Box(
             contentAlignment = Alignment.Center,
@@ -519,12 +522,12 @@ private fun HistoryDrawerTab(
                         imageVector = Icons.Filled.DeleteSweep,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = TodFilesColors.SettingsTeal
+                        tint = accent
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.drawer_clear_history),
-                        color = TodFilesColors.SettingsTeal,
+                        color = accent,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.fs.ThemeMode
 import com.example.ui.theme.paperCardSurface
 import com.example.ui.theme.paperMatteIconLayer
 import com.example.ui.theme.LocalTodFilesColors
@@ -116,12 +119,15 @@ fun HomeStorageHeroCard(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(driveSize)
+                modifier = Modifier.size(driveSize).paperMatteIconLayer(ext.themeMode)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_home_storage),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
+                    colorFilter = if (ext.themeMode == ThemeMode.PAPER_CHARCOAL) {
+                        ColorFilter.lighting(Color(0xFFF2ECE2), Color(0xFF1A1816))
+                    } else null,
                     modifier = Modifier.size(driveSize)
                 )
                 if (!isPrimary) {
@@ -252,16 +258,17 @@ private fun HomeAnalyzePill(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .clip(TodFilesRadius.Pill)
-                .background(pillBg)
-                .border(1.dp, pillBorder, TodFilesRadius.Pill)
+                .then(
+                    if (ext.isPaperTheme) Modifier.paperCardSurface(50.dp, "home_analyze_pill")
+                    else Modifier.clip(TodFilesRadius.Pill).background(pillBg).border(1.dp, pillBorder, TodFilesRadius.Pill)
+                )
                 .padding(horizontal = 12.dp, vertical = 7.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_home_analyze),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(19.dp).paperMatteIconLayer(ext.themeMode)
             )
             Spacer(Modifier.width(7.dp))
             Text(

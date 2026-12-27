@@ -120,6 +120,7 @@ import com.example.core.fs.FileItem
 import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
 import com.example.ui.components.pinchToZoomViewMode
+import com.example.ui.theme.paperCardSurface
 import com.example.ui.theme.paperSurface
 import com.example.core.fs.SearchFilter
 import com.example.core.fs.SelectionHelper
@@ -227,6 +228,7 @@ fun BrowserScreen(
     onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
     val selectionMode = uiState.selectedPaths.isNotEmpty()
     val searchActive = uiState.isSearchOpen && uiState.searchFilter.hasActiveCriteria()
     val items = if (searchActive) {
@@ -461,7 +463,7 @@ fun BrowserScreen(
                                         leadingIcon = { Icon(viewModeIcon(mode), contentDescription = null) },
                                         trailingIcon = {
                                             if (effectiveMode == mode) {
-                                                Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                                Icon(Icons.Filled.Check, contentDescription = null, tint = accent)
                                             }
                                         },
                                         onClick = {
@@ -473,7 +475,7 @@ fun BrowserScreen(
                                 HorizontalDivider(thickness = 1.dp, color = ext.border)
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_customize_view)) },
-                                    leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, tint = TodFilesColors.SettingsTeal) },
+                                    leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, tint = accent) },
                                     onClick = {
                                         viewSortMenuExpanded = false
                                         showCustomizeDialog = true
@@ -504,7 +506,7 @@ fun BrowserScreen(
                                 }
                                 if (hasSortOverride) {
                                     DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.sort_reset_folder), color = TodFilesColors.SettingsTeal) },
+                                        text = { Text(stringResource(R.string.sort_reset_folder), color = accent) },
                                         onClick = {
                                             onResetFolderSort(path)
                                             viewSortMenuExpanded = false
@@ -521,7 +523,7 @@ fun BrowserScreen(
                                         text = { Text(stringResource(resId)) },
                                         trailingIcon = {
                                             if (userPrefs.groupMode == gMode) {
-                                                Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                                Icon(Icons.Filled.Check, contentDescription = null, tint = accent)
                                             }
                                         },
                                         onClick = {
@@ -576,7 +578,7 @@ fun BrowserScreen(
                                     text = { Text(stringResource(R.string.settings_show_hidden)) },
                                     trailingIcon = {
                                         if (userPrefs.showHidden) {
-                                            Icon(Icons.Filled.Check, contentDescription = null, tint = TodFilesColors.SettingsTeal)
+                                            Icon(Icons.Filled.Check, contentDescription = null, tint = accent)
                                         }
                                     },
                                     onClick = { overflowMenuExpanded = false; onSetShowHidden(!userPrefs.showHidden) }
@@ -673,13 +675,13 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(TodFilesColors.SettingsTeal.copy(alpha = 0.10f))
+                            .background(accent.copy(alpha = 0.10f))
                             .padding(horizontal = 16.dp, vertical = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.ContentPaste,
                             contentDescription = null,
-                            tint = TodFilesColors.SettingsTeal,
+                            tint = accent,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -696,7 +698,7 @@ fun BrowserScreen(
                             Text(stringResource(R.string.action_cancel))
                         }
                         TextButton(onClick = onPaste, modifier = Modifier.testTag("paste_button")) {
-                            Text(stringResource(R.string.action_paste), color = TodFilesColors.SettingsTeal)
+                            Text(stringResource(R.string.action_paste), color = accent)
                         }
                     }
                     HorizontalDivider(thickness = 1.dp, color = ext.border)
@@ -727,7 +729,7 @@ fun BrowserScreen(
                 when {
                     uiState.isLoading -> {
                         CircularProgressIndicator(
-                            color = TodFilesColors.SettingsTeal,
+                            color = accent,
                             modifier = Modifier.align(Alignment.Center)
                         )
                     }
@@ -1010,9 +1012,13 @@ fun BrowserScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .border(1.dp, TodFilesColors.SettingsTeal.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                    .background(MaterialTheme.colorScheme.surface)
+                    .then(
+                        if (ext.isPaperTheme) Modifier.paperCardSurface(24.dp, "browser_selection_bar")
+                        else Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                    )
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
@@ -1074,8 +1080,8 @@ fun BrowserScreen(
                 FloatingActionButton(
                     onClick = { showCreateMenu = true },
                     shape = RoundedCornerShape(20.dp),
-                    containerColor = TodFilesColors.SettingsTeal,
-                    contentColor = Color.White,
+                    containerColor = accent,
+                    contentColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.onPrimary else Color.White,
                     modifier = Modifier.testTag("browser_fab_new")
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.action_new))
@@ -1363,7 +1369,7 @@ private fun GroupSectionHeader(label: String, count: Int) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = TodFilesColors.SettingsTeal,
+            color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
             modifier = Modifier.weight(1f)
         )
         Text(

@@ -9,11 +9,14 @@ import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
@@ -44,6 +48,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.fs.ThemeMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -76,7 +81,7 @@ private fun paperSpec(mode: ThemeMode): PaperSpec? = with(TodFilesColors) {
 }
 
 internal enum class PaperSurfaceKind(val side: Int, val variant: Int) {
-    SHEET(1024, 0), CARD(512, 1), SWATCH(384, 2)
+    SHEET(1024, 0), CARD(512, 1), SWATCH(256, 2)
 }
 
 /** Byte-bounded bitmap ownership. No shared mutable Paint or BitmapShader. */
@@ -91,6 +96,13 @@ object PaperTextureCache {
         override fun sizeOf(key: Key, value: Bitmap): Int = value.allocationByteCount
     }
 
+    private fun resolveSide(surface: PaperSurfaceKind, isLowRam: Boolean): Int =
+        if (!isLowRam) surface.side else when (surface) {
+            PaperSurfaceKind.SHEET -> 768
+            PaperSurfaceKind.CARD -> 384
+            PaperSurfaceKind.SWATCH -> 192
+        }
+
     fun configureForMemory(isLowRam: Boolean) = synchronized(guard) {
         lowRam = isLowRam
         epoch++
@@ -104,13 +116,17 @@ object PaperTextureCache {
         // Active draw nodes may still own their bitmaps. Never call recycle().
     }
 
+    internal fun peek(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? = synchronized(guard) {
+        cache.get(Key(mode, surface, resolveSide(surface, lowRam)))
+    }
+
     internal suspend fun bitmapFor(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
         val spec = paperSpec(mode) ?: return null
         return withContext(Dispatchers.Default) {
             // A single producer prevents duplicate work and bounds temporary arrays.
             generation.withLock {
                 val (key, startEpoch) = synchronized(guard) {
-                    Key(mode, surface, if (lowRam && surface == PaperSurfaceKind.SHEET) 768 else surface.side) to epoch
+                    Key(mode, surface, resolveSide(surface, lowRam)) to epoch
                 }
                 synchronized(guard) { cache.get(key) }?.let { return@withLock it }
                 val context = coroutineContext
@@ -134,12 +150,21 @@ object PaperTextureCache {
 
 @Composable
 private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
-    // Keyed state prevents one frame of stale texture when switching themes.
-    val state = remember(mode, surface) { mutableStateOf<Bitmap?>(null) }
+    // Keyed state + synchronous cache peek avoids stale textures and 1-frame solid flashes.
+    val state = remember(mode, surface) { mutableStateOf(PaperTextureCache.peek(mode, surface)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(mode, surface, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (state.value == null) state.value = PaperTextureCache.bitmapFor(mode, surface)
+            try {
+                if (state.value == null) {
+                    state.value = PaperTextureCache.peek(mode, surface)
+                        ?: PaperTextureCache.bitmapFor(mode, surface)
+                }
+                awaitCancellation()
+            } finally {
+                // Release UI bitmap reference when stopped so onTrimMemory can reclaim RAM in background.
+                state.value = null
+            }
         }
     }
     return state.value
@@ -148,8 +173,8 @@ private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bit
 private fun Modifier.paperGrain(bitmap: Bitmap?, offsetKey: Int, bookBinding: Boolean = false): Modifier =
     if (bitmap == null && !bookBinding) this else drawWithCache {
         val paint = bitmap?.let {
-            // Preserve aspect ratio; increase scale only if a large viewport would expose a full repeat.
-            val scale = maxOf(density * .75f, size.width / it.width, size.height / it.height)
+            // PaperGrain is periodic on a seamless torus; keep uniform physical DPI across tablet viewports and cards.
+            val scale = (density * 0.68f).coerceIn(0.75f, 1.45f)
             val fx = (offsetKey and 0xffff) % it.width
             val fy = ((offsetKey ushr 16) and 0xffff) % it.height
             val matrix = Matrix().apply {
@@ -248,5 +273,23 @@ fun PaperThemeSwatchOptionRow(mode: ThemeMode, label: String, selected: Boolean,
         RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(
             selectedColor = spec.ink, unselectedColor = spec.muted))
         Text(label, color = spec.ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(spec.card)
+                    .border(1.dp, spec.edge, CircleShape)
+            )
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(spec.accent)
+            )
+        }
     }
 }
