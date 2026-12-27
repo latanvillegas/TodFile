@@ -27,14 +27,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -99,6 +96,8 @@ import com.example.core.fs.DisplaySettings
 import com.example.core.fs.FileConflictResolver
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileTypeClassifier
+import com.example.core.fs.AppScreen
+import com.example.core.fs.CategorySummary
 import com.example.core.fs.MediaCategory
 import com.example.core.fs.SafePathGuard
 import com.example.core.fs.StatusBarMode
@@ -114,6 +113,9 @@ import com.example.ui.components.FileGridTile
 import com.example.ui.components.FileListRow
 import com.example.ui.components.PickerMode
 import com.example.ui.components.UniversalPickerDialog
+import com.example.ui.screens.HomeScreen
+import com.example.viewmodel.BrowserUiState
+import com.example.ui.theme.todFilesWindowInsets
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesRadius
 import com.example.ui.theme.TodFilesTheme
@@ -231,9 +233,7 @@ class ExternalPickerActivity : ComponentActivity() {
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background)
                         .paperSurface()
-                        .then(if (!hideStatusBar) Modifier.statusBarsPadding() else Modifier)
-                        .navigationBarsPadding()
-                        .displayCutoutPadding()
+                        .todFilesWindowInsets(hideStatusBar)
                 ) {
                     if (!hasPerm) {
                         Column(
@@ -304,6 +304,7 @@ class ExternalPickerActivity : ComponentActivity() {
                         )
                     } else {
                         ExternalFileExplorerPickerScreen(
+                            fullHome = userPrefs.externalAccessMode.opensFullHome,
                             allowMultiple = allowMultiple,
                             mimePatterns = mimePatterns,
                             initialFolderPath = initialDir,
@@ -312,7 +313,7 @@ class ExternalPickerActivity : ComponentActivity() {
                             mediaRepo = mediaRepo,
                             canAccessExternalStorage = { canDeliverExternalResult() },
                             onCancel = { cancelAndFinish() },
-                            onConfirmFiles = { selectedPaths -> deliverPickedFiles(selectedPaths) }
+                            onConfirmFiles = { selectedPaths -> deliverPickedFiles(selectedPaths, mimePatterns, allowMultiple) }
                         )
                     }
                 }
@@ -369,14 +370,17 @@ class ExternalPickerActivity : ComponentActivity() {
             DocumentsContract.buildDocumentUri(TodFilesDocumentsProviderHelper.authorityFor(this), docId)
         }
 
-    private fun deliverPickedFiles(paths: List<String>) {
-        if (!canDeliverExternalResult() || paths.isEmpty()) {
+    private fun deliverPickedFiles(paths: List<String>, mimePatterns: List<String>, allowMultiple: Boolean) {
+        if (!canDeliverExternalResult() || paths.isEmpty() || (!allowMultiple && paths.size != 1)) {
             cancelAndFinish()
             return
         }
         val pairs = paths.distinct().mapNotNull { path ->
             val file = File(path)
             if (!file.isFile || !file.canRead()) return@mapNotNull null
+            if (mimePatterns.isNotEmpty() && !FileTypeClassifier.matchesMimeFilter(file.name, mimePatterns)) {
+                return@mapNotNull null
+            }
             val uri = documentUriFor(file) ?: return@mapNotNull null
             val mime = FileTypeClassifier.mimeTypeFor(file.name).let {
                 if (it == "*/*") "application/octet-stream" else it
@@ -515,6 +519,7 @@ class ExternalPickerActivity : ComponentActivity() {
 
 @Composable
 private fun ExternalFileExplorerPickerScreen(
+    fullHome: Boolean,
     allowMultiple: Boolean,
     mimePatterns: List<String>,
     initialFolderPath: String,
@@ -538,6 +543,16 @@ private fun ExternalFileExplorerPickerScreen(
         }
     }
 
+    var showHome by rememberSaveable(fullHome) { mutableStateOf(fullHome) }
+    var homeSummaries by remember { mutableStateOf<Map<MediaCategory, CategorySummary>>(emptyMap()) }
+    var homeRefresh by remember { mutableStateOf(0) }
+
+    LaunchedEffect(fullHome, userPrefs.showHidden, homeRefresh) {
+        if (fullHome && canAccessExternalStorage()) {
+            homeSummaries = mediaRepo.loadCategorySummaries(userPrefs.showHidden)
+        }
+    }
+
     var activeTabName by rememberSaveable { mutableStateOf(initialTab.name) }
     val activeTab = runCatching { ExternalPickerTab.valueOf(activeTabName) }.getOrDefault(ExternalPickerTab.RECENTS)
     var useGrid by rememberSaveable {
@@ -557,13 +572,32 @@ private fun ExternalFileExplorerPickerScreen(
 
     val primaryRoot = volumes.firstOrNull { it.isPrimary }?.path
         ?: Environment.getExternalStorageDirectory().absolutePath
+    val allowedRoots = remember(volumes, primaryRoot) {
+        (volumes.map { it.path } + primaryRoot).distinct().map { File(it) }
+    }
     var currentFolder by rememberSaveable { mutableStateOf(initialFolderPath.ifBlank { primaryRoot }) }
     var rawItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     val selectedPaths = remember { mutableStateListOf<String>() }
 
+    fun openHome() {
+        searchOpen = false
+        searchQuery = ""
+        showHome = true
+    }
+
+    fun openTab(tab: ExternalPickerTab, search: Boolean = false) {
+        activeTabName = tab.name
+        isLoading = true
+        searchOpen = search
+        searchQuery = ""
+        showHome = false
+    }
+
     BackHandler(enabled = true) {
-        if (searchOpen && searchQuery.isNotEmpty()) {
+        if (showHome) {
+            if (selectedPaths.isNotEmpty()) selectedPaths.clear() else onCancel()
+        } else if (searchOpen && searchQuery.isNotEmpty()) {
             searchQuery = ""
         } else if (searchOpen) {
             searchOpen = false
@@ -575,9 +609,13 @@ private fun ExternalFileExplorerPickerScreen(
             }
             if (parent != null && withinVolume) {
                 currentFolder = parent.absolutePath
+            } else if (fullHome) {
+                openHome()
             } else {
                 onCancel()
             }
+        } else if (fullHome) {
+            openHome()
         } else if (selectedPaths.isNotEmpty()) {
             selectedPaths.clear()
         } else {
@@ -585,9 +623,15 @@ private fun ExternalFileExplorerPickerScreen(
         }
     }
 
-    LaunchedEffect(activeTab, currentFolder, userPrefs.showHidden, userPrefs.bookmarks) {
+    LaunchedEffect(showHome, activeTab, currentFolder, userPrefs.showHidden, userPrefs.bookmarks, allowedRoots) {
+        if (showHome) return@LaunchedEffect
         isLoading = true
         val loaded = withContext(Dispatchers.IO) {
+            if (!canAccessExternalStorage()) return@withContext emptyList<FileItem>()
+            fun isSharedPath(file: File): Boolean =
+                allowedRoots.any { SafePathGuard.isWithinBase(it, file) } &&
+                    !SafePathGuard.isRestrictedAndroidPath(file.path) && !SafePathGuard.isSymlink(file)
+
             when (activeTab) {
                 ExternalPickerTab.RECENTS -> mediaRepo.loadCategoryItems(MediaCategory.NEW_FILES, userPrefs.showHidden)
                 ExternalPickerTab.DOWNLOADS -> mediaRepo.loadCategoryItems(MediaCategory.DOWNLOADS, userPrefs.showHidden)
@@ -599,7 +643,7 @@ private fun ExternalFileExplorerPickerScreen(
                 ExternalPickerTab.FAVORITES -> {
                     userPrefs.bookmarks.mapNotNull { p ->
                         val f = File(p)
-                        if (!f.exists() || SafePathGuard.isRestrictedAndroidPath(f.path) || SafePathGuard.isSymlink(f)) null
+                        if (!f.exists() || !isSharedPath(f)) null
                         else FileItem(
                             path = f.absolutePath,
                             name = f.name,
@@ -616,12 +660,12 @@ private fun ExternalFileExplorerPickerScreen(
                 }
                 ExternalPickerTab.FOLDERS -> {
                     val dir = File(currentFolder)
-                    if (!canAccessExternalStorage() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
+                    if (!dir.isDirectory || !isSharedPath(dir)) {
                         emptyList()
                     } else {
                         dir.listFiles().orEmpty().mapNotNull { child ->
                             if (!userPrefs.showHidden && child.name.startsWith(".")) return@mapNotNull null
-                            if (SafePathGuard.isRestrictedAndroidPath(child.path) || SafePathGuard.isSymlink(child)) return@mapNotNull null
+                            if (!isSharedPath(child)) return@mapNotNull null
                             val isDir = child.isDirectory
                             FileItem(
                                 path = child.absolutePath,
@@ -695,219 +739,259 @@ private fun ExternalFileExplorerPickerScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top Header Bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-                .padding(horizontal = 6.dp)
-        ) {
-            IconButton(onClick = onCancel) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(
-                        if (allowMultiple) R.string.picker_external_multi_title else R.string.picker_external_file_title
-                    ),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (filterSummary.isNotEmpty()) {
-                        "${stringResource(R.string.app_name)} · $filterSummary"
-                    } else {
-                        stringResource(R.string.picker_todfiles_subtitle)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = {
-                searchOpen = !searchOpen
-                if (!searchOpen) searchQuery = ""
-            }) {
-                Icon(
-                    imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
-                    contentDescription = stringResource(R.string.action_search)
-                )
-            }
-            IconButton(onClick = { useGrid = !useGrid }) {
-                Icon(
-                    imageVector = if (useGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-                    contentDescription = stringResource(R.string.settings_default_view)
-                )
-            }
-            Box {
-                IconButton(onClick = { showSortMenu = true }) {
-                    Icon(Icons.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
-                }
-                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.audio_sort_recent)) },
-                        trailingIcon = { if (sortMode == ExternalPickerSort.RECENT) Icon(Icons.Filled.Check, null) },
-                        onClick = { sortOrdinal = ExternalPickerSort.RECENT.ordinal; showSortMenu = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.sort_name)) },
-                        trailingIcon = { if (sortMode == ExternalPickerSort.NAME) Icon(Icons.Filled.Check, null) },
-                        onClick = { sortOrdinal = ExternalPickerSort.NAME.ordinal; showSortMenu = false }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.sort_size)) },
-                        trailingIcon = { if (sortMode == ExternalPickerSort.SIZE) Icon(Icons.Filled.Check, null) },
-                        onClick = { sortOrdinal = ExternalPickerSort.SIZE.ordinal; showSortMenu = false }
-                    )
-                }
-            }
-        }
-
-        if (searchOpen) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(stringResource(R.string.search_hint)) },
-                singleLine = true,
-                shape = TodFilesRadius.Pill,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+        if (showHome) {
+            // Reuse the real dashboard without creating a second Activity or file-manager ViewModel.
+            HomeScreen(
+                uiState = BrowserUiState(
+                    hasStoragePermission = true,
+                    volumes = volumes,
+                    categorySummaries = homeSummaries
+                ),
+                userPrefs = userPrefs,
+                onOpenDrawer = onCancel,
+                onRequestPermission = onCancel,
+                onOpenVolume = { volume ->
+                    currentFolder = volume.path
+                    openTab(ExternalPickerTab.FOLDERS)
+                },
+                onNavigate = { screen ->
+                    if (screen is AppScreen.Category) {
+                        openTab(when (screen.category) {
+                            MediaCategory.NEW_FILES -> ExternalPickerTab.RECENTS
+                            MediaCategory.DOWNLOADS -> ExternalPickerTab.DOWNLOADS
+                            MediaCategory.IMAGES -> ExternalPickerTab.IMAGES
+                            MediaCategory.VIDEOS -> ExternalPickerTab.VIDEOS
+                            MediaCategory.AUDIO -> ExternalPickerTab.AUDIO
+                            MediaCategory.DOCUMENTS -> ExternalPickerTab.DOCUMENTS
+                            MediaCategory.ARCHIVES -> ExternalPickerTab.ARCHIVES
+                        })
+                    }
+                },
+                onQuickSearch = { openTab(initialTab, search = true) },
+                onRefresh = { homeRefresh++ },
+                onToggleTheme = {},
+                modifier = Modifier.weight(1f),
+                selectionOnly = true
             )
-        }
-
-        // Category & Folder Navigation Pills
-        val tabDefs: List<Triple<ExternalPickerTab, Int, ImageVector>> = listOf(
-            Triple(ExternalPickerTab.RECENTS, R.string.cat_new_files, Icons.Filled.History),
-            Triple(ExternalPickerTab.DOWNLOADS, R.string.cat_downloads, Icons.Filled.Download),
-            Triple(ExternalPickerTab.IMAGES, R.string.cat_images, Icons.Filled.Image),
-            Triple(ExternalPickerTab.DOCUMENTS, R.string.cat_documents, Icons.Filled.Description),
-            Triple(ExternalPickerTab.VIDEOS, R.string.cat_videos, Icons.Filled.VideoFile),
-            Triple(ExternalPickerTab.AUDIO, R.string.cat_audio, Icons.Filled.AudioFile),
-            Triple(ExternalPickerTab.ARCHIVES, R.string.cat_archives, Icons.Filled.FolderZip),
-            Triple(ExternalPickerTab.FOLDERS, R.string.audio_tab_folders, Icons.Filled.Folder),
-            Triple(ExternalPickerTab.FAVORITES, R.string.picker_tab_favorites, Icons.Filled.Star)
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            tabDefs.forEach { (tab, labelRes, iconVec) ->
-                FilterChip(
-                    selected = activeTab == tab,
-                    onClick = { activeTabName = tab.name },
-                    leadingIcon = { Icon(iconVec, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                    label = { Text(stringResource(labelRes)) }
-                )
-            }
-        }
-
-        // Volume & Up-Folder bar when browsing Folders
-        if (activeTab == ExternalPickerTab.FOLDERS) {
+        } else {
+            // Top Header Bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .padding(horizontal = 6.dp)
+            ) {
+                IconButton(onClick = { if (fullHome) openHome() else onCancel() }) {
+                    Icon(
+                        if (fullHome) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                        contentDescription = stringResource(if (fullHome) R.string.cd_back else R.string.action_cancel)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(
+                            if (allowMultiple) R.string.picker_external_multi_title else R.string.picker_external_file_title
+                        ),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (filterSummary.isNotEmpty()) {
+                            "${stringResource(R.string.app_name)} · $filterSummary"
+                        } else {
+                            stringResource(R.string.picker_todfiles_subtitle)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) searchQuery = ""
+                }) {
+                    Icon(
+                        imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = stringResource(R.string.action_search)
+                    )
+                }
+                IconButton(onClick = { useGrid = !useGrid }) {
+                    Icon(
+                        imageVector = if (useGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+                        contentDescription = stringResource(R.string.settings_default_view)
+                    )
+                }
+                Box {
+                    IconButton(onClick = { showSortMenu = true }) {
+                        Icon(Icons.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
+                    }
+                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.audio_sort_recent)) },
+                            trailingIcon = { if (sortMode == ExternalPickerSort.RECENT) Icon(Icons.Filled.Check, null) },
+                            onClick = { sortOrdinal = ExternalPickerSort.RECENT.ordinal; showSortMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.sort_name)) },
+                            trailingIcon = { if (sortMode == ExternalPickerSort.NAME) Icon(Icons.Filled.Check, null) },
+                            onClick = { sortOrdinal = ExternalPickerSort.NAME.ordinal; showSortMenu = false }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.sort_size)) },
+                            trailingIcon = { if (sortMode == ExternalPickerSort.SIZE) Icon(Icons.Filled.Check, null) },
+                            onClick = { sortOrdinal = ExternalPickerSort.SIZE.ordinal; showSortMenu = false }
+                        )
+                    }
+                }
+            }
+
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.search_hint)) },
+                    singleLine = true,
+                    shape = TodFilesRadius.Pill,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+
+            // Category & Folder Navigation Pills
+            val tabDefs: List<Triple<ExternalPickerTab, Int, ImageVector>> = listOf(
+                Triple(ExternalPickerTab.RECENTS, R.string.cat_new_files, Icons.Filled.History),
+                Triple(ExternalPickerTab.DOWNLOADS, R.string.cat_downloads, Icons.Filled.Download),
+                Triple(ExternalPickerTab.IMAGES, R.string.cat_images, Icons.Filled.Image),
+                Triple(ExternalPickerTab.DOCUMENTS, R.string.cat_documents, Icons.Filled.Description),
+                Triple(ExternalPickerTab.VIDEOS, R.string.cat_videos, Icons.Filled.VideoFile),
+                Triple(ExternalPickerTab.AUDIO, R.string.cat_audio, Icons.Filled.AudioFile),
+                Triple(ExternalPickerTab.ARCHIVES, R.string.cat_archives, Icons.Filled.FolderZip),
+                Triple(ExternalPickerTab.FOLDERS, R.string.audio_tab_folders, Icons.Filled.Folder),
+                Triple(ExternalPickerTab.FAVORITES, R.string.picker_tab_favorites, Icons.Filled.Star)
+            )
+            Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                val curFile = File(currentFolder)
-                val parent = curFile.parentFile
-                val canGoUp = parent != null && volumes.any { SafePathGuard.isWithinBase(File(it.path), parent) }
-                if (canGoUp) {
+                tabDefs.forEach { (tab, labelRes, iconVec) ->
                     FilterChip(
-                        selected = false,
-                        onClick = { currentFolder = parent!!.absolutePath },
-                        leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("..") }
+                        selected = activeTab == tab,
+                        onClick = { activeTabName = tab.name },
+                        leadingIcon = { Icon(iconVec, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                        label = { Text(stringResource(labelRes)) }
                     )
                 }
-                volumes.forEach { vol ->
-                    val inVol = SafePathGuard.isWithinBase(File(vol.path), curFile)
-                    FilterChip(
-                        selected = inVol,
-                        onClick = { currentFolder = vol.path },
-                        label = { Text(vol.label) }
-                    )
-                }
-                Text(
-                    text = currentFolder,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.mutedText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-        }
 
-        HorizontalDivider(thickness = 1.dp, color = ext.border)
+            // Volume & Up-Folder bar when browsing Folders
+            if (activeTab == ExternalPickerTab.FOLDERS) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    val curFile = File(currentFolder)
+                    val parent = curFile.parentFile
+                    val canGoUp = parent != null && volumes.any { SafePathGuard.isWithinBase(File(it.path), parent) }
+                    if (canGoUp) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { currentFolder = parent!!.absolutePath },
+                            leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("..") }
+                        )
+                    }
+                    volumes.forEach { vol ->
+                        val inVol = SafePathGuard.isWithinBase(File(vol.path), curFile)
+                        FilterChip(
+                            selected = inVol,
+                            onClick = { currentFolder = vol.path },
+                            label = { Text(vol.label) }
+                        )
+                    }
+                    Text(
+                        text = currentFolder,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
-        // Main File Grid / List
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                visibleItems.isEmpty() -> Text(
-                    text = stringResource(R.string.empty_folder),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ext.mutedText,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
-                )
-                useGrid -> {
-                    val minCellDp = (132f * (userPrefs.displaySettings.iconScalePercent / 100f).coerceIn(0.8f, 2.2f)).dp
-                    LazyVerticalGrid(
-                        columns = if (userPrefs.displaySettings.manualColumns in 2..8) {
-                            GridCells.Fixed(userPrefs.displaySettings.manualColumns)
-                        } else {
-                            GridCells.Adaptive(minSize = minCellDp)
-                        },
-                        contentPadding = PaddingValues(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(visibleItems, key = { it.path }) { item ->
-                            val selected = item.path in selectedPaths
-                            FileGridTile(
-                                item = item,
-                                isSelected = selected,
-                                showExtensions = userPrefs.showExtensions,
-                                onClick = { handleItemClick(item) },
-                                onLongClick = { handleItemClick(item) },
-                                useBinaryUnits = userPrefs.sizeUnitBinary,
-                                displaySettings = gridDisplaySettings
-                            )
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+
+            // Main File Grid / List
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    visibleItems.isEmpty() -> Text(
+                        text = stringResource(R.string.empty_folder),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.mutedText,
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp)
+                    )
+                    useGrid -> {
+                        val minCellDp = (132f * (userPrefs.displaySettings.iconScalePercent / 100f).coerceIn(0.8f, 2.2f)).dp
+                        LazyVerticalGrid(
+                            columns = if (userPrefs.displaySettings.manualColumns in 2..8) {
+                                GridCells.Fixed(userPrefs.displaySettings.manualColumns)
+                            } else {
+                                GridCells.Adaptive(minSize = minCellDp)
+                            },
+                            contentPadding = PaddingValues(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(visibleItems, key = { it.path }) { item ->
+                                val selected = item.path in selectedPaths
+                                FileGridTile(
+                                    item = item,
+                                    isSelected = selected,
+                                    showExtensions = userPrefs.showExtensions,
+                                    onClick = { handleItemClick(item) },
+                                    onLongClick = { handleItemClick(item) },
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    displaySettings = gridDisplaySettings
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(vertical = 6.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(visibleItems, key = { it.path }) { item ->
+                                val selected = item.path in selectedPaths
+                                FileListRow(
+                                    item = item,
+                                    isSelected = selected,
+                                    selectionMode = allowMultiple && !item.isDirectory,
+                                    showExtensions = userPrefs.showExtensions,
+                                    onClick = { handleItemClick(item) },
+                                    onLongClick = { handleItemClick(item) },
+                                    useBinaryUnits = userPrefs.sizeUnitBinary,
+                                    dateFormatStyle = userPrefs.dateFormatStyle,
+                                    displaySettings = listDisplaySettings
+                                )
+                            }
                         }
                     }
                 }
-                else -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(vertical = 6.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(visibleItems, key = { it.path }) { item ->
-                            val selected = item.path in selectedPaths
-                            FileListRow(
-                                item = item,
-                                isSelected = selected,
-                                selectionMode = allowMultiple && !item.isDirectory,
-                                showExtensions = userPrefs.showExtensions,
-                                onClick = { handleItemClick(item) },
-                                onLongClick = { handleItemClick(item) },
-                                useBinaryUnits = userPrefs.sizeUnitBinary,
-                                dateFormatStyle = userPrefs.dateFormatStyle,
-                                displaySettings = listDisplaySettings
-                            )
-                        }
-                    }
-                }
             }
+
         }
 
         // Multi-select Confirmation Dock

@@ -9,18 +9,21 @@ class ExternalAccessPolicyTest {
     fun isolatedMode_blocksPickerAndDocumentRoots() {
         assertFalse(ExternalAccessMode.ISOLATED.allowsPicker)
         assertFalse(ExternalAccessMode.ISOLATED.showsDocumentRoots)
+        assertFalse(ExternalAccessMode.ISOLATED.opensFullHome)
     }
 
     @Test
     fun visualPicker_hasUriBackendWithoutAdvertisingRoots() {
         assertTrue(ExternalAccessMode.TODFILES_PICKER.allowsPicker)
         assertFalse(ExternalAccessMode.TODFILES_PICKER.showsDocumentRoots)
+        assertTrue(ExternalAccessMode.TODFILES_PICKER.opensFullHome)
     }
 
     @Test
     fun safMode_exposesBothPickerAndDocumentRoots() {
         assertTrue(ExternalAccessMode.SAF_AND_PICKER.allowsPicker)
         assertTrue(ExternalAccessMode.SAF_AND_PICKER.showsDocumentRoots)
+        assertFalse(ExternalAccessMode.SAF_AND_PICKER.opensFullHome)
     }
 
     @Test

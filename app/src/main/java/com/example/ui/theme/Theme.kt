@@ -8,6 +8,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import android.os.Build
@@ -383,6 +390,9 @@ fun applyWindowStatusBarVisibility(window: Window, view: View, hideStatusBar: Bo
     val controller = WindowCompat.getInsetsController(window, view)
     controller.systemBarsBehavior =
         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    // Some tablet firmware supplies a separate captionBar even with statusBars hidden.
+    // Keep navigationBars out of this mask: the user only requested fullscreen at the top.
+    val topBars = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.captionBar()
     if (hideStatusBar) {
         val desiredCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -394,11 +404,22 @@ fun applyWindowStatusBarVisibility(window: Window, view: View, hideStatusBar: Bo
                 layoutInDisplayCutoutMode = desiredCutout
             }
         }
-        controller.hide(WindowInsetsCompat.Type.statusBars())
+        controller.hide(topBars)
     } else {
-        controller.show(WindowInsetsCompat.Type.statusBars())
+        controller.show(topBars)
     }
 }
+
+/**
+ * One owner of system insets. A visible, system-controlled caption must not cover
+ * controls if the firmware declines the hide request. Never reserve a hidden bar.
+ */
+@Composable
+fun Modifier.todFilesWindowInsets(hideStatusBar: Boolean): Modifier =
+    this.then(if (hideStatusBar) Modifier else Modifier.statusBarsPadding())
+        .windowInsetsPadding(WindowInsets.captionBar)
+        .navigationBarsPadding()
+        .displayCutoutPadding()
 
 @Composable
 fun TodFilesTheme(

@@ -28,12 +28,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,6 +94,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextEditorScreen
 import com.example.ui.screens.TrashScreen
 import com.example.ui.screens.VideoPlayerScreen
+import com.example.ui.theme.todFilesWindowInsets
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
@@ -234,6 +232,7 @@ class MainActivity : ComponentActivity() {
                     scrimColor = if (ext.isAmoledDark) Color.Black.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.34f),
                     drawerContent = {
                         TodFilesDrawerSheet(
+                            hideStatusBar = hideStatusBar,
                             uiState = uiState,
                             userPrefs = prefs,
                             onNavigateHome = {
@@ -276,9 +275,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background)
-                            .then(if (!hideStatusBar) Modifier.statusBarsPadding() else Modifier)
-                            .navigationBarsPadding()
-                            .displayCutoutPadding()
+                            .todFilesWindowInsets(hideStatusBar)
                     ) { innerPadding ->
                         Box(
                             modifier = Modifier

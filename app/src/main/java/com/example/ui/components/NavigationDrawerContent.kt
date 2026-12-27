@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.os.Environment
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,10 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -60,6 +59,7 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
 import com.example.core.fs.StorageVolumeInfo
 import com.example.data.UserPrefs
+import com.example.ui.theme.todFilesWindowInsets
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
@@ -80,7 +80,8 @@ fun TodFilesDrawerSheet(
     onClearHistory: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenBookmark: (String) -> Unit = onOpenFolder,
-    onRemoveHistoryItem: (String) -> Unit = {}
+    onRemoveHistoryItem: (String) -> Unit = {},
+    hideStatusBar: Boolean = false
 ) {
     val ext = LocalTodFilesColors.current
     var activeTab by remember { mutableIntStateOf(0) }
@@ -90,6 +91,7 @@ fun TodFilesDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.background,
         drawerContentColor = MaterialTheme.colorScheme.onBackground,
         drawerTonalElevation = 0.dp,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = modifier
             .width(304.dp)
             .fillMaxHeight()
@@ -104,8 +106,7 @@ fun TodFilesDrawerSheet(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .todFilesWindowInsets(hideStatusBar)
             ) {
             // 3 Top Icon Tabs matching Screenshot 2 (Folder active w/ accent underline, Star, History)
             Row(

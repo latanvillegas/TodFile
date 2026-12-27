@@ -222,10 +222,14 @@ enum class StatusBarMode {
     }
 }
 
-enum class ExternalAccessMode(val allowsPicker: Boolean, val showsDocumentRoots: Boolean) {
-    ISOLATED(false, false),
-    TODFILES_PICKER(true, false),
-    SAF_AND_PICKER(true, true)
+enum class ExternalAccessMode(
+    val allowsPicker: Boolean,
+    val showsDocumentRoots: Boolean,
+    val opensFullHome: Boolean
+) {
+    ISOLATED(false, false, false),
+    TODFILES_PICKER(true, false, true),
+    SAF_AND_PICKER(true, true, false)
 }
 
 data class DetailedColumnsConfig(

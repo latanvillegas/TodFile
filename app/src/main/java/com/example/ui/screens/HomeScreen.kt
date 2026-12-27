@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -103,7 +104,8 @@ fun HomeScreen(
         startLocation: StartLocation,
         startFavoritePath: String?
     ) -> Unit = { _, _, _, _, _, _, _ -> },
-    onResetHomeCustomization: () -> Unit = {}
+    onResetHomeCustomization: () -> Unit = {},
+    selectionOnly: Boolean = false
 ) {
     val ext = LocalTodFilesColors.current
     val binary = userPrefs.sizeUnitBinary
@@ -113,7 +115,7 @@ fun HomeScreen(
     val primaryFraction = primaryVol?.usedFraction ?: 0f
     val primaryPct = (primaryFraction * 100f).toInt().coerceIn(0, 100)
     val showPrimaryCard = primaryVol != null && "vol_${primaryVol.path}" !in userPrefs.homeHiddenTileKeys
-    val showAnalyzeAction = "cat_analysis" !in userPrefs.homeHiddenTileKeys
+    val showAnalyzeAction = !selectionOnly && "cat_analysis" !in userPrefs.homeHiddenTileKeys
     val secondaryVolumes = remember(uiState.volumes, primaryVol, userPrefs.homeHiddenTileKeys) {
         uiState.volumes.filter {
             it.path != primaryVol?.path && "vol_${it.path}" !in userPrefs.homeHiddenTileKeys
@@ -377,8 +379,8 @@ fun HomeScreen(
         }
     }
 
-    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, useDeepInkTints, labelFavorites) {
-        userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
+    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, useDeepInkTints, labelFavorites, selectionOnly) {
+        if (selectionOnly) emptyList() else userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
             val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
             HomeTileItem(
                 key = "pin_$pinnedPath",
@@ -431,13 +433,19 @@ fun HomeScreen(
         baseCategoryTiles,
         pinnedHomeTiles,
         userPrefs.homeTileOrder,
-        userPrefs.homeHiddenTileKeys
+        userPrefs.homeHiddenTileKeys,
+        selectionOnly
     ) {
         val byKey = baseCategoryTiles.associateBy { it.key }
         val ordered = userPrefs.homeTileOrder.mapNotNull { byKey[it] }
         val remaining = baseCategoryTiles.filter { it.key !in userPrefs.homeTileOrder }
         val visible = (ordered + remaining).filter { it.key !in userPrefs.homeHiddenTileKeys }
-        visible + pinnedHomeTiles
+        if (selectionOnly) {
+            // Only public file navigation: no apps, private trash or analysis.
+            visible.filterNot { it.key == "cat_apps" || it.key == "cat_trash" || it.key == "cat_analysis" }
+        } else {
+            visible + pinnedHomeTiles
+        }
     }
 
     Column(
@@ -459,8 +467,8 @@ fun HomeScreen(
                 modifier = Modifier.testTag("home_drawer_button")
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = stringResource(R.string.cd_menu),
+                    imageVector = if (selectionOnly) Icons.Filled.Close else Icons.Filled.Menu,
+                    contentDescription = stringResource(if (selectionOnly) R.string.action_cancel else R.string.cd_menu),
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -511,36 +519,38 @@ fun HomeScreen(
                         leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                         onClick = { menuExpanded = false; onRefresh() }
                     )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(
-                                    if (ext.isAmoledDark && !ext.isPaperTheme) R.string.theme_light
-                                    else if (ext.isPaperTheme) R.string.theme_amoled
-                                    else R.string.theme_amoled
+                    if (!selectionOnly) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (ext.isAmoledDark && !ext.isPaperTheme) R.string.theme_light
+                                        else if (ext.isPaperTheme) R.string.theme_amoled
+                                        else R.string.theme_amoled
+                                    )
                                 )
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            val next = when {
-                                ext.isPaperTheme -> if (ext.isAmoledDark) ThemeMode.LIGHT else ThemeMode.DARK_AMOLED
-                                ext.isAmoledDark -> ThemeMode.LIGHT
-                                else -> ThemeMode.DARK_AMOLED
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                val next = when {
+                                    ext.isPaperTheme -> if (ext.isAmoledDark) ThemeMode.LIGHT else ThemeMode.DARK_AMOLED
+                                    ext.isAmoledDark -> ThemeMode.LIGHT
+                                    else -> ThemeMode.DARK_AMOLED
+                                }
+                                onToggleTheme(next)
                             }
-                            onToggleTheme(next)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_customize_title)) },
-                        leadingIcon = { Icon(Icons.Filled.DashboardCustomize, contentDescription = null) },
-                        onClick = { menuExpanded = false; showCustomizeHomeDialog = true }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.settings_title)) },
-                        leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                        onClick = { menuExpanded = false; onNavigate(AppScreen.Settings) }
-                    )
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.home_customize_title)) },
+                            leadingIcon = { Icon(Icons.Filled.DashboardCustomize, contentDescription = null) },
+                            onClick = { menuExpanded = false; showCustomizeHomeDialog = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.settings_title)) },
+                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                            onClick = { menuExpanded = false; onNavigate(AppScreen.Settings) }
+                        )
+                    }
                 }
             }
         }
@@ -668,7 +678,7 @@ fun HomeScreen(
         }
     }
 
-    if (showCustomizeHomeDialog) {
+    if (!selectionOnly && showCustomizeHomeDialog) {
         HomeCustomizationDialog(
             userPrefs = userPrefs,
             availableTiles = availableTileLabels,
