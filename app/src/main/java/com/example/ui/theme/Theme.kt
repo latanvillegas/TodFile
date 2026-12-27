@@ -5,13 +5,18 @@ import android.graphics.drawable.ColorDrawable
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +28,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +41,8 @@ import android.view.WindowManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.core.app.MultiWindowModeChangedInfo
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -411,15 +420,38 @@ fun applyWindowStatusBarVisibility(window: Window, view: View, hideStatusBar: Bo
 }
 
 /**
- * One owner of system insets. A visible, system-controlled caption must not cover
- * controls if the firmware declines the hide request. Never reserve a hidden bar.
+ * Reclaim top system-bar space in true fullscreen only. A vendor may continue
+ * reporting a transparent caption inset after hiding the status bar.
+ * Never suppress window controls in multi-window, or physical cutout/navigation insets.
  */
 @Composable
-fun Modifier.todFilesWindowInsets(hideStatusBar: Boolean): Modifier =
-    this.then(if (hideStatusBar) Modifier else Modifier.statusBarsPadding())
+fun Modifier.todFilesWindowInsets(hideStatusBar: Boolean): Modifier {
+    val activity = LocalActivity.current as? ComponentActivity
+    val multiWindow = remember(activity) { mutableStateOf(activity?.isInMultiWindowMode) }
+    DisposableEffect(activity) {
+        val listener = Consumer<MultiWindowModeChangedInfo> { info ->
+            multiWindow.value = info.isInMultiWindowMode
+        }
+        activity?.addOnMultiWindowModeChangedListener(listener)
+        multiWindow.value = activity?.isInMultiWindowMode
+        onDispose { activity?.removeOnMultiWindowModeChangedListener(listener) }
+    }
+
+    if (shouldReclaimTopBars(hideStatusBar, multiWindow.value)) {
+        // Protect real hardware/gesture insets first, then consume top bar
+        // insets without padding, so descendant layouts cannot reintroduce the gap.
+        return this.navigationBarsPadding()
+            .displayCutoutPadding()
+            .consumeWindowInsets(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+            .consumeWindowInsets(WindowInsets.captionBar.only(WindowInsetsSides.Top))
+    }
+
+    // Normal or multi-window: preserve the previous safe-area behavior.
+    return this.then(if (hideStatusBar) Modifier else Modifier.statusBarsPadding())
         .windowInsetsPadding(WindowInsets.captionBar)
         .navigationBarsPadding()
         .displayCutoutPadding()
+}
 
 @Composable
 fun TodFilesTheme(
