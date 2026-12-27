@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatListNumbered
@@ -515,6 +516,8 @@ fun ImageViewerScreen(
     onShare: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenExternal: (String) -> Unit = {},
+    onSaveRotation: (String, Int) -> Unit = { _, _ -> },
+    onDeleteImage: ((String) -> Unit)? = null,
     slideshowIntervalSec: Int = 4,
     slideshowShuffle: Boolean = false,
     slideshowRepeat: Boolean = true
@@ -531,13 +534,17 @@ fun ImageViewerScreen(
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
     var isSlideshowPlaying by remember { mutableStateOf(false) }
     var visualRotationDeg by remember(pagerState.currentPage) { mutableIntStateOf(0) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var confirmDeleteCurrent by remember { mutableStateOf(false) }
     var infoDimensions by remember { mutableStateOf<String?>(null) }
 
     val currentIndex = pagerState.currentPage.coerceIn(0, paths.lastIndex)
     val currentPath = paths[currentIndex]
     val currentSource = remember(currentPath) { ImageFormatSniffer.classifySource(currentPath) }
     val isContentUri = currentSource.isContentUri
+    val isTempComicPage = remember(currentPath) { currentPath.contains("/cbz_view/") }
+    val canMutateLocalImage = !isContentUri && !isTempComicPage
     val fallbackDisplayName = remember(currentSource) {
         if (currentSource.isContentUri) {
             Uri.parse(currentSource.normalizedSource).lastPathSegment?.substringAfterLast('/') ?: currentPath
@@ -604,8 +611,8 @@ fun ImageViewerScreen(
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
             state = pagerState,
-            key = { idx -> "${idx}:${paths[idx]}" },
-            userScrollEnabled = paths.size > 1,
+            key = { idx -> "${idx}:${reloadNonce}:${paths[idx]}" },
+            userScrollEnabled = paths.size > 1 && !isCurrentPageZoomed,
             beyondViewportPageCount = if (isLowRam) 0 else 1,
             modifier = Modifier.fillMaxSize()
         ) { pageIdx ->
@@ -670,6 +677,20 @@ fun ImageViewerScreen(
                         tint = if (visualRotationDeg != 0) TodFilesColors.SettingsTeal else Color.White
                     )
                 }
+                if (canMutateLocalImage && visualRotationDeg != 0) {
+                    IconButton(onClick = {
+                        val deg = visualRotationDeg
+                        visualRotationDeg = 0
+                        onSaveRotation(currentSource.localFilePath ?: currentPath, deg)
+                        reloadNonce++
+                    }) {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = stringResource(R.string.image_save_rotation),
+                            tint = TodFilesColors.FolderAmber
+                        )
+                    }
+                }
                 IconButton(onClick = {
                     showInfoDialog = true
                     scope.launch {
@@ -690,10 +711,21 @@ fun ImageViewerScreen(
                 }) {
                     Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.action_properties), tint = Color.White)
                 }
-                IconButton(onClick = { onOpenExternal(currentPath) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+                if (canMutateLocalImage && onDeleteImage != null) {
+                    IconButton(onClick = { confirmDeleteCurrent = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = stringResource(R.string.action_delete),
+                            tint = Color.White
+                        )
+                    }
                 }
-                if (!isContentUri) {
+                if (!isTempComicPage) {
+                    IconButton(onClick = { onOpenExternal(currentPath) }) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+                    }
+                }
+                if (!isContentUri && !isTempComicPage) {
                     IconButton(onClick = { onShare(currentPath) }) {
                         Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
                     }
@@ -735,6 +767,28 @@ fun ImageViewerScreen(
                 }
             }
         }
+    }
+
+    if (confirmDeleteCurrent && onDeleteImage != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteCurrent = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_delete)) },
+            text = { Text(displayName) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteCurrent = false
+                    onDeleteImage(currentSource.localFilePath ?: currentPath)
+                }) {
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteCurrent = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     if (showInfoDialog) {

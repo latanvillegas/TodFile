@@ -995,4 +995,28 @@
     <string name="assoc_system_defaults_title">System file manager &amp; default apps</string>
     <string name="assoc_system_defaults_body">TodFiles is registered for folders, Downloads, file picking, Save as, and Android\'s system sidebar. Manage or reset \"Always open with\" defaults in Android App Info.</string>
     <string name="assoc_open_system_settings">System app defaults</string>
+
+    <string name="action_new_tab">New tab</string>
+    <string name="cd_close_tab">Close tab</string>
+    <string name="dual_pane_toggle">Dual pane</string>
+    <string name="dual_pane_choose_folder">Choose secondary folder</string>
+    <string name="dual_pane_transfer_here">%1$d selected on left → here</string>
+    <string name="dual_pane_transfer_left">%1$d selected → left pane</string>
+    <string name="pdf_mode_night">Night</string>
+    <string name="pdf_mode_sepia">Sepia</string>
+    <string name="pdf_reading_mode_toggle">Reading mode</string>
+    <string name="image_save_rotation">Save rotation</string>
+    <string name="image_rotation_saved">Image rotation saved</string>
+    <string name="compress_zip_password_toggle">Protect ZIP with AES-256 password</string>
+    <string name="archive_password_label">Password</string>
+    <string name="saf_browser_subtitle">External storage (SAF)</string>
+    <string name="saf_import_from_local">Import from local storage</string>
+    <string name="saf_export_to_local">Copy to local folder</string>
+    <string name="app_share_apk">Share APK / APKS</string>
+    <string name="analysis_duplicates_summary">%1$d duplicate groups · %2$s reclaimable</string>
+    <string name="analysis_select_extra_duplicates">Select extra copies</string>
+    <plurals name="trash_restored_count">
+        <item quantity="one">%1$d item restored</item>
+        <item quantity="other">%1$d items restored</item>
+    </plurals>
 </resources>

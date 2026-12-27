@@ -108,13 +108,21 @@ fun AdvancedCompressDialog(
     onConfirm: (name: String, destDir: String, level: ZipCompressionLevel, format: ArchiveOutputFormat) -> Unit,
     volumes: List<StorageVolumeInfo> = emptyList(),
     bookmarks: List<String> = emptyList(),
-    recentPaths: List<String> = emptyList()
+    recentPaths: List<String> = emptyList(),
+    onConfirmWithPassword: ((name: String, destDir: String, level: ZipCompressionLevel, format: ArchiveOutputFormat, password: CharArray?) -> Unit)? = null
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
     var destDir by remember(initialDestinationDir) { mutableStateOf(initialDestinationDir) }
     var level by remember { mutableStateOf(ZipCompressionLevel.BALANCED) }
     var format by remember { mutableStateOf(ArchiveOutputFormat.ZIP) }
     var showDestPicker by remember { mutableStateOf(false) }
+    var usePassword by remember { mutableStateOf(false) }
+    var passwordText by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { passwordText = "" }
+    }
 
     if (showDestPicker) {
         UniversalPickerDialog(
@@ -153,6 +161,10 @@ fun AdvancedCompressDialog(
                             selected = format == fmt,
                             onClick = {
                                 format = fmt
+                                if (fmt != ArchiveOutputFormat.ZIP) {
+                                    usePassword = false
+                                    passwordText = ""
+                                }
                                 val base = name
                                     .removeSuffix(".tar.bz2")
                                     .removeSuffix(".tbz2")
@@ -220,22 +232,63 @@ fun AdvancedCompressDialog(
                         }
                     }
                 }
+                if (format == ArchiveOutputFormat.ZIP) {
+                    FilterChip(
+                        selected = usePassword,
+                        onClick = {
+                            usePassword = !usePassword
+                            if (!usePassword) passwordText = ""
+                        },
+                        leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text(stringResource(R.string.compress_zip_password_toggle)) }
+                    )
+                    if (usePassword) {
+                        OutlinedTextField(
+                            value = passwordText,
+                            onValueChange = { passwordText = it },
+                            label = { Text(stringResource(R.string.archive_password_label)) },
+                            singleLine = true,
+                            shape = TodFilesRadius.FluentControl,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = null
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
+            val pwReady = !usePassword || passwordText.isNotEmpty()
             TextButton(
                 onClick = {
-                    if (name.isNotBlank() && destDir.isNotBlank()) {
-                        onConfirm(name.trim(), destDir.trim(), level, format)
+                    if (name.isNotBlank() && destDir.isNotBlank() && pwReady) {
+                        val chars = if (usePassword && passwordText.isNotEmpty()) passwordText.toCharArray() else null
+                        passwordText = ""
+                        if (onConfirmWithPassword != null) {
+                            onConfirmWithPassword(name.trim(), destDir.trim(), level, format, chars)
+                        } else {
+                            chars?.fill('\u0000')
+                            onConfirm(name.trim(), destDir.trim(), level, format)
+                        }
                     }
                 },
-                enabled = name.isNotBlank() && destDir.isNotBlank()
+                enabled = name.isNotBlank() && destDir.isNotBlank() && pwReady
             ) {
                 Text(stringResource(R.string.action_compress_short))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = {
+                passwordText = ""
+                onDismiss()
+            }) {
                 Text(stringResource(R.string.action_cancel))
             }
         }

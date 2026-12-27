@@ -782,25 +782,80 @@ class FileOperationsRepository(private val context: Context) {
     }
 
     suspend fun backupApk(app: AppEntry): Result<File> = withContext(Dispatchers.IO) {
+        val backupDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "TodFiles/Backups"
+        )
+        exportInstalledAppToDirectory(app, backupDir)
+    }
+
+    suspend fun exportInstalledAppToDirectory(app: AppEntry, targetDir: File): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val src = File(app.sourceDir)
-            if (!src.exists()) throw FileOperationException(FileOpError.NotFound)
-            val backupDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "TodFiles/Backups"
-            )
-            if (!backupDir.exists() && !backupDir.mkdirs()) {
+            val baseSrc = File(app.sourceDir)
+            if (!baseSrc.exists() || !baseSrc.isFile) throw FileOperationException(FileOpError.NotFound)
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
                 throw FileOperationException(FileOpError.DirectoryNotAccessible)
             }
-            AtomicFileOps.checkFreeSpace(backupDir, src.length())
-            val safeLabel = app.label.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val dest = FileConflictResolver.uniqueSibling(File(backupDir, "${safeLabel}_${app.versionName}.apk"))
-            SafeMoveEngine.copyTreeWithVerification(
-                src = src,
-                dest = dest,
-                computeAndVerifyFullSha256 = false
-            ) { coroutineContext.ensureActive() }
-            dest
+            val safeLabel = app.label.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { app.packageName }
+            val safeVer = app.versionName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "1.0" }
+            val splitFiles = app.splitSourceDirs
+                .map { File(it) }
+                .filter { it.exists() && it.isFile }
+
+            if (splitFiles.isEmpty()) {
+                AtomicFileOps.checkFreeSpace(targetDir, baseSrc.length())
+                val dest = FileConflictResolver.uniqueSibling(File(targetDir, "${safeLabel}_${safeVer}.apk"))
+                SafeMoveEngine.copyTreeWithVerification(
+                    src = baseSrc,
+                    dest = dest,
+                    computeAndVerifyFullSha256 = false
+                ) { coroutineContext.ensureActive() }
+                dest
+            } else {
+                val allParts = listOf("base.apk" to baseSrc) + splitFiles.mapIndexed { idx, sf ->
+                    val rawName = sf.name.takeIf { it.lowercase().endsWith(".apk") && it != "base.apk" }
+                        ?: "split_config_$idx.apk"
+                    rawName to sf
+                }
+                val totalBytes = allParts.sumOf { it.second.length().coerceAtLeast(0L) }
+                AtomicFileOps.checkFreeSpace(targetDir, totalBytes)
+                val dest = FileConflictResolver.uniqueSibling(File(targetDir, "${safeLabel}_${safeVer}.apks"))
+                val temp = AtomicFileOps.tempFileFor(dest, uniqueNonce = true)
+                val buf = ByteArray(32 * 1024)
+                val usedNames = HashSet<String>()
+                try {
+                    java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(temp), 32 * 1024)).use { zos ->
+                        zos.setLevel(java.util.zip.Deflater.BEST_SPEED)
+                        for ((preferredName, partFile) in allParts) {
+                            coroutineContext.ensureActive()
+                            var entryName = preferredName
+                            var suffix = 1
+                            while (!usedNames.add(entryName.lowercase())) {
+                                entryName = "${preferredName.removeSuffix(".apk")}_$suffix.apk"
+                                suffix++
+                            }
+                            val entry = java.util.zip.ZipEntry(entryName).apply {
+                                time = partFile.lastModified()
+                            }
+                            zos.putNextEntry(entry)
+                            java.io.BufferedInputStream(java.io.FileInputStream(partFile), 32 * 1024).use { input ->
+                                var r: Int
+                                while (input.read(buf).also { r = it } != -1) {
+                                    coroutineContext.ensureActive()
+                                    zos.write(buf, 0, r)
+                                }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                    AtomicFileOps.syncFile(temp)
+                    AtomicFileOps.replaceAtomically(temp, dest)
+                    dest
+                } catch (t: Throwable) {
+                    AtomicFileOps.deleteQuietly(temp)
+                    throw t
+                }
+            }
         }
     }
 }

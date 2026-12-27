@@ -995,4 +995,28 @@
     <string name="assoc_system_defaults_title">Gestor del sistema y apps predeterminadas</string>
     <string name="assoc_system_defaults_body">TodFiles está registrado para carpetas, Descargas, selector de archivos, Guardar como y el panel lateral de Android. Administra o restablece «Abrir siempre con» en la información de la aplicación.</string>
     <string name="assoc_open_system_settings">Predeterminados en Android</string>
+
+    <string name="action_new_tab">Nueva pestaña</string>
+    <string name="cd_close_tab">Cerrar pestaña</string>
+    <string name="dual_pane_toggle">Doble panel</string>
+    <string name="dual_pane_choose_folder">Elegir carpeta secundaria</string>
+    <string name="dual_pane_transfer_here">%1$d seleccionados a la izq. → aquí</string>
+    <string name="dual_pane_transfer_left">%1$d seleccionados → panel izquierdo</string>
+    <string name="pdf_mode_night">Noche</string>
+    <string name="pdf_mode_sepia">Sepia</string>
+    <string name="pdf_reading_mode_toggle">Modo de lectura</string>
+    <string name="image_save_rotation">Guardar rotación</string>
+    <string name="image_rotation_saved">Rotación guardada en la imagen</string>
+    <string name="compress_zip_password_toggle">Proteger ZIP con contraseña AES-256</string>
+    <string name="archive_password_label">Contraseña</string>
+    <string name="saf_browser_subtitle">Almacenamiento externo (SAF)</string>
+    <string name="saf_import_from_local">Importar desde almacenamiento local</string>
+    <string name="saf_export_to_local">Copiar a carpeta local</string>
+    <string name="app_share_apk">Compartir APK / APKS</string>
+    <string name="analysis_duplicates_summary">%1$d grupos de duplicados · %2$s recuperables</string>
+    <string name="analysis_select_extra_duplicates">Seleccionar copias sobrantes</string>
+    <plurals name="trash_restored_count">
+        <item quantity="one">%1$d elemento restaurado</item>
+        <item quantity="other">%1$d elementos restaurados</item>
+    </plurals>
 </resources>

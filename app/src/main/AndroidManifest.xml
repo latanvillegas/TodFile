@@ -146,6 +146,15 @@
                 <data android:pathPattern=".*\\.rar" />
                 <data android:pathPattern=".*\\.epub" />
                 <data android:pathPattern=".*\\.cbz" />
+                <data android:pathAdvancedPattern=".*\\.apk" />
+                <data android:pathAdvancedPattern=".*\\.apks" />
+                <data android:pathAdvancedPattern=".*\\.xapk" />
+                <data android:pathAdvancedPattern=".*\\.apkm" />
+                <data android:pathAdvancedPattern=".*\\.aab" />
+                <data android:pathAdvancedPattern=".*\\.7z" />
+                <data android:pathAdvancedPattern=".*\\.rar" />
+                <data android:pathAdvancedPattern=".*\\.epub" />
+                <data android:pathAdvancedPattern=".*\\.cbz" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

@@ -27,7 +27,8 @@ sealed interface InstallSessionState {
 class PackageInstallReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_INSTALL_STATUS) return
+        val expectedAction = actionFor(context)
+        if (intent.action != expectedAction && intent.action != ACTION_INSTALL_STATUS_LEGACY) return
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val label = intent.getStringExtra(EXTRA_PACKAGE_LABEL).orEmpty()
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
@@ -83,8 +84,10 @@ class PackageInstallReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_INSTALL_STATUS = "com.example.action.PACKAGE_INSTALL_STATUS"
+        private const val ACTION_INSTALL_STATUS_LEGACY = "com.example.action.PACKAGE_INSTALL_STATUS"
         const val EXTRA_PACKAGE_LABEL = "extra_package_label"
+
+        fun actionFor(context: Context): String = "${context.packageName}.action.PACKAGE_INSTALL_STATUS"
 
         private val _state = MutableStateFlow<InstallSessionState>(InstallSessionState.Idle)
         val state: StateFlow<InstallSessionState> = _state.asStateFlow()

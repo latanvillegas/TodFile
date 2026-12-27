@@ -133,15 +133,27 @@ import com.example.ui.components.viewModeIcon
 import com.example.ui.components.viewModeLabelRes
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.runtime.collectAsState
 import com.example.core.fs.AudioTrackMeta
+import com.example.core.fs.DeletePolicyResolver
+import com.example.core.fs.FileKind
 import com.example.core.fs.LocalPlaylist
+import com.example.core.fs.MetadataEntry
 import com.example.core.fs.MusicLibraryTab
 import com.example.core.fs.MusicSortOption
 import com.example.core.fs.SmartPlaylistEngine
@@ -150,7 +162,12 @@ import com.example.data.AudioMetadataCache
 import com.example.data.SafTreeStatus
 import com.example.ui.components.AudioMetadataDialog
 import com.example.ui.components.AudioVinylPlaceholder
+import com.example.ui.components.FileIconOrThumbnail
+import com.example.ui.components.PickerMode
 import com.example.ui.components.PlaylistDialog
+import com.example.ui.components.PropertiesDialog
+import com.example.ui.components.TextInputDialog
+import com.example.ui.components.UniversalPickerDialog
 import com.example.ui.components.pinchToZoomViewMode
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
@@ -258,15 +275,64 @@ fun CategoryScreen(
     onPlayNext: (String) -> Unit = {},
     onAddToQueue: (String) -> Unit = {},
     onAudioTagsSaved: (String) -> Unit = {},
-    onNotify: (String) -> Unit = {}
+    onNotify: (String) -> Unit = {},
+    onShareItems: (List<String>) -> Unit = {},
+    onRenameItem: (String, String) -> Unit = { _, _ -> },
+    onDeleteItems: (List<String>, Boolean) -> Unit = { _, _ -> },
+    onCopyMoveTo: ((List<String>, File, Boolean) -> Unit)? = null,
+    onShowInFolder: (String) -> Unit = {},
+    onComputeSha256: (suspend (File) -> String)? = null,
+    onInspectMetadata: (suspend (FileItem) -> List<MetadataEntry>)? = null
 ) {
     val ext = LocalTodFilesColors.current
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
     var livePinchDisplay by remember { mutableStateOf<DisplaySettings?>(null) }
     val display = livePinchDisplay ?: userPrefs.displaySettings
     val spacingDp = DisplayLayoutMath.effectiveSpacingDp(display).dp
+
+    // Multi-select & item management state across all categories
+    var selectedCategoryPaths by remember(category) { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionMode = selectedCategoryPaths.isNotEmpty()
+    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var deleteConfirmPaths by remember { mutableStateOf<List<String>?>(null) }
+    var copyMoveTarget by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+    var propertiesTarget by remember { mutableStateOf<FileItem?>(null) }
+    var propertiesSha by remember { mutableStateOf<String?>(null) }
+    var propertiesMeta by remember { mutableStateOf<List<MetadataEntry>>(emptyList()) }
+
+    fun toggleCategorySelect(path: String) {
+        selectedCategoryPaths = if (path in selectedCategoryPaths) {
+            selectedCategoryPaths - path
+        } else {
+            selectedCategoryPaths + path
+        }
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectedCategoryPaths = emptySet()
+    }
+
+    LaunchedEffect(uiState.categoryItems) {
+        if (selectedCategoryPaths.isNotEmpty()) {
+            val valid = uiState.categoryItems.mapTo(HashSet()) { it.path }
+            selectedCategoryPaths = selectedCategoryPaths.filterTo(HashSet()) { it in valid }
+        }
+    }
+
+    LaunchedEffect(propertiesTarget) {
+        propertiesSha = null
+        propertiesMeta = emptyList()
+        val target = propertiesTarget ?: return@LaunchedEffect
+        if (!target.isDirectory && onComputeSha256 != null) {
+            propertiesSha = onComputeSha256(File(target.path))
+        }
+        if (onInspectMetadata != null) {
+            propertiesMeta = onInspectMetadata(target)
+        }
+    }
 
     // Audio Library state (used strictly when category == MediaCategory.AUDIO)
     var audioTab by remember(category) { mutableStateOf(MusicLibraryTab.SONGS) }
@@ -462,426 +528,646 @@ fun CategoryScreen(
         selectedAudioGroup == null &&
         audioTab in setOf(MusicLibraryTab.ALBUMS, MusicLibraryTab.ARTISTS, MusicLibraryTab.GENRES, MusicLibraryTab.FOLDERS)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .paperSurface()
     ) {
-        SimpleTopBar(
-            title = if (showAudioGroupList) "$title (${audioGroups.size})" else "$title (${filtered.size})",
-            onBack = {
-                if (category == MediaCategory.AUDIO && selectedAudioGroup != null) {
-                    selectedAudioGroup = null
-                } else {
-                    onBack()
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (selectionMode) {
+                val totalSelectedBytes = remember(filtered, selectedCategoryPaths) {
+                    filtered.filter { it.path in selectedCategoryPaths }.sumOf { it.size.coerceAtLeast(0L) }
                 }
-            },
-            actions = {
-                IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                    Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
-                }
-                if (category == MediaCategory.AUDIO) {
-                    Box {
-                        IconButton(onClick = { showAudioSortMenu = true }) {
-                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    IconButton(onClick = { selectedCategoryPaths = emptySet() }) {
+                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pluralStringResource(R.plurals.selected_count, selectedCategoryPaths.size, selectedCategoryPaths.size),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = FileTypeClassifier.formatBytes(totalSelectedBytes, userPrefs.sizeUnitBinary),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = {
+                        selectedCategoryPaths = if (selectedCategoryPaths.size == filtered.size) {
+                            emptySet()
+                        } else {
+                            filtered.mapTo(HashSet()) { it.path }
                         }
-                        DropdownMenu(
-                            expanded = showAudioSortMenu,
-                            onDismissRequest = { showAudioSortMenu = false }
+                    }) {
+                        Icon(Icons.Filled.SelectAll, contentDescription = stringResource(R.string.action_select_all))
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = ext.border)
+            } else {
+                SimpleTopBar(
+                    title = if (showAudioGroupList) "$title (${audioGroups.size})" else "$title (${filtered.size})",
+                    onBack = {
+                        if (category == MediaCategory.AUDIO && selectedAudioGroup != null) {
+                            selectedAudioGroup = null
+                        } else {
+                            onBack()
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
+                            Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
+                        }
+                        if (category == MediaCategory.AUDIO) {
+                            Box {
+                                IconButton(onClick = { showAudioSortMenu = true }) {
+                                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
+                                }
+                                DropdownMenu(
+                                    expanded = showAudioSortMenu,
+                                    onDismissRequest = { showAudioSortMenu = false }
+                                ) {
+                                    listOf(
+                                        MusicSortOption.TITLE to R.string.audio_sort_title,
+                                        MusicSortOption.ARTIST to R.string.audio_sort_artist,
+                                        MusicSortOption.ALBUM to R.string.audio_sort_album,
+                                        MusicSortOption.RECENT to R.string.audio_sort_recent,
+                                        MusicSortOption.SIZE to R.string.audio_sort_size
+                                    ).forEach { (opt, labelRes) ->
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(labelRes)) },
+                                            trailingIcon = {
+                                                if (audioSort == opt) {
+                                                    Text("✓", color = accent)
+                                                }
+                                            },
+                                            onClick = {
+                                                audioSort = opt
+                                                showAudioSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = onToggleViewMode) {
+                            Icon(
+                                imageVector = viewModeIcon(display.viewMode),
+                                contentDescription = stringResource(viewModeLabelRes(display.viewMode))
+                            )
+                        }
+                        IconButton(onClick = { showCustomizeDialog = true }) {
+                            Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
+                        }
+                        IconButton(onClick = {
+                            if (category == MediaCategory.AUDIO) MediaThumbnailLoader.refreshAudioArtwork()
+                            onRefresh()
+                        }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                        }
+                    }
+                )
+            }
+
+            if (category == MediaCategory.AUDIO && !selectionMode) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    listOf(
+                        MusicLibraryTab.SONGS to R.string.audio_tab_songs,
+                        MusicLibraryTab.ALBUMS to R.string.audio_tab_albums,
+                        MusicLibraryTab.ARTISTS to R.string.audio_tab_artists,
+                        MusicLibraryTab.GENRES to R.string.audio_tab_genres,
+                        MusicLibraryTab.FOLDERS to R.string.audio_tab_folders,
+                        MusicLibraryTab.FAVORITES to R.string.audio_tab_favorites,
+                        MusicLibraryTab.RECENTS to R.string.audio_tab_recents,
+                        MusicLibraryTab.PLAYLISTS to R.string.audio_tab_playlists
+                    ).forEach { (tab, labelRes) ->
+                        FilterChip(
+                            selected = audioTab == tab,
+                            onClick = {
+                                if (tab == MusicLibraryTab.PLAYLISTS) {
+                                    pendingPlaylistTrack = null
+                                    showPlaylistDialog = true
+                                } else {
+                                    audioTab = tab
+                                    selectedAudioGroup = null
+                                }
+                            },
+                            label = { Text(stringResource(labelRes), maxLines = 1) }
+                        )
+                    }
+                }
+                if (audioMetaLoading) {
+                    LinearProgressIndicator(
+                        progress = {
+                            if (audioMetaTotalCount > 0) (audioMetaIndexedCount.toFloat() / audioMetaTotalCount.toFloat()).coerceIn(0f, 1f)
+                            else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = stringResource(R.string.audio_meta_indexing_progress, audioMetaIndexedCount, audioMetaTotalCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    )
+                }
+                if (!searching && audioTab == MusicLibraryTab.SONGS && selectedAudioGroup == null && uiState.categoryItems.isNotEmpty()) {
+                    val smartPlaylists = remember(uiState.categoryItems, favoriteAudioPaths, audioPlayHistory, audioPlayCounts) {
+                        SmartPlaylistEngine.compute(
+                            allAudio = uiState.categoryItems,
+                            favoritePaths = favoriteAudioPaths,
+                            playHistory = audioPlayHistory,
+                            playCounts = audioPlayCounts
+                        ).filter { it.items.isNotEmpty() }
+                    }
+                    if (smartPlaylists.isNotEmpty() || hasSavedAudioQueue) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
                         ) {
-                            listOf(
-                                MusicSortOption.TITLE to R.string.audio_sort_title,
-                                MusicSortOption.ARTIST to R.string.audio_sort_artist,
-                                MusicSortOption.ALBUM to R.string.audio_sort_album,
-                                MusicSortOption.RECENT to R.string.audio_sort_recent,
-                                MusicSortOption.SIZE to R.string.audio_sort_size
-                            ).forEach { (opt, labelRes) ->
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(labelRes)) },
-                                    trailingIcon = {
-                                        if (audioSort == opt) {
-                                            Text(
-                                                "✓",
-                                                color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
-                                            )
-                                        }
+                            if (hasSavedAudioQueue) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onRestoreLastQueue,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Restore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     },
-                                    onClick = {
-                                        audioSort = opt
-                                        showAudioSortMenu = false
+                                    label = { Text(stringResource(R.string.audio_restore_last_queue), maxLines = 1) }
+                                )
+                            }
+                            smartPlaylists.forEach { sp ->
+                                val labelRes = when (sp.id) {
+                                    SmartPlaylistId.FAVORITES -> R.string.audio_smart_favorites
+                                    SmartPlaylistId.MOST_PLAYED -> R.string.audio_smart_most_played
+                                    SmartPlaylistId.RECENTLY_PLAYED -> R.string.audio_smart_recently_played
+                                    SmartPlaylistId.RECENTLY_ADDED -> R.string.audio_smart_recently_added
+                                }
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onPlayQueue(sp.items.map { it.path }, 0) },
+                                    label = {
+                                        Text("${stringResource(labelRes)} (${sp.items.size})", maxLines = 1)
                                     }
                                 )
                             }
                         }
                     }
                 }
-                IconButton(onClick = onToggleViewMode) {
-                    Icon(
-                        imageVector = viewModeIcon(display.viewMode),
-                        contentDescription = stringResource(viewModeLabelRes(display.viewMode))
-                    )
-                }
-                IconButton(onClick = { showCustomizeDialog = true }) {
-                    Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
-                }
-                IconButton(onClick = {
-                    if (category == MediaCategory.AUDIO) MediaThumbnailLoader.refreshAudioArtwork()
-                    onRefresh()
-                }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
-                }
             }
-        )
-        if (category == MediaCategory.AUDIO) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (searching) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.search_hint)) },
+                    singleLine = true,
+                    shape = TodFilesRadius.Pill,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            if (!showAudioGroupList && display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
+                FluentDetailedTableHeader()
+                HorizontalDivider(thickness = 1.dp, color = ext.border)
+            }
+            Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .pinchToZoomViewMode(
+                        currentSettings = userPrefs.displaySettings,
+                        enabled = !showAudioGroupList && !selectionMode && filtered.isNotEmpty(),
+                        onLivePreview = { livePinchDisplay = it },
+                        onCommitSettings = { committed ->
+                            livePinchDisplay = null
+                            onUpdateDisplaySettings(committed, null)
+                        }
+                    )
             ) {
-                listOf(
-                    MusicLibraryTab.SONGS to R.string.audio_tab_songs,
-                    MusicLibraryTab.ALBUMS to R.string.audio_tab_albums,
-                    MusicLibraryTab.ARTISTS to R.string.audio_tab_artists,
-                    MusicLibraryTab.GENRES to R.string.audio_tab_genres,
-                    MusicLibraryTab.FOLDERS to R.string.audio_tab_folders,
-                    MusicLibraryTab.FAVORITES to R.string.audio_tab_favorites,
-                    MusicLibraryTab.RECENTS to R.string.audio_tab_recents,
-                    MusicLibraryTab.PLAYLISTS to R.string.audio_tab_playlists
-                ).forEach { (tab, labelRes) ->
-                    FilterChip(
-                        selected = audioTab == tab,
-                        onClick = {
-                            if (tab == MusicLibraryTab.PLAYLISTS) {
-                                pendingPlaylistTrack = null
-                                showPlaylistDialog = true
-                            } else {
-                                audioTab = tab
-                                selectedAudioGroup = null
-                            }
-                        },
-                        label = { Text(stringResource(labelRes), maxLines = 1) }
-                    )
-                }
-            }
-            if (audioMetaLoading) {
-                LinearProgressIndicator(
-                    progress = {
-                        if (audioMetaTotalCount > 0) (audioMetaIndexedCount.toFloat() / audioMetaTotalCount.toFloat()).coerceIn(0f, 1f)
-                        else 0f
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = stringResource(R.string.audio_meta_indexing_progress, audioMetaIndexedCount, audioMetaTotalCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.mutedText,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                )
-            }
-            if (!searching && audioTab == MusicLibraryTab.SONGS && selectedAudioGroup == null && uiState.categoryItems.isNotEmpty()) {
-                val smartPlaylists = remember(uiState.categoryItems, favoriteAudioPaths, audioPlayHistory, audioPlayCounts) {
-                    SmartPlaylistEngine.compute(
-                        allAudio = uiState.categoryItems,
-                        favoritePaths = favoriteAudioPaths,
-                        playHistory = audioPlayHistory,
-                        playCounts = audioPlayCounts
-                    ).filter { it.items.isNotEmpty() }
-                }
-                if (smartPlaylists.isNotEmpty() || hasSavedAudioQueue) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        if (hasSavedAudioQueue) {
-                            FilterChip(
-                                selected = false,
-                                onClick = onRestoreLastQueue,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Restore,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.audio_restore_last_queue), maxLines = 1) }
+                when {
+                    uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    showAudioGroupList -> {
+                        if (audioGroups.isEmpty()) {
+                            Text(
+                                text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ext.mutedText,
+                                modifier = Modifier.align(Alignment.Center)
                             )
-                        }
-                        smartPlaylists.forEach { sp ->
-                            val labelRes = when (sp.id) {
-                                SmartPlaylistId.FAVORITES -> R.string.audio_smart_favorites
-                                SmartPlaylistId.MOST_PLAYED -> R.string.audio_smart_most_played
-                                SmartPlaylistId.RECENTLY_PLAYED -> R.string.audio_smart_recently_played
-                                SmartPlaylistId.RECENTLY_ADDED -> R.string.audio_smart_recently_added
-                            }
-                            FilterChip(
-                                selected = false,
-                                onClick = { onPlayQueue(sp.items.map { it.path }, 0) },
-                                label = {
-                                    Text("${stringResource(labelRes)} (${sp.items.size})", maxLines = 1)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (searching) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(stringResource(R.string.search_hint)) },
-                singleLine = true,
-                shape = TodFilesRadius.Pill,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        }
-        if (!showAudioGroupList && display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
-            FluentDetailedTableHeader()
-            HorizontalDivider(thickness = 1.dp, color = ext.border)
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .pinchToZoomViewMode(
-                    currentSettings = userPrefs.displaySettings,
-                    enabled = !showAudioGroupList && filtered.isNotEmpty(),
-                    onLivePreview = { livePinchDisplay = it },
-                    onCommitSettings = { committed ->
-                        livePinchDisplay = null
-                        onUpdateDisplaySettings(committed, null)
-                    }
-                )
-        ) {
-            when {
-                uiState.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                showAudioGroupList -> {
-                    if (audioGroups.isEmpty()) {
-                        Text(
-                            text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ext.mutedText,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    } else {
-                        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                            items(audioGroups, key = { it.first }) { (groupName, groupItems) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedAudioGroup = groupName }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                ) {
-                                    if (audioTab == MusicLibraryTab.FOLDERS) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Folder,
-                                            contentDescription = null,
-                                            tint = TodFilesColors.FolderAmber,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                    } else if (audioTab == MusicLibraryTab.ALBUMS && groupName != unknownGroupLabel) {
-                                        AudioAlbumArtwork(groupName, groupItems)
-                                    } else {
-                                        AudioVinylPlaceholder(
-                                            accentColor = TodFilesColors.EncoreTeal,
-                                            size = 38.dp
-                                        )
-                                    }
-                                    Spacer(Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = groupName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${groupItems.size} · ${FileTypeClassifier.formatBytes(groupItems.sumOf { it.size }, userPrefs.sizeUnitBinary)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ext.mutedText
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onPlayQueue(groupItems.map { it.path }, 0) }
+                        } else {
+                            LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                                items(audioGroups, key = { it.first }) { (groupName, groupItems) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { selectedAudioGroup = groupName }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.MusicNote,
-                                            contentDescription = stringResource(R.string.cd_play_pause),
-                                            tint = TodFilesColors.EncoreTeal
+                                        if (audioTab == MusicLibraryTab.FOLDERS) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Folder,
+                                                contentDescription = null,
+                                                tint = TodFilesColors.FolderAmber,
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                        } else if (audioTab == MusicLibraryTab.ALBUMS && groupName != unknownGroupLabel) {
+                                            AudioAlbumArtwork(groupName, groupItems)
+                                        } else {
+                                            AudioVinylPlaceholder(
+                                                accentColor = TodFilesColors.EncoreTeal,
+                                                size = 38.dp
+                                            )
+                                        }
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = groupName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${groupItems.size} · ${FileTypeClassifier.formatBytes(groupItems.sumOf { it.size }, userPrefs.sizeUnitBinary)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.mutedText
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onPlayQueue(groupItems.map { it.path }, 0) }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MusicNote,
+                                                contentDescription = stringResource(R.string.cd_play_pause),
+                                                tint = TodFilesColors.EncoreTeal
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(thickness = 1.dp, color = ext.border)
+                                }
+                            }
+                        }
+                    }
+                    filtered.isEmpty() -> Text(
+                        text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.mutedText,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                    DisplayLayoutMath.isGridMode(display.viewMode) -> {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val cols = DisplayLayoutMath.resolveGridColumns(
+                                mode = display.viewMode,
+                                availableWidthDp = (maxWidth.value - 24f).coerceAtLeast(240f),
+                                iconScalePercent = display.iconScalePercent,
+                                spacingDp = display.itemSpacingDp,
+                                manualColumns = display.manualColumns
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(cols),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (selectionMode) 96.dp else 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                                verticalArrangement = Arrangement.spacedBy(spacingDp)
+                            ) {
+                                items(filtered, key = { it.path }) { item ->
+                                    val isSel = item.path in selectedCategoryPaths
+                                    val onCardClick = {
+                                        if (selectionMode) toggleCategorySelect(item.path)
+                                        else onOpenItem(item, filtered)
+                                    }
+                                    when (display.viewMode) {
+                                        ViewMode.GALLERY -> FileGalleryCard(
+                                            item = item,
+                                            isSelected = isSel,
+                                            showExtensions = userPrefs.showExtensions,
+                                            useBinaryUnits = userPrefs.sizeUnitBinary,
+                                            displaySettings = display,
+                                            onClick = onCardClick,
+                                            onLongClick = { toggleCategorySelect(item.path) }
+                                        )
+                                        ViewMode.MOSAIC -> FileMosaicTile(
+                                            item = item,
+                                            isSelected = isSel,
+                                            showExtensions = userPrefs.showExtensions,
+                                            displaySettings = display,
+                                            onClick = onCardClick,
+                                            onLongClick = { toggleCategorySelect(item.path) }
+                                        )
+                                        else -> FileGridTile(
+                                            item = item,
+                                            isSelected = isSel,
+                                            showExtensions = userPrefs.showExtensions,
+                                            useBinaryUnits = userPrefs.sizeUnitBinary,
+                                            displaySettings = display,
+                                            onClick = onCardClick,
+                                            onLongClick = { toggleCategorySelect(item.path) }
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = if (selectionMode) 96.dp else 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(
+                                if (display.viewMode == ViewMode.COMPACT_LIST) (spacingDp * 0.25f) else (spacingDp * 0.5f)
+                            )
+                        ) {
+                            items(filtered, key = { it.path }) { item ->
+                                val isSel = item.path in selectedCategoryPaths
+                                if (category == MediaCategory.AUDIO) {
+                                    val isFav = item.path in favoriteAudioPaths
+                                    var rowMenu by remember { mutableStateOf(false) }
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            FileListRow(
+                                                item = item,
+                                                isSelected = isSel,
+                                                selectionMode = selectionMode,
+                                                showExtensions = userPrefs.showExtensions,
+                                                showDetailedMeta = display.viewMode == ViewMode.DETAILED,
+                                                useBinaryUnits = userPrefs.sizeUnitBinary,
+                                                dateFormatStyle = userPrefs.dateFormatStyle,
+                                                displaySettings = display,
+                                                onClick = {
+                                                    if (selectionMode) toggleCategorySelect(item.path)
+                                                    else onOpenItem(item, filtered)
+                                                },
+                                                onLongClick = { toggleCategorySelect(item.path) }
+                                            )
+                                        }
+                                        if (!selectionMode) {
+                                            IconButton(onClick = { onToggleFavoriteAudio(item.path) }) {
+                                                Icon(
+                                                    imageVector = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                                    contentDescription = stringResource(R.string.audio_favorite_toggle),
+                                                    tint = if (isFav) TodFilesColors.EncoreTeal else ext.mutedText,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            Box {
+                                                IconButton(onClick = { rowMenu = true }) {
+                                                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more), modifier = Modifier.size(20.dp))
+                                                }
+                                                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.audio_play_next_action)) },
+                                                        onClick = { rowMenu = false; onPlayNext(item.path) }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.audio_add_to_queue_action)) },
+                                                        onClick = { rowMenu = false; onAddToQueue(item.path) }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.playlist_add_track)) },
+                                                        leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null) },
+                                                        onClick = {
+                                                            rowMenu = false
+                                                            pendingPlaylistTrack = item.path
+                                                            showPlaylistDialog = true
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.audio_tags_title)) },
+                                                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                        onClick = {
+                                                            rowMenu = false
+                                                            editingAudioMetadataPath = item.path
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.audio_show_in_folder)) },
+                                                        leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                                                        onClick = { rowMenu = false; onShowInFolder(item.path) }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.action_share)) },
+                                                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                                        onClick = { rowMenu = false; onShareItems(listOf(item.path)) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    FileListRow(
+                                        item = item,
+                                        isSelected = isSel,
+                                        selectionMode = selectionMode,
+                                        showExtensions = userPrefs.showExtensions,
+                                        showDetailedMeta = display.viewMode == ViewMode.DETAILED,
+                                        useBinaryUnits = userPrefs.sizeUnitBinary,
+                                        dateFormatStyle = userPrefs.dateFormatStyle,
+                                        displaySettings = display,
+                                        onClick = {
+                                            if (selectionMode) toggleCategorySelect(item.path)
+                                            else onOpenItem(item, filtered)
+                                        },
+                                        onLongClick = { toggleCategorySelect(item.path) }
+                                    )
                                 }
                                 HorizontalDivider(thickness = 1.dp, color = ext.border)
                             }
                         }
                     }
                 }
-                filtered.isEmpty() -> Text(
-                    text = stringResource(if (searching) R.string.empty_search else R.string.empty_folder),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = ext.mutedText,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-                DisplayLayoutMath.isGridMode(display.viewMode) -> {
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val cols = DisplayLayoutMath.resolveGridColumns(
-                            mode = display.viewMode,
-                            availableWidthDp = (maxWidth.value - 24f).coerceAtLeast(240f),
-                            iconScalePercent = display.iconScalePercent,
-                            spacingDp = display.itemSpacingDp,
-                            manualColumns = display.manualColumns
-                        )
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(cols),
-                            contentPadding = PaddingValues(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(spacingDp),
-                            verticalArrangement = Arrangement.spacedBy(spacingDp)
-                        ) {
-                            items(filtered, key = { it.path }) { item ->
-                                when (display.viewMode) {
-                                    ViewMode.GALLERY -> FileGalleryCard(
-                                        item = item,
-                                        isSelected = false,
-                                        showExtensions = userPrefs.showExtensions,
-                                        useBinaryUnits = userPrefs.sizeUnitBinary,
-                                        displaySettings = display,
-                                        onClick = { onOpenItem(item, filtered) },
-                                        onLongClick = { onOpenItem(item, filtered) }
-                                    )
-                                    ViewMode.MOSAIC -> FileMosaicTile(
-                                        item = item,
-                                        isSelected = false,
-                                        showExtensions = userPrefs.showExtensions,
-                                        displaySettings = display,
-                                        onClick = { onOpenItem(item, filtered) },
-                                        onLongClick = { onOpenItem(item, filtered) }
-                                    )
-                                    else -> FileGridTile(
-                                        item = item,
-                                        isSelected = false,
-                                        showExtensions = userPrefs.showExtensions,
-                                        useBinaryUnits = userPrefs.sizeUnitBinary,
-                                        displaySettings = display,
-                                        onClick = { onOpenItem(item, filtered) },
-                                        onLongClick = { onOpenItem(item, filtered) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(
-                            if (display.viewMode == ViewMode.COMPACT_LIST) (spacingDp * 0.25f) else (spacingDp * 0.5f)
-                        )
+                livePinchDisplay?.let { preview ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
                     ) {
-                        items(filtered, key = { it.path }) { item ->
-                            if (category == MediaCategory.AUDIO) {
-                                val isFav = item.path in favoriteAudioPaths
-                                var rowMenu by remember { mutableStateOf(false) }
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        FileListRow(
-                                            item = item,
-                                            isSelected = false,
-                                            selectionMode = false,
-                                            showExtensions = userPrefs.showExtensions,
-                                            showDetailedMeta = display.viewMode == ViewMode.DETAILED,
-                                            useBinaryUnits = userPrefs.sizeUnitBinary,
-                                            dateFormatStyle = userPrefs.dateFormatStyle,
-                                            displaySettings = display,
-                                            onClick = { onOpenItem(item, filtered) },
-                                            onLongClick = { rowMenu = true }
-                                        )
-                                    }
-                                    IconButton(onClick = { onToggleFavoriteAudio(item.path) }) {
-                                        Icon(
-                                            imageVector = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                            contentDescription = stringResource(R.string.audio_favorite_toggle),
-                                            tint = if (isFav) TodFilesColors.EncoreTeal else ext.mutedText,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Box {
-                                        IconButton(onClick = { rowMenu = true }) {
-                                            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more), modifier = Modifier.size(20.dp))
-                                        }
-                                        DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.audio_play_next_action)) },
-                                                onClick = { rowMenu = false; onPlayNext(item.path) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.audio_add_to_queue_action)) },
-                                                onClick = { rowMenu = false; onAddToQueue(item.path) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.playlist_add_track)) },
-                                                leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null) },
-                                                onClick = {
-                                                    rowMenu = false
-                                                    pendingPlaylistTrack = item.path
-                                                    showPlaylistDialog = true
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.audio_tags_title)) },
-                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                                                onClick = {
-                                                    rowMenu = false
-                                                    editingAudioMetadataPath = item.path
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                FileListRow(
-                                    item = item,
-                                    isSelected = false,
-                                    selectionMode = false,
-                                    showExtensions = userPrefs.showExtensions,
-                                    showDetailedMeta = display.viewMode == ViewMode.DETAILED,
-                                    useBinaryUnits = userPrefs.sizeUnitBinary,
-                                    dateFormatStyle = userPrefs.dateFormatStyle,
-                                    displaySettings = display,
-                                    onClick = { onOpenItem(item, filtered) },
-                                    onLongClick = { onOpenItem(item, filtered) }
-                                )
-                            }
-                            HorizontalDivider(thickness = 1.dp, color = ext.border)
-                        }
+                        Text(
+                            text = "${stringResource(viewModeLabelRes(preview.viewMode))} · ${preview.iconScalePercent}%",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White
+                        )
                     }
-                }
-            }
-            livePinchDisplay?.let { preview ->
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
-                        .padding(horizontal = 18.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = "${stringResource(viewModeLabelRes(preview.viewMode))} · ${preview.iconScalePercent}%",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White
-                    )
                 }
             }
         }
+
+        // Multi-Select Management Floating Pill Dock in CategoryScreen
+        if (selectionMode) {
+            val selectedList = selectedCategoryPaths.toList()
+            val singleItem = if (selectedList.size == 1) filtered.firstOrNull { it.path == selectedList.first() } else null
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
+                    .fillMaxWidth()
+                    .then(
+                        if (ext.isPaperTheme) Modifier.paperCardSurface(24.dp, "category_selection_bar")
+                        else Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                    )
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                if (onCopyMoveTo != null) {
+                    CategoryDockAction(Icons.Filled.ContentCopy, stringResource(R.string.action_copy_to)) {
+                        copyMoveTarget = selectedList to false
+                    }
+                    CategoryDockAction(Icons.AutoMirrored.Filled.DriveFileMove, stringResource(R.string.action_move_to)) {
+                        copyMoveTarget = selectedList to true
+                    }
+                }
+                if (singleItem != null) {
+                    CategoryDockAction(Icons.Filled.DriveFileRenameOutline, stringResource(R.string.action_rename)) {
+                        renameTarget = singleItem
+                    }
+                    CategoryDockAction(Icons.Filled.FolderOpen, stringResource(R.string.audio_show_in_folder)) {
+                        val p = singleItem.path
+                        selectedCategoryPaths = emptySet()
+                        onShowInFolder(p)
+                    }
+                    CategoryDockAction(Icons.Filled.Info, stringResource(R.string.action_info_short)) {
+                        propertiesTarget = singleItem
+                    }
+                }
+                CategoryDockAction(Icons.Filled.Share, stringResource(R.string.action_share)) {
+                    onShareItems(selectedList)
+                }
+                CategoryDockAction(
+                    icon = Icons.Filled.Delete,
+                    label = stringResource(R.string.action_delete),
+                    tint = MaterialTheme.colorScheme.error
+                ) {
+                    val decision = DeletePolicyResolver.resolve(
+                        moveToTrashByDefault = userPrefs.moveToTrashByDefault,
+                        confirmTrashDelete = userPrefs.confirmTrashDelete
+                    )
+                    if (!decision.shouldPrompt) {
+                        selectedCategoryPaths = emptySet()
+                        onDeleteItems(selectedList, decision.permanent)
+                    } else {
+                        deleteConfirmPaths = selectedList
+                    }
+                }
+            }
+        }
+    }
+
+    renameTarget?.let { item ->
+        TextInputDialog(
+            title = stringResource(R.string.action_rename),
+            initialValue = item.name,
+            confirmLabel = stringResource(R.string.action_save),
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                renameTarget = null
+                selectedCategoryPaths = emptySet()
+                onRenameItem(item.path, newName)
+            }
+        )
+    }
+
+    copyMoveTarget?.let { (paths, isMove) ->
+        if (onCopyMoveTo != null) {
+            val defaultDir = File(paths.first()).parent
+                ?: uiState.volumes.firstOrNull { it.isPrimary }?.path
+                ?: android.os.Environment.getExternalStorageDirectory().absolutePath
+            UniversalPickerDialog(
+                mode = PickerMode.FOLDER,
+                title = stringResource(if (isMove) R.string.action_move_to else R.string.action_copy_to),
+                initialPath = defaultDir,
+                volumes = uiState.volumes,
+                bookmarks = userPrefs.bookmarks,
+                recentPaths = userPrefs.recentFolderPaths,
+                requireWritable = true,
+                onDismiss = { copyMoveTarget = null },
+                onConfirmPaths = { chosen ->
+                    copyMoveTarget = null
+                    chosen.firstOrNull()?.let { dest ->
+                        selectedCategoryPaths = emptySet()
+                        onCopyMoveTo(paths, File(dest), isMove)
+                    }
+                }
+            )
+        }
+    }
+
+    deleteConfirmPaths?.let { paths ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmPaths = null },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_delete)) },
+            text = {
+                Text(
+                    pluralStringResource(
+                        if (userPrefs.moveToTrashByDefault) R.plurals.confirm_move_to_trash
+                        else R.plurals.confirm_delete_permanently,
+                        paths.size,
+                        paths.size
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteConfirmPaths = null
+                    selectedCategoryPaths = emptySet()
+                    onDeleteItems(paths, !userPrefs.moveToTrashByDefault)
+                }) {
+                    Text(
+                        stringResource(
+                            if (userPrefs.moveToTrashByDefault) R.string.action_move_to_trash
+                            else R.string.action_delete_permanently
+                        ),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmPaths = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    propertiesTarget?.let { item ->
+        val copiedLabel = stringResource(R.string.checksum_copied)
+        PropertiesDialog(
+            item = item,
+            sha256 = propertiesSha,
+            onDismiss = { propertiesTarget = null },
+            useBinaryUnits = userPrefs.sizeUnitBinary,
+            dateFormatStyle = userPrefs.dateFormatStyle,
+            isBookmarked = item.path in userPrefs.bookmarks,
+            onToggleBookmark = {},
+            metadataEntries = propertiesMeta,
+            onCopied = { onNotify(copiedLabel) }
+        )
     }
 
     if (showCustomizeDialog) {
@@ -924,6 +1210,26 @@ fun CategoryScreen(
 }
 
 @Composable
+private fun CategoryDockAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+    }
+}
+
+@Composable
 fun AppsScreen(
     uiState: BrowserUiState,
     onBack: () -> Unit,
@@ -936,7 +1242,8 @@ fun AppsScreen(
     onInfo: (AppEntry) -> Unit,
     onUninstall: (AppEntry) -> Unit,
     modifier: Modifier = Modifier,
-    useBinaryUnits: Boolean = true
+    useBinaryUnits: Boolean = true,
+    onShareApp: ((AppEntry) -> Unit)? = null
 ) {
     val ext = LocalTodFilesColors.current
     var tabIndex by remember { mutableIntStateOf(0) }
@@ -1064,6 +1371,7 @@ fun AppsScreen(
                                 onInspect = { onInspectInstalledApp(app) },
                                 onLaunch = { onLaunch(app) },
                                 onBackup = { onBackup(app) },
+                                onShare = onShareApp?.let { cb -> { cb(app) } },
                                 onInfo = { onInfo(app) },
                                 onUninstall = { onUninstall(app) }
                             )
@@ -1168,6 +1476,7 @@ private fun AppListRow(
     onInspect: () -> Unit,
     onLaunch: () -> Unit,
     onBackup: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onInfo: () -> Unit,
     onUninstall: () -> Unit
 ) {
@@ -1257,6 +1566,13 @@ private fun AppListRow(
                     leadingIcon = { Icon(Icons.Filled.Save, contentDescription = null) },
                     onClick = { menuExpanded = false; onBackup() }
                 )
+                if (onShare != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.app_share_apk)) },
+                        leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                        onClick = { menuExpanded = false; onShare() }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.app_info)) },
                     leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
@@ -1591,11 +1907,66 @@ fun AnalysisScreen(
                             Text(stringResource(R.string.analysis_no_duplicates), color = ext.mutedText)
                         }
                     } else {
+                        val totalReclaimable = remember(report.duplicateGroups) {
+                            report.duplicateGroups.sumOf { it.reclaimableBytes }
+                        }
+                        val extraDuplicatePaths = remember(report.duplicateGroups) {
+                            report.duplicateGroups.flatMap { group ->
+                                group.files
+                                    .sortedWith(
+                                        compareBy<FileItem> { it.lastModified }
+                                            .thenBy { it.path.length }
+                                            .thenBy { it.path }
+                                    )
+                                    .drop(1)
+                                    .map { it.path }
+                            }
+                        }
                         LazyColumn(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
+                            item(key = "dup_smart_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "analysis_dup_summary")
+                                            else Modifier.clip(TodFilesRadius.OneUiCard).border(1.dp, ext.border, TodFilesRadius.OneUiCard)
+                                        )
+                                        .padding(14.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.analysis_duplicates_summary,
+                                                report.duplicateGroups.size,
+                                                FileTypeClassifier.formatBytes(totalReclaimable, userPrefs.sizeUnitBinary)
+                                            ),
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            val extrasSet = extraDuplicatePaths.toSet()
+                                            selectedPaths = if (extrasSet.isNotEmpty() && selectedPaths.containsAll(extrasSet)) {
+                                                selectedPaths - extrasSet
+                                            } else {
+                                                selectedPaths + extrasSet
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.analysis_select_extra_duplicates),
+                                            color = analysisAccent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             items(report.duplicateGroups, key = { it.sha256 }) { group ->
                                 Column(
                                     modifier = Modifier
@@ -1820,10 +2191,35 @@ fun TrashScreen(
     onRestore: (TrashEntry) -> Unit,
     onDeletePermanently: (TrashEntry) -> Unit,
     onEmptyTrash: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRestoreSelected: (List<TrashEntry>) -> Unit = { list -> list.forEach(onRestore) },
+    onDeleteSelectedPermanently: (List<TrashEntry>) -> Unit = { list -> list.forEach(onDeletePermanently) },
+    resolvePreviewPath: (TrashEntry) -> String? = { null }
 ) {
     val ext = LocalTodFilesColors.current
     var confirmEmpty by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+
+    val validIds = remember(uiState.trashEntries) { uiState.trashEntries.map { it.id }.toSet() }
+    LaunchedEffect(validIds) {
+        val filtered = selectedIds.intersect(validIds)
+        if (filtered.size != selectedIds.size) {
+            selectedIds = filtered
+        }
+    }
+
+    val selectedEntries = remember(uiState.trashEntries, selectedIds) {
+        uiState.trashEntries.filter { it.id in selectedIds }
+    }
+
+    BackHandler(enabled = selectedIds.isNotEmpty()) {
+        selectedIds = emptySet()
+    }
+
+    fun toggleSelect(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
 
     Column(
         modifier = modifier
@@ -1832,12 +2228,41 @@ fun TrashScreen(
             .paperSurface()
     ) {
         SimpleTopBar(
-            title = stringResource(R.string.cat_trash),
-            onBack = onBack,
+            title = if (selectedIds.isNotEmpty()) {
+                pluralStringResource(R.plurals.selected_count, selectedIds.size, selectedIds.size)
+            } else {
+                stringResource(R.string.cat_trash)
+            },
+            onBack = {
+                if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onBack()
+            },
             actions = {
                 if (uiState.trashEntries.isNotEmpty()) {
-                    TextButton(onClick = { confirmEmpty = true }) {
-                        Text(stringResource(R.string.action_empty_trash), color = MaterialTheme.colorScheme.error)
+                    IconButton(
+                        onClick = {
+                            selectedIds = if (selectedIds.size == uiState.trashEntries.size) {
+                                emptySet()
+                            } else {
+                                validIds
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SelectAll,
+                            contentDescription = stringResource(R.string.action_select_all)
+                        )
+                    }
+                    if (selectedIds.isEmpty()) {
+                        TextButton(onClick = { confirmEmpty = true }) {
+                            Text(stringResource(R.string.action_empty_trash), color = MaterialTheme.colorScheme.error)
+                        }
+                    } else {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.action_cancel)
+                            )
+                        }
                     }
                 }
             }
@@ -1860,16 +2285,52 @@ fun TrashScreen(
                 Text(stringResource(R.string.trash_empty_body), style = MaterialTheme.typography.bodyMedium, color = ext.mutedText)
             }
         } else {
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
                 items(uiState.trashEntries, key = { it.id }) { entry ->
+                    val isSelected = entry.id in selectedIds
+                    val previewItem = remember(entry.id, entry.storedName, entry.deletedAt) {
+                        val previewPath = resolvePreviewPath(entry) ?: entry.originalPath
+                        FileItem(
+                            path = previewPath,
+                            name = entry.name,
+                            isDirectory = entry.isDirectory,
+                            size = entry.size,
+                            lastModified = entry.deletedAt,
+                            kind = entry.kind
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(TodFilesRadius.OneUiCard)
-                            .border(1.dp, ext.border, TodFilesRadius.OneUiCard)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                else Color.Transparent
+                            )
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else ext.border,
+                                shape = TodFilesRadius.OneUiCard
+                            )
+                            .clickable { toggleSelect(entry.id) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { toggleSelect(entry.id) }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        FileIconOrThumbnail(
+                            item = previewItem,
+                            size = 46.dp,
+                            reqThumbnailPx = 192
+                        )
+                        Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -1879,12 +2340,44 @@ fun TrashScreen(
                             )
                             Text(entry.originalPath, style = MaterialTheme.typography.bodySmall, color = ext.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { onRestore(entry) }) {
-                            Icon(Icons.Filled.Restore, contentDescription = stringResource(R.string.action_restore), tint = TodFilesColors.SuccessGreen)
+                        if (selectedIds.isEmpty()) {
+                            IconButton(onClick = { onRestore(entry) }) {
+                                Icon(Icons.Filled.Restore, contentDescription = stringResource(R.string.action_restore), tint = TodFilesColors.SuccessGreen)
+                            }
+                            IconButton(onClick = { onDeletePermanently(entry) }) {
+                                Icon(Icons.Filled.DeleteForever, contentDescription = stringResource(R.string.action_delete_permanently), tint = MaterialTheme.colorScheme.error)
+                            }
                         }
-                        IconButton(onClick = { onDeletePermanently(entry) }) {
-                            Icon(Icons.Filled.DeleteForever, contentDescription = stringResource(R.string.action_delete_permanently), tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            if (selectedEntries.isNotEmpty()) {
+                HorizontalDivider(thickness = 1.dp, color = ext.border)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = pluralStringResource(R.plurals.selected_count, selectedEntries.size, selectedEntries.size),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            val list = selectedEntries
+                            selectedIds = emptySet()
+                            onRestoreSelected(list)
                         }
+                    ) {
+                        Text(stringResource(R.string.action_restore), color = TodFilesColors.SuccessGreen, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = { confirmBatchDelete = true }) {
+                        Text(stringResource(R.string.action_delete_permanently), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1898,12 +2391,40 @@ fun TrashScreen(
             title = { Text(stringResource(R.string.action_empty_trash)) },
             text = { Text(stringResource(R.string.trash_confirm_empty)) },
             confirmButton = {
-                TextButton(onClick = { confirmEmpty = false; onEmptyTrash() }) {
+                TextButton(onClick = { confirmEmpty = false; selectedIds = emptySet(); onEmptyTrash() }) {
                     Text(stringResource(R.string.action_delete_permanently), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmpty = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (confirmBatchDelete && selectedEntries.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            shape = TodFilesRadius.OneUiCard,
+            title = { Text(stringResource(R.string.action_delete_permanently)) },
+            text = {
+                Text(pluralStringResource(R.plurals.confirm_delete_permanently, selectedEntries.size, selectedEntries.size))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val list = selectedEntries
+                        confirmBatchDelete = false
+                        selectedIds = emptySet()
+                        onDeleteSelectedPermanently(list)
+                    }
+                ) {
+                    Text(stringResource(R.string.action_delete_permanently), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }

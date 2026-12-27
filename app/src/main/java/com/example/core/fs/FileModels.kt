@@ -195,6 +195,7 @@ sealed interface AppScreen {
     data class Compare(val leftPath: String, val rightPath: String? = null) : AppScreen
     data class EpubViewer(val path: String) : AppScreen
     data class OfficePreview(val path: String) : AppScreen
+    data class SafBrowser(val treeUri: String) : AppScreen
 }
 
 data class DetailedColumnsConfig(

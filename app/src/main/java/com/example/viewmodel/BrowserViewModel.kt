@@ -407,7 +407,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (screen is AppScreen.ImageViewer || screen is AppScreen.VideoPlayer ||
             screen is AppScreen.AudioPlayer || screen is AppScreen.TextEditor ||
             screen is AppScreen.ArchiveViewer || screen is AppScreen.PdfViewer ||
-            screen is AppScreen.HexViewer || screen is AppScreen.Compare
+            screen is AppScreen.HexViewer || screen is AppScreen.Compare ||
+            screen is AppScreen.EpubViewer || screen is AppScreen.OfficePreview
         ) {
             activePreviewTempFile?.let { tmp ->
                 TempFileManager.releaseTempFile(getApplication(), tmp)
@@ -936,7 +937,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             destinationDir = destinationDir,
                             conflictAction = conflictAction,
                             onProgress = onProgress,
-                            checkActive = { coroutineContext.ensureActive() }
+                            checkActive = { coroutineContext.ensureActive() },
+                            password = pwCopy
                         ).onSuccess { count ->
                             showToast(ctx.resources.getQuantityString(R.plurals.extracted_count, count, count))
                             openFolderInBrowser(destinationDir.absolutePath)
@@ -1002,7 +1004,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         archiveFile = archiveFile,
                         entryName = entryName,
                         targetTempFile = targetTemp,
-                        checkActive = { coroutineContext.ensureActive() }
+                        checkActive = { coroutineContext.ensureActive() },
+                        password = pwCopy
                     )
                 }
                 extractRes.onSuccess { extracted ->
@@ -1501,9 +1504,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         destinationDirPath: String,
         archiveName: String,
         level: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
-        tarContainer: TarUtils.OutputContainer? = null
+        tarContainer: TarUtils.OutputContainer? = null,
+        password: CharArray? = null
     ) {
-        if (paths.isEmpty()) return
+        if (paths.isEmpty()) {
+            password?.fill('\u0000')
+            return
+        }
+        val pwCopy = password?.takeIf { it.isNotEmpty() }?.copyOf()
+        password?.fill('\u0000')
         val destDir = File(destinationDirPath)
         val cleanName = when (tarContainer) {
             TarUtils.OutputContainer.TAR -> if (archiveName.lowercase().endsWith(".tar")) archiveName else "$archiveName.tar"
@@ -1515,23 +1524,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         val outFile = File(destDir, cleanName)
         startArchiveCompression { checkActive, onProgress ->
-            val sources = paths.map { File(it) }
-            if (tarContainer != null) {
-                TarUtils.compress(
-                    sources = sources,
-                    outputArchive = outFile,
-                    container = tarContainer,
-                    checkActive = checkActive,
-                    onByteProgress = onProgress
-                )
-            } else {
-                ZipUtils.compress(
-                    sources = sources,
-                    outputZip = outFile,
-                    checkActive = checkActive,
-                    compressionLevel = level,
-                    onByteProgress = onProgress
-                )
+            try {
+                val sources = paths.map { File(it) }
+                if (tarContainer != null) {
+                    TarUtils.compress(
+                        sources = sources,
+                        outputArchive = outFile,
+                        container = tarContainer,
+                        checkActive = checkActive,
+                        onByteProgress = onProgress
+                    )
+                } else {
+                    ZipUtils.compress(
+                        sources = sources,
+                        outputZip = outFile,
+                        checkActive = checkActive,
+                        compressionLevel = level,
+                        onByteProgress = onProgress,
+                        password = pwCopy
+                    )
+                }
+            } finally {
+                pwCopy?.fill('\u0000')
             }
         }
     }
@@ -1633,6 +1647,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         job.start()
     }
 
+    fun resolveTrashPreviewPath(entry: TrashEntry): String? = trashRepo.resolvePreviewPath(entry)
+
     fun restoreTrash(entry: TrashEntry) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
@@ -1645,11 +1661,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun restoreTrashBatch(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            trashRepo.restoreMany(entries)
+                .onSuccess { count ->
+                    loadTrash()
+                    showToast(ctx.resources.getQuantityString(R.plurals.trash_restored_count, count, count))
+                }
+                .onFailure { showToast(FileOpErrorMapper.toMessage(ctx, it)) }
+        }
+    }
+
     fun deleteTrashPermanently(entry: TrashEntry) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
             trashRepo.deletePermanently(entry)
                 .onSuccess { loadTrash() }
+                .onFailure { showToast(FileOpErrorMapper.toMessage(ctx, it)) }
+        }
+    }
+
+    fun deleteTrashBatchPermanently(entries: List<TrashEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            trashRepo.deletePermanentlyMany(entries)
+                .onSuccess { count ->
+                    loadTrash()
+                    showToast(ctx.resources.getQuantityString(R.plurals.permanently_deleted_count, count, count))
+                }
                 .onFailure { showToast(FileOpErrorMapper.toMessage(ctx, it)) }
         }
     }
@@ -1689,6 +1731,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun shareInstalledApp(app: AppEntry) {
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_backing_up))
+            try {
+                val sharedDir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+                pruneSharedCacheDir(sharedDir)
+                fileRepo.exportInstalledAppToDirectory(app, sharedDir)
+                    .onSuccess { pkgFile ->
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", pkgFile)
+                        val mime = if (pkgFile.name.endsWith(".apks", ignoreCase = true)) {
+                            "application/zip"
+                        } else {
+                            "application/vnd.android.package-archive"
+                        }
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        ctx.startActivity(Intent.createChooser(intent, app.label).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        showToast(FileOpErrorMapper.toMessage(ctx, err))
+                    }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    private fun pruneSharedCacheDir(sharedDir: File) {
+        val list = sharedDir.listFiles() ?: return
+        if (list.size <= 6) return
+        list.sortedBy { it.lastModified() }
+            .take(list.size - 4)
+            .forEach { com.example.core.fs.AtomicFileOps.deleteQuietly(it) }
+    }
+
     fun launchApp(app: AppEntry) {
         val ctx = getApplication<Application>()
         val launch = ctx.packageManager.getLaunchIntentForPackage(app.packageName)
@@ -1722,7 +1808,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val lower = item.name.lowercase()
         return when {
             lower.endsWith(".epub") -> FileAssociationKey.EPUB
-            lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx") -> FileAssociationKey.OFFICE
+            lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx") ||
+                lower.endsWith(".odt") || lower.endsWith(".ods") || lower.endsWith(".odp") ||
+                lower.endsWith(".rtf") -> FileAssociationKey.OFFICE
             item.kind == FileKind.IMAGE -> FileAssociationKey.IMAGES
             item.kind == FileKind.VIDEO -> FileAssociationKey.VIDEO
             item.kind == FileKind.AUDIO -> FileAssociationKey.AUDIO
@@ -1749,6 +1837,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         return if (list.isNotEmpty() && targetPath in list) list else listOf(targetPath)
     }
 
+    fun openComicArchive(path: String) {
+        val ctx = getApplication<Application>()
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_extracting))
+            try {
+                com.example.core.fs.ComicArchiveHelper.extractComicPages(File(path), ctx.cacheDir)
+                    .onSuccess { pages ->
+                        navigateTo(AppScreen.ImageViewer(pages, 0))
+                    }
+                    .onFailure {
+                        navigateTo(AppScreen.ArchiveViewer(path))
+                    }
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
     fun openItem(item: FileItem, siblingList: List<FileItem> = emptyList(), bypassAssociation: Boolean = false) {
         if (item.isDirectory) {
             openFolderInBrowser(item.path)
@@ -1773,7 +1881,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             navigateTo(AppScreen.EpubViewer(item.path))
             return
         }
-        if (lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx")) {
+        if (lower.endsWith(".cbz")) {
+            openComicArchive(item.path)
+            return
+        }
+        if (lower.endsWith(".docx") || lower.endsWith(".pptx") || lower.endsWith(".xlsx") ||
+            lower.endsWith(".odt") || lower.endsWith(".ods") || lower.endsWith(".odp") ||
+            lower.endsWith(".rtf")
+        ) {
             navigateTo(AppScreen.OfficePreview(item.path))
             return
         }
@@ -1818,6 +1933,116 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun saveImageRotation(path: String, degreesDelta: Int) {
+        val normDeg = ((degreesDelta % 360) + 360) % 360
+        if (normDeg == 0 || path.startsWith("content://", ignoreCase = true)) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(path)
+                    require(file.exists() && file.isFile && !SafePathGuard.isRestrictedAndroidPath(file.path))
+                    val rawBmp = android.graphics.BitmapFactory.decodeFile(file.absolutePath)
+                        ?: error("Unable to decode image")
+                    val ext = file.extension.lowercase()
+                    var totalRotation = normDeg.toFloat()
+                    if (ext == "jpg" || ext == "jpeg") {
+                        val exif = android.media.ExifInterface(file.absolutePath)
+                        val exifDeg = when (
+                            exif.getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL
+                            )
+                        ) {
+                            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                            else -> 0f
+                        }
+                        totalRotation = (exifDeg + normDeg) % 360f
+                    }
+                    val rotated = if (totalRotation == 0f) {
+                        rawBmp
+                    } else {
+                        val matrix = android.graphics.Matrix().apply { postRotate(totalRotation) }
+                        android.graphics.Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true)
+                    }
+                    val tmp = com.example.core.fs.AtomicFileOps.tempFileFor(file, uniqueNonce = true)
+                    try {
+                        java.io.BufferedOutputStream(java.io.FileOutputStream(tmp), 32 * 1024).use { out ->
+                            val fmt = when (ext) {
+                                "png" -> android.graphics.Bitmap.CompressFormat.PNG
+                                "webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    android.graphics.Bitmap.CompressFormat.WEBP
+                                }
+                                else -> android.graphics.Bitmap.CompressFormat.JPEG
+                            }
+                            val quality = if (fmt == android.graphics.Bitmap.CompressFormat.JPEG) 96 else 100
+                            if (!rotated.compress(fmt, quality, out)) error("Encode failed")
+                            out.flush()
+                        }
+                        if (ext == "jpg" || ext == "jpeg") {
+                            runCatching {
+                                val outExif = android.media.ExifInterface(tmp.absolutePath)
+                                outExif.setAttribute(
+                                    android.media.ExifInterface.TAG_ORIENTATION,
+                                    android.media.ExifInterface.ORIENTATION_NORMAL.toString()
+                                )
+                                outExif.saveAttributes()
+                            }
+                        }
+                        com.example.core.fs.AtomicFileOps.replaceAtomically(tmp, file)
+                    } catch (t: Throwable) {
+                        com.example.core.fs.AtomicFileOps.deleteQuietly(tmp)
+                        throw t
+                    } finally {
+                        if (rotated !== rawBmp) rawBmp.recycle()
+                        rotated.recycle()
+                    }
+                    MediaThumbnailLoader.invalidatePath(file.absolutePath)
+                }
+            }
+            saved.onSuccess {
+                showToast(ctx.getString(R.string.image_rotation_saved))
+                refreshActiveList()
+            }.onFailure { err ->
+                showToast(FileOpErrorMapper.toMessage(ctx, err))
+            }
+        }
+    }
+
+    fun deleteImageFromViewer(path: String) {
+        if (path.startsWith("content://", ignoreCase = true)) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val file = File(path)
+            val permanent = !userPrefs.value.moveToTrashByDefault
+            val res = if (permanent) fileRepo.deletePermanently(listOf(file)) else trashRepo.moveToTrash(listOf(file))
+            res.onSuccess { count ->
+                MediaThumbnailLoader.invalidatePath(path)
+                val pluralRes = if (permanent) R.plurals.permanently_deleted_count else R.plurals.trashed_count
+                showToast(ctx.resources.getQuantityString(pluralRes, count, count))
+                val cur = _uiState.value.screen
+                if (cur is AppScreen.ImageViewer) {
+                    val remaining = cur.paths.filterNot { it == path }
+                    if (remaining.isEmpty()) {
+                        handleBack()
+                    } else {
+                        val nextIdx = cur.initialIndex.coerceIn(0, remaining.lastIndex)
+                        _uiState.value = _uiState.value.copy(
+                            screen = AppScreen.ImageViewer(remaining, nextIdx)
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                showToast(FileOpErrorMapper.toMessage(ctx, err))
+            }
+        }
+    }
+
     fun dismissOpenChoice() {
         _uiState.value = _uiState.value.copy(pendingOpenChoice = null)
     }
@@ -1853,20 +2078,73 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun shareItems(paths: List<String>) {
         if (paths.isEmpty()) return
         val ctx = getApplication<Application>()
+        val sourceFiles = paths.map { File(it) }.filter { it.exists() && !SafePathGuard.isRestrictedAndroidPath(it.path) }
+        if (sourceFiles.isEmpty()) {
+            showToast(ctx.getString(R.string.msg_share_failed))
+            return
+        }
+        // Automatic folder-to-ZIP packaging when any selected item is a directory!
+        if (sourceFiles.any { it.isDirectory }) {
+            activeOpJob?.cancel()
+            activeOpJob = viewModelScope.launch {
+                _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
+                try {
+                    val sharedDir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+                    pruneSharedCacheDir(sharedDir)
+                    val baseLabel = if (sourceFiles.size == 1) {
+                        sourceFiles.first().name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "folder" }
+                    } else {
+                        "shared_items_${sourceFiles.size}"
+                    }
+                    val outZip = com.example.core.fs.FileConflictResolver.uniqueSibling(
+                        File(sharedDir, "$baseLabel.zip")
+                    )
+                    val compressed = withContext(Dispatchers.IO) {
+                        ZipUtils.compress(
+                            sources = sourceFiles,
+                            outputZip = outZip,
+                            checkActive = { coroutineContext.ensureActive() },
+                            compressionLevel = ZipCompressionLevel.FAST
+                        )
+                    }
+                    compressed.onSuccess { zipFile ->
+                        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", zipFile)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        ctx.startActivity(
+                            Intent.createChooser(intent, ctx.getString(R.string.action_share))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        showToast(FileOpErrorMapper.toMessage(ctx, err))
+                    }
+                } catch (_: CancellationException) {
+                    showToast(ctx.getString(R.string.err_cancelled))
+                } finally {
+                    _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                    activeOpJob = null
+                }
+            }
+            return
+        }
+
         runCatching {
             val uris = ArrayList(
-                paths.mapNotNull { p ->
-                    val f = File(p)
+                sourceFiles.mapNotNull { f ->
                     if (f.isFile) FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f) else null
                 }
             )
             if (uris.isEmpty()) {
-                showToast(ctx.getString(R.string.msg_cannot_share_folders))
+                showToast(ctx.getString(R.string.msg_share_failed))
                 return
             }
             val intent = if (uris.size == 1) {
                 Intent(Intent.ACTION_SEND).apply {
-                    type = FileTypeClassifier.mimeTypeFor(File(paths.first()).name)
+                    type = FileTypeClassifier.mimeTypeFor(sourceFiles.first().name)
                     putExtra(Intent.EXTRA_STREAM, uris.first())
                 }
             } else {
@@ -2117,6 +2395,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         }
                     _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
                 }
+                mime == "application/vnd.comicbook+zip" || meta.displayName.lowercase().endsWith(".cbz") -> {
+                    _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
+                    ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
+                        .onSuccess { (staged, _) ->
+                            openComicArchive(staged.absolutePath)
+                        }.onFailure { err ->
+                            showToast(FileOpErrorMapper.toMessage(ctx, err))
+                        }
+                    _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                }
                 meta.displayName.lowercase().let {
                     it.endsWith(".docx") || it.endsWith(".pptx") || it.endsWith(".xlsx") ||
                         it.endsWith(".odt") || it.endsWith(".ods") || it.endsWith(".odp") || it.endsWith(".rtf")
@@ -2124,11 +2412,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
                     ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
                         .onSuccess { (staged, _) ->
-                            if (staged.name.lowercase().endsWith(".rtf")) {
-                                navigateTo(AppScreen.TextEditor(staged.absolutePath))
-                            } else {
-                                navigateTo(AppScreen.OfficePreview(staged.absolutePath))
-                            }
+                            navigateTo(AppScreen.OfficePreview(staged.absolutePath))
                         }.onFailure { err ->
                             showToast(FileOpErrorMapper.toMessage(ctx, err))
                         }
@@ -2308,23 +2592,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 showToast(ctx.getString(R.string.settings_saf_revoked_notice))
                 return@launch
             }
-            val opened = runCatching {
-                val treeUri = Uri.parse(uriString)
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                val flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    if (status.canWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
-                    addFlags(flags)
-                }
-                ctx.startActivity(intent)
-                true
-            }.getOrDefault(false)
-            if (!opened) {
-                showToast(ctx.getString(R.string.msg_no_app_to_open))
-            }
+            navigateTo(AppScreen.SafBrowser(uriString))
         }
     }
 

@@ -176,6 +176,16 @@ class TrashRepository(context: Context) {
         }
     }
 
+    /**
+     * Resolves the internal stored path strictly for in-app thumbnail/cover rendering
+     * (never exposed via FileProvider).
+     */
+    fun resolvePreviewPath(entry: TrashEntry): String? {
+        val stored = File(itemsDir, entry.storedName)
+        if (!SafePathGuard.isWithinBase(itemsDir, stored) || !stored.exists()) return null
+        return stored.absolutePath
+    }
+
     suspend fun deletePermanently(entry: TrashEntry): Result<Unit> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
             runCatching {
@@ -190,6 +200,74 @@ class TrashRepository(context: Context) {
                 }
                 val updated = currentEntries.filterNot { it.id == entry.id }
                 writeIndex(updated)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+        }
+    }
+
+    suspend fun restoreMany(entriesToRestore: List<TrashEntry>): Result<Int> = withContext(Dispatchers.IO) {
+        if (entriesToRestore.isEmpty()) return@withContext Result.success(0)
+        indexMutex.withLock {
+            runCatching {
+                ensureDirs()
+                var working = readIndex(strictForMutation = true)
+                var restoredCount = 0
+                for (entry in entriesToRestore) {
+                    coroutineContext.ensureActive()
+                    val stored = File(itemsDir, entry.storedName)
+                    if (!stored.exists() || !SafePathGuard.isWithinBase(itemsDir, stored)) continue
+                    val original = File(entry.originalPath)
+                    if (SafePathGuard.isRestrictedAndroidPath(original.path)) continue
+                    val parent = original.parentFile ?: continue
+                    if (!parent.exists() && !parent.mkdirs()) continue
+                    val target = FileConflictResolver.uniqueSibling(original)
+                    val size = AtomicFileOps.computeRequiredBytes(stored, failOnLimit = true)
+                    val moveResult = SafeMoveEngine.moveWithFullVerification(
+                        src = stored,
+                        dest = target,
+                        size = size,
+                        allowSameVolumeRename = true,
+                        requireFreshDest = true,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    if (moveResult == VerifiedMoveResult.FastRenamed ||
+                        moveResult == VerifiedMoveResult.CopiedVerifiedAndDeleted
+                    ) {
+                        working = working.filterNot { it.id == entry.id }
+                        writeIndex(working)
+                        restoredCount++
+                    }
+                }
+                if (restoredCount == 0) throw FileOperationException(FileOpError.TrashItemMissing)
+                restoredCount
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+        }
+    }
+
+    suspend fun deletePermanentlyMany(entriesToDelete: List<TrashEntry>): Result<Int> = withContext(Dispatchers.IO) {
+        if (entriesToDelete.isEmpty()) return@withContext Result.success(0)
+        indexMutex.withLock {
+            runCatching {
+                ensureDirs()
+                val targetIds = entriesToDelete.mapTo(HashSet()) { it.id }
+                val currentEntries = readIndex(strictForMutation = true)
+                val deletedIds = HashSet<String>()
+                for (entry in currentEntries) {
+                    if (entry.id !in targetIds) continue
+                    coroutineContext.ensureActive()
+                    val stored = File(itemsDir, entry.storedName)
+                    if (!SafePathGuard.isWithinBase(itemsDir, stored)) continue
+                    if (!stored.exists() || AtomicFileOps.deleteTreeSafely(stored)) {
+                        deletedIds.add(entry.id)
+                    }
+                }
+                if (deletedIds.isNotEmpty()) {
+                    writeIndex(currentEntries.filterNot { it.id in deletedIds })
+                }
+                deletedIds.size
             }.onFailure { err ->
                 if (err is CancellationException) throw err
             }

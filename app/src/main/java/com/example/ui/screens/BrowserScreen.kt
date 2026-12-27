@@ -66,7 +66,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,11 +82,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -155,9 +161,12 @@ import com.example.core.fs.LocalPlaylist
 import com.example.ui.components.AdvancedCompressDialog
 import com.example.ui.components.ArchiveOutputFormat
 import com.example.ui.components.AudioMetadataDialog
+import com.example.ui.components.BrowserTabEntry
+import com.example.ui.components.FolderTabsBar
 import com.example.ui.components.PlaylistDialog
 import com.example.ui.components.ChecksumsDialog
 import com.example.ui.components.PickerMode
+import com.example.ui.components.SecondaryFolderPane
 import com.example.ui.components.UniversalPickerDialog
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
@@ -215,6 +224,8 @@ fun BrowserScreen(
     onSaveScrollPosition: (String, Int, Int) -> Unit = { _, _, _ -> },
     onGetScrollPosition: (String) -> Pair<Int, Int> = { 0 to 0 },
     onCompressAdvanced: (List<String>, String, String, ZipCompressionLevel, TarUtils.OutputContainer?) -> Unit = { list, _, name, _, _ -> onCompress(list, name) },
+    onCompressAdvancedWithPassword: ((List<String>, String, String, ZipCompressionLevel, TarUtils.OutputContainer?, CharArray?) -> Unit)? = null,
+    onCreateFolderInDir: (String, String) -> Unit = { _, name -> onCreateFolder(name) },
     onCopyMoveTo: ((List<String>, File, Boolean) -> Unit)? = null,
     onComputeChecksums: (suspend (File, List<ChecksumAlgorithm>, (Long, Long) -> Unit) -> Result<List<ChecksumResult>>)? = null,
     onParseChecksumFile: (suspend (File) -> Result<List<ChecksumFileEntry>>)? = null,
@@ -258,6 +269,27 @@ fun BrowserScreen(
     val groupedSections = remember(items, userPrefs.groupMode, searchActive) {
         if (searchActive || userPrefs.groupMode == FileGroupMode.NONE) emptyList()
         else FileGroupingHelper.groupItems(items, userPrefs.groupMode)
+    }
+
+    // Folder Tabs & Dual-Pane state
+    val tabs = remember { mutableStateListOf(BrowserTabEntry(1L, path, rootPath)) }
+    var activeTabId by remember { mutableLongStateOf(1L) }
+    var nextTabId by remember { mutableLongStateOf(2L) }
+    var dualPaneEnabled by remember { mutableStateOf(false) }
+    var dualPaneSyncTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(path, rootPath) {
+        val idx = tabs.indexOfFirst { it.id == activeTabId }
+        if (idx >= 0) {
+            val cur = tabs[idx]
+            if (cur.path != path || cur.rootPath != rootPath) {
+                tabs[idx] = cur.copy(path = path, rootPath = rootPath)
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.browserItems) {
+        dualPaneSyncTick++
     }
 
     var viewSortMenuExpanded by remember { mutableStateOf(false) }
@@ -327,7 +359,7 @@ fun BrowserScreen(
             }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar matching Screenshot 4: ≡ | Almacenamiento principal | Search | Tune | ⋮
+            // Top bar matching Screenshot 4: ≡ | Almacenamiento principal | DualPane | Search | Tune | ⋮
             when {
                 selectionMode -> {
                     Row(
@@ -440,6 +472,16 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = { dualPaneEnabled = !dualPaneEnabled },
+                            modifier = Modifier.testTag("browser_dual_pane_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VerticalSplit,
+                                contentDescription = stringResource(R.string.dual_pane_toggle),
+                                tint = if (dualPaneEnabled) accent else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         IconButton(
                             onClick = { onSetSearchOpen(true) },
                             modifier = Modifier.testTag("browser_search_btn")
@@ -555,6 +597,19 @@ fun BrowserScreen(
                                     leadingIcon = { Icon(Icons.Filled.NoteAdd, contentDescription = null) },
                                     onClick = { overflowMenuExpanded = false; showNewFileDialog = true }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.dual_pane_toggle)) },
+                                    leadingIcon = { Icon(Icons.Filled.VerticalSplit, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (dualPaneEnabled) {
+                                            Icon(Icons.Filled.Check, contentDescription = null, tint = accent)
+                                        }
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        dualPaneEnabled = !dualPaneEnabled
+                                    }
+                                )
                                 if (userPrefs.showBookmarkMenu) {
                                     DropdownMenuItem(
                                         text = {
@@ -616,6 +671,44 @@ fun BrowserScreen(
                 onNavigateHome = onNavigateHome,
                 onNavigatePath = onNavigatePath
             )
+
+            // Folder Tabs Bar (+)
+            if (!selectionMode && !uiState.isSearchOpen) {
+                FolderTabsBar(
+                    tabs = tabs,
+                    activeTabId = activeTabId,
+                    volumes = uiState.volumes,
+                    onSelectTab = { selectedTab ->
+                        activeTabId = selectedTab.id
+                        if (selectedTab.path != path) {
+                            onNavigatePath(selectedTab.path)
+                        }
+                    },
+                    onAddTab = {
+                        val defaultNewPath = uiState.volumes.firstOrNull { it.isPrimary }?.path ?: rootPath
+                        val newEntry = BrowserTabEntry(nextTabId++, defaultNewPath, rootPath)
+                        tabs.add(newEntry)
+                        activeTabId = newEntry.id
+                        if (newEntry.path != path) {
+                            onNavigatePath(newEntry.path)
+                        }
+                    },
+                    onCloseTab = { closeId ->
+                        if (tabs.size <= 1) return@FolderTabsBar
+                        val closeIdx = tabs.indexOfFirst { it.id == closeId }
+                        if (closeIdx < 0) return@FolderTabsBar
+                        val wasActive = closeId == activeTabId
+                        tabs.removeAt(closeIdx)
+                        if (wasActive) {
+                            val fallback = tabs[closeIdx.coerceAtMost(tabs.lastIndex)]
+                            activeTabId = fallback.id
+                            if (fallback.path != path) {
+                                onNavigatePath(fallback.path)
+                            }
+                        }
+                    }
+                )
+            }
 
             // Optional Fluent 2 quick command chips (controlled from Settings -> Show advanced menus)
             if (userPrefs.showQuickCommandsBar && !selectionMode && !uiState.isSearchOpen) {
@@ -705,17 +798,18 @@ fun BrowserScreen(
                 }
             }
 
-            // Fluent 2 Detailed Table header when in DETAILED view
-            if (effectiveMode == ViewMode.DETAILED && items.isNotEmpty() && !uiState.isLoading) {
+            // Fluent 2 Detailed Table header when in DETAILED view (single pane)
+            if (!dualPaneEnabled && effectiveMode == ViewMode.DETAILED && items.isNotEmpty() && !uiState.isLoading) {
                 FluentDetailedTableHeader()
                 HorizontalDivider(thickness = 1.dp, color = ext.border)
             }
 
-            // Content area
+            // Content area (Primary Pane + optional Side-by-Side Secondary Pane)
+            Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxHeight()
                     .pinchToZoomViewMode(
                         currentSettings = effectiveDisplay,
                         enabled = !selectionMode && items.isNotEmpty(),
@@ -994,6 +1088,30 @@ fun BrowserScreen(
                     }
                 }
             }
+            if (dualPaneEnabled) {
+                VerticalDivider(thickness = 1.dp, color = ext.border)
+                val initialSecondary = remember(rootPath, uiState.volumes) {
+                    val dl = android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS
+                    )
+                    if (dl.isDirectory && dl.absolutePath != path) dl.absolutePath else rootPath
+                }
+                SecondaryFolderPane(
+                    primaryPath = path,
+                    primarySelectedPaths = uiState.selectedPaths,
+                    initialPath = initialSecondary,
+                    volumes = uiState.volumes,
+                    userPrefs = userPrefs,
+                    refreshTrigger = dualPaneSyncTick,
+                    onOpenFile = onOpenItem,
+                    onCopyMoveBetweenPanes = { srcPaths, destDir, isMove ->
+                        onCopyMoveTo?.invoke(srcPaths, destDir, isMove)
+                    },
+                    onCreateFolderInDir = onCreateFolderInDir,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            }
         }
 
         // Fluent 2 Floating Pill Multi-Select Dock
@@ -1167,6 +1285,19 @@ fun BrowserScreen(
                     onCompressExtended?.invoke(paths, destDir, name, fmt)
                         ?: onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
                 } else {
+                    onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
+                }
+            },
+            onConfirmWithPassword = { name, destDir, level, fmt, password ->
+                compressTargetPaths = null
+                if (fmt == ArchiveOutputFormat.SEVEN_ZIP || fmt == ArchiveOutputFormat.TAR_BZ2 || fmt == ArchiveOutputFormat.TAR_XZ) {
+                    password?.fill('\u0000')
+                    onCompressExtended?.invoke(paths, destDir, name, fmt)
+                        ?: onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
+                } else if (onCompressAdvancedWithPassword != null) {
+                    onCompressAdvancedWithPassword(paths, destDir, name, level, fmt.toTarContainer(), password)
+                } else {
+                    password?.fill('\u0000')
                     onCompressAdvanced(paths, destDir, name, level, fmt.toTarContainer())
                 }
             }

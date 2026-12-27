@@ -66,28 +66,63 @@ object ZipUtils {
         )
     }
 
+    private fun mapAesException(t: Throwable): Throwable = when (t) {
+        is AesZipCodec.PasswordRequiredException -> ArchivePasswordRequiredException(t.message ?: "Archive requires a password")
+        is AesZipCodec.WrongPasswordException -> ArchiveWrongPasswordException(t.message ?: "Incorrect archive password")
+        is AesZipCodec.UnsafeArchiveException -> FileOperationException(FileOpError.ArchiveUnsafe, t)
+        is AesZipCodec.LimitExceededException -> FileOperationException(FileOpError.ArchiveLimitExceeded, t)
+        else -> t
+    }
+
     fun listEntries(archiveFile: File): Result<List<ZipEntryItem>> {
         return runCatching {
             if (!archiveFile.exists()) throw FileOperationException(FileOpError.NotFound)
-            ZipFile(archiveFile).use { zip ->
-                val list = mutableListOf<ZipEntryItem>()
-                val entries = zip.entries()
-                while (entries.hasMoreElements()) {
-                    if (list.size >= MAX_ENTRIES) {
-                        throw FileOperationException(FileOpError.ArchiveLimitExceeded)
-                    }
-                    val e = entries.nextElement()
-                    list.add(
+            if (AesZipCodec.hasEncryptedEntries(archiveFile)) {
+                return@runCatching try {
+                    AesZipCodec.listEntries(archiveFile, MAX_ENTRIES).map { m ->
                         ZipEntryItem(
-                            name = e.name,
-                            isDirectory = e.isDirectory,
-                            size = e.size.coerceAtLeast(0L),
-                            compressedSize = e.compressedSize.coerceAtLeast(0L),
-                            lastModified = e.time.coerceAtLeast(0L)
+                            name = m.name,
+                            isDirectory = m.isDirectory,
+                            size = m.uncompressedSize,
+                            compressedSize = m.compressedSize,
+                            lastModified = m.lastModifiedMs
                         )
+                    }
+                } catch (t: Throwable) {
+                    throw mapAesException(t)
+                }
+            }
+            try {
+                ZipFile(archiveFile).use { zip ->
+                    val list = mutableListOf<ZipEntryItem>()
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        if (list.size >= MAX_ENTRIES) {
+                            throw FileOperationException(FileOpError.ArchiveLimitExceeded)
+                        }
+                        val e = entries.nextElement()
+                        list.add(
+                            ZipEntryItem(
+                                name = e.name,
+                                isDirectory = e.isDirectory,
+                                size = e.size.coerceAtLeast(0L),
+                                compressedSize = e.compressedSize.coerceAtLeast(0L),
+                                lastModified = e.time.coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                    list.sortedWith(compareBy<ZipEntryItem> { !it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                }
+            } catch (_: Throwable) {
+                AesZipCodec.listEntries(archiveFile, MAX_ENTRIES).map { m ->
+                    ZipEntryItem(
+                        name = m.name,
+                        isDirectory = m.isDirectory,
+                        size = m.uncompressedSize,
+                        compressedSize = m.compressedSize,
+                        lastModified = m.lastModifiedMs
                     )
                 }
-                list.sortedWith(compareBy<ZipEntryItem> { !it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
             }
         }
     }
@@ -252,7 +287,8 @@ object ZipUtils {
 
     /**
      * Selectively extracts specific files/folders from a ZIP archive with conflict handling,
-     * duplicate detection, Zip-Slip/ratio/depth guards, and atomic rollback on failure.
+     * duplicate detection, Zip-Slip/ratio/depth guards, WinZip AES-256 / ZipCrypto decryption,
+     * and atomic rollback on failure.
      */
     fun extractEntries(
         archiveFile: File,
@@ -261,7 +297,8 @@ object ZipUtils {
         conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
         onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {},
-        limits: ZipLimits = computeAdaptiveLimits(destinationDir)
+        limits: ZipLimits = computeAdaptiveLimits(destinationDir),
+        password: CharArray? = null
     ): Result<Int> = runCatching {
         if (!archiveFile.exists()) throw FileOperationException(FileOpError.NotFound)
         if (SafePathGuard.isRestrictedAndroidPath(destinationDir.path)) {
@@ -269,6 +306,58 @@ object ZipUtils {
         }
         if (!destinationDir.exists() && !destinationDir.mkdirs()) {
             throw FileOperationException(FileOpError.DirectoryNotAccessible)
+        }
+
+        if (AesZipCodec.hasEncryptedEntries(archiveFile)) {
+            val pwCopy = password?.copyOf()
+            return@runCatching try {
+                ActiveFileTracker.withActive(archiveFile) {
+                    AesZipCodec.extractEntries(
+                        archiveFile,
+                        selectedPaths,
+                        pwCopy,
+                        limits.maxEntries,
+                        limits.maxEntryDepth,
+                        limits.maxEntryBytes,
+                        limits.maxTotalBytes,
+                        limits.maxCompressionRatio,
+                        limits.ratioCheckMinBytes,
+                        { entryName, isDir ->
+                            val intendedOut = SafePathGuard.resolveZipEntry(destinationDir, entryName).getOrThrow()
+                            if (intendedOut.exists() && SafePathGuard.isSymlink(intendedOut)) {
+                                throw FileOperationException(FileOpError.ArchiveUnsafe)
+                            }
+                            if (isDir) {
+                                intendedOut
+                            } else if (intendedOut.exists()) {
+                                when (conflictAction) {
+                                    ConflictAction.SKIP -> null
+                                    ConflictAction.KEEP_BOTH -> FileConflictResolver.uniqueSibling(intendedOut)
+                                    ConflictAction.OVERWRITE -> intendedOut
+                                }
+                            } else {
+                                intendedOut
+                            }
+                        },
+                        { count, bytes, total, curName ->
+                            onProgress(
+                                ZipProgressState(
+                                    completedItems = count,
+                                    totalItems = 0,
+                                    bytesProcessed = bytes,
+                                    totalBytes = total,
+                                    currentName = curName
+                                )
+                            )
+                        },
+                        { checkActive() }
+                    )
+                }
+            } catch (t: Throwable) {
+                throw mapAesException(t)
+            } finally {
+                pwCopy?.fill('\u0000')
+            }
         }
 
         val normSelected = selectedPaths.map { it.replace('\\', '/').trim('/') }.filter { it.isNotEmpty() }
@@ -429,9 +518,31 @@ object ZipUtils {
         entryName: String,
         targetTempFile: File,
         checkActive: () -> Unit = {},
-        limits: ZipLimits = computeAdaptiveLimits(targetTempFile.parentFile ?: targetTempFile)
+        limits: ZipLimits = computeAdaptiveLimits(targetTempFile.parentFile ?: targetTempFile),
+        password: CharArray? = null
     ): Result<File> = runCatching {
         if (!archiveFile.exists()) throw FileOperationException(FileOpError.NotFound)
+        if (AesZipCodec.hasEncryptedEntries(archiveFile)) {
+            val pwCopy = password?.copyOf()
+            return@runCatching try {
+                ActiveFileTracker.withActive(archiveFile) {
+                    AesZipCodec.extractSingleEntry(
+                        archiveFile,
+                        entryName,
+                        targetTempFile,
+                        pwCopy,
+                        limits.maxEntries,
+                        limits.maxEntryBytes,
+                        limits.maxCompressionRatio,
+                        limits.ratioCheckMinBytes
+                    ) { checkActive() }
+                }
+            } catch (t: Throwable) {
+                throw mapAesException(t)
+            } finally {
+                pwCopy?.fill('\u0000')
+            }
+        }
         val normTarget = entryName.replace('\\', '/').trim('/')
         val buffer = ByteArray(BUFFER_SIZE)
         val parent = targetTempFile.parentFile
@@ -551,6 +662,7 @@ object ZipUtils {
     /**
      * Atomically compresses the selected files/directories into a ZIP file, guarding against
      * restricted paths, symlink loops, self-inclusion, and insufficient disk space.
+     * When [password] is non-empty, writes a WinZip AE-2 (AES-256 + HMAC-SHA1-80) encrypted ZIP.
      */
     fun compress(
         sources: List<File>,
@@ -558,88 +670,127 @@ object ZipUtils {
         onProgress: (compressedCount: Int, currentName: String) -> Unit = { _, _ -> },
         checkActive: () -> Unit = {},
         compressionLevel: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
-        onByteProgress: (ZipProgressState) -> Unit = {}
+        onByteProgress: (ZipProgressState) -> Unit = {},
+        password: CharArray? = null
     ): Result<File> {
-        return runCatching {
-            val parent = outputZip.parentFile
-                ?: throw FileOperationException(FileOpError.InvalidName)
-            if (SafePathGuard.isRestrictedAndroidPath(outputZip.path)) {
-                throw FileOperationException(FileOpError.RestrictedPath)
-            }
-            if (!parent.exists() && !parent.mkdirs()) {
-                throw FileOperationException(FileOpError.DirectoryNotAccessible)
-            }
-            if (!SafePathGuard.isValidEntryName(outputZip.name)) {
-                throw FileOperationException(FileOpError.InvalidName)
-            }
-
-            val estimatedBytes = sources.sumOf { AtomicFileOps.computeRequiredBytes(it) }
-            val spaceFactor = if (compressionLevel == ZipCompressionLevel.STORE) estimatedBytes else estimatedBytes / 2L
-            AtomicFileOps.checkFreeSpace(parent, spaceFactor.coerceAtLeast(1024L))
-
-            val outputCanonical = runCatching { outputZip.canonicalPath }.getOrDefault(outputZip.absolutePath)
-            val tempZip = File(parent, "${outputZip.name}.todfiles.tmp")
-            val tempCanonical = runCatching { tempZip.canonicalPath }.getOrDefault(tempZip.absolutePath)
-            val buffer = ByteArray(BUFFER_SIZE)
-            val visitedDirs = mutableSetOf<String>()
-            var count = 0
-            var bytesProcessed = 0L
-
-            try {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip), BUFFER_SIZE)).use { zos ->
-                    zos.setLevel(compressionLevel.deflateLevel)
-                    fun addEntry(file: File, basePrefix: String) {
-                        checkActive()
-                        if (SafePathGuard.isRestrictedAndroidPath(file.path)) return
-                        val fileCanonical = runCatching { file.canonicalPath }.getOrNull() ?: return
-                        if (fileCanonical == outputCanonical || fileCanonical == tempCanonical) return
-
-                        val entryPath = if (basePrefix.isEmpty()) file.name else "$basePrefix/${file.name}"
-                        if (file.isDirectory) {
-                            if (SafePathGuard.isSymlink(file)) return
-                            if (!visitedDirs.add(fileCanonical)) return
-                            val children = file.listFiles().orEmpty()
-                            if (children.isEmpty()) {
-                                zos.putNextEntry(ZipEntry("$entryPath/"))
-                                zos.closeEntry()
-                            } else {
-                                children.forEach { child -> addEntry(child, entryPath) }
-                            }
-                        } else if (file.isFile) {
-                            val entry = ZipEntry(entryPath).apply { time = file.lastModified() }
-                            zos.putNextEntry(entry)
-                            BufferedInputStream(FileInputStream(file), BUFFER_SIZE).use { input ->
-                                var read: Int
-                                while (input.read(buffer).also { read = it } != -1) {
-                                    checkActive()
-                                    zos.write(buffer, 0, read)
-                                    bytesProcessed += read
-                                }
-                            }
-                            zos.closeEntry()
-                            count++
-                            onProgress(count, entryPath)
-                            onByteProgress(
-                                ZipProgressState(
-                                    completedItems = count,
-                                    totalItems = 0,
-                                    bytesProcessed = bytesProcessed,
-                                    totalBytes = estimatedBytes,
-                                    currentName = entryPath
-                                )
-                            )
-                        }
-                    }
-
-                    sources.forEach { src -> addEntry(src, "") }
+        val pwCopy = password?.takeIf { it.isNotEmpty() }?.copyOf()
+        return try {
+            runCatching {
+                val parent = outputZip.parentFile
+                    ?: throw FileOperationException(FileOpError.InvalidName)
+                if (SafePathGuard.isRestrictedAndroidPath(outputZip.path)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
                 }
-                checkActive()
-                AtomicFileOps.replaceAtomically(tempZip, outputZip)
-                outputZip
-            } catch (t: Throwable) {
-                AtomicFileOps.deleteQuietly(tempZip)
-                throw t
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                }
+                if (!SafePathGuard.isValidEntryName(outputZip.name)) {
+                    throw FileOperationException(FileOpError.InvalidName)
+                }
+
+                val estimatedBytes = sources.sumOf { AtomicFileOps.computeRequiredBytes(it) }
+                val spaceFactor = if (compressionLevel == ZipCompressionLevel.STORE) estimatedBytes else estimatedBytes / 2L
+                AtomicFileOps.checkFreeSpace(parent, spaceFactor.coerceAtLeast(1024L))
+
+                val outputCanonical = runCatching { outputZip.canonicalPath }.getOrDefault(outputZip.absolutePath)
+                val tempZip = File(parent, "${outputZip.name}.todfiles.tmp")
+
+                if (pwCopy != null) {
+                    try {
+                        AesZipCodec.writeAes256Zip(
+                            sources,
+                            tempZip,
+                            outputCanonical,
+                            pwCopy,
+                            compressionLevel.deflateLevel,
+                            estimatedBytes,
+                            { completed, bytes, total, curName ->
+                                onProgress(completed, curName)
+                                onByteProgress(
+                                    ZipProgressState(
+                                        completedItems = completed,
+                                        totalItems = 0,
+                                        bytesProcessed = bytes,
+                                        totalBytes = total,
+                                        currentName = curName
+                                    )
+                                )
+                            },
+                            { checkActive() }
+                        )
+                        checkActive()
+                        AtomicFileOps.replaceAtomically(tempZip, outputZip)
+                        return@runCatching outputZip
+                    } catch (t: Throwable) {
+                        AtomicFileOps.deleteQuietly(tempZip)
+                        throw mapAesException(t)
+                    }
+                }
+
+                val tempCanonical = runCatching { tempZip.canonicalPath }.getOrDefault(tempZip.absolutePath)
+                val buffer = ByteArray(BUFFER_SIZE)
+                val visitedDirs = mutableSetOf<String>()
+                var count = 0
+                var bytesProcessed = 0L
+
+                try {
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip), BUFFER_SIZE)).use { zos ->
+                        zos.setLevel(compressionLevel.deflateLevel)
+                        fun addEntry(file: File, basePrefix: String) {
+                            checkActive()
+                            if (SafePathGuard.isRestrictedAndroidPath(file.path)) return
+                            val fileCanonical = runCatching { file.canonicalPath }.getOrNull() ?: return
+                            if (fileCanonical == outputCanonical || fileCanonical == tempCanonical) return
+
+                            val entryPath = if (basePrefix.isEmpty()) file.name else "$basePrefix/${file.name}"
+                            if (file.isDirectory) {
+                                if (SafePathGuard.isSymlink(file)) return
+                                if (!visitedDirs.add(fileCanonical)) return
+                                val children = file.listFiles().orEmpty()
+                                if (children.isEmpty()) {
+                                    zos.putNextEntry(ZipEntry("$entryPath/"))
+                                    zos.closeEntry()
+                                } else {
+                                    children.forEach { child -> addEntry(child, entryPath) }
+                                }
+                            } else if (file.isFile) {
+                                val entry = ZipEntry(entryPath).apply { time = file.lastModified() }
+                                zos.putNextEntry(entry)
+                                BufferedInputStream(FileInputStream(file), BUFFER_SIZE).use { input ->
+                                    var read: Int
+                                    while (input.read(buffer).also { read = it } != -1) {
+                                        checkActive()
+                                        zos.write(buffer, 0, read)
+                                        bytesProcessed += read
+                                    }
+                                }
+                                zos.closeEntry()
+                                count++
+                                onProgress(count, entryPath)
+                                onByteProgress(
+                                    ZipProgressState(
+                                        completedItems = count,
+                                        totalItems = 0,
+                                        bytesProcessed = bytesProcessed,
+                                        totalBytes = estimatedBytes,
+                                        currentName = entryPath
+                                    )
+                                )
+                            }
+                        }
+
+                        sources.forEach { src -> addEntry(src, "") }
+                    }
+                    checkActive()
+                    AtomicFileOps.replaceAtomically(tempZip, outputZip)
+                    outputZip
+                } catch (t: Throwable) {
+                    AtomicFileOps.deleteQuietly(tempZip)
+                    throw t
+                }
             }
+        } finally {
+            pwCopy?.fill('\u0000')
         }
     }
 }

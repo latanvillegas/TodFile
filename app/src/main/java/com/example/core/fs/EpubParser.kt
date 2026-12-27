@@ -319,6 +319,9 @@ object OfficePreviewHelper {
     suspend fun extractTextPreview(file: File): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val ext = file.extension.lowercase()
+            if (ext == "rtf") {
+                return@runCatching extractRtfPlainText(file)
+            }
             ZipFile(file).use { zip ->
                 val sb = StringBuilder()
                 when (ext) {
@@ -353,11 +356,124 @@ object OfficePreviewHelper {
                             zip.getInputStream(sheet).use { appendXmlText(it, sb, setOf("row", "c")) }
                         }
                     }
+                    "odt", "ods", "odp" -> {
+                        val contentEntry = zip.getEntry("content.xml") ?: error("Invalid OpenDocument file")
+                        zip.getInputStream(contentEntry).use {
+                            appendXmlText(it, sb, setOf("p", "h", "table-row", "list-item", "line-break"))
+                        }
+                    }
                     else -> error("Unsupported Office format")
                 }
                 sb.toString().trim().take(MAX_PREVIEW_CHARS)
             }
         }
+    }
+
+    private fun extractRtfPlainText(file: File): String {
+        val maxBytes = 4 * 1024 * 1024
+        val bytes = file.inputStream().use { input ->
+            val bos = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (total < maxBytes) {
+                val r = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (r <= 0) break
+                bos.write(buf, 0, r)
+                total += r
+            }
+            bos.toByteArray()
+        }
+        val raw = String(bytes, Charsets.ISO_8859_1)
+        val out = StringBuilder()
+        val ignoredGroups = setOf("fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer")
+        var depth = 0
+        var skipDepth = -1
+        var i = 0
+        val len = raw.length
+        while (i < len && out.length < MAX_PREVIEW_CHARS) {
+            val c = raw[i]
+            when (c) {
+                '{' -> {
+                    depth++
+                    if (skipDepth < 0 && i + 2 < len && raw[i + 1] == '\\') {
+                        var j = i + 2
+                        if (j < len && raw[j] == '*') {
+                            skipDepth = depth
+                        } else {
+                            val kwStart = j
+                            while (j < len && raw[j].isLetter()) j++
+                            val kw = raw.substring(kwStart, j).lowercase()
+                            if (kw in ignoredGroups) skipDepth = depth
+                        }
+                    }
+                    i++
+                }
+                '}' -> {
+                    if (depth == skipDepth) skipDepth = -1
+                    depth = (depth - 1).coerceAtLeast(0)
+                    i++
+                }
+                '\\' -> {
+                    i++
+                    if (i >= len) break
+                    val next = raw[i]
+                    if (next == '\\' || next == '{' || next == '}') {
+                        if (skipDepth < 0) out.append(next)
+                        i++
+                    } else if (next == '\'') {
+                        if (i + 2 < len) {
+                            val hex = raw.substring(i + 1, i + 3)
+                            val b = hex.toIntOrNull(16)
+                            if (b != null && skipDepth < 0) out.append(b.toChar())
+                            i += 3
+                        } else {
+                            i++
+                        }
+                    } else if (next == '~') {
+                        if (skipDepth < 0) out.append(' ')
+                        i++
+                    } else if (next == '\n' || next == '\r') {
+                        if (skipDepth < 0) out.append('\n')
+                        i++
+                    } else if (next.isLetter()) {
+                        val start = i
+                        while (i < len && raw[i].isLetter()) i++
+                        val word = raw.substring(start, i)
+                        var sign = 1
+                        if (i < len && raw[i] == '-') {
+                            sign = -1
+                            i++
+                        }
+                        val numStart = i
+                        while (i < len && raw[i].isDigit()) i++
+                        val numStr = raw.substring(numStart, i)
+                        if (i < len && raw[i] == ' ') i++
+                        if (skipDepth < 0) {
+                            when (word) {
+                                "par", "line", "row", "sect", "page" -> out.append('\n')
+                                "tab", "cell" -> out.append('\t')
+                                "u" -> {
+                                    val code = numStr.toIntOrNull()?.times(sign)
+                                    if (code != null) {
+                                        val ch = if (code < 0) (code + 65536) else code
+                                        out.append(ch.toChar())
+                                        if (i < len && raw[i] == '?') i++
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        i++
+                    }
+                }
+                '\r', '\n' -> i++
+                else -> {
+                    if (skipDepth < 0) out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString().replace(Regex("\n{3,}"), "\n\n").trim().take(MAX_PREVIEW_CHARS)
     }
 
     private fun appendXmlText(stream: InputStream, out: StringBuilder, breakTags: Set<String>) {
@@ -402,5 +518,130 @@ object OfficePreviewHelper {
             if (r > 0) readCount += r
             return r
         }
+    }
+}
+
+/**
+ * Offline .cbz comic page extractor with Zip-Slip protection, natural numeric page ordering
+ * (e.g., page_2.jpg before page_10.jpg), bounded cache footprint, and session eviction.
+ */
+object ComicArchiveHelper {
+    private val PAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif")
+    private const val MAX_COMIC_PAGES = 600
+    private const val MAX_PAGE_BYTES = 24L * 1024L * 1024L
+    private const val MAX_TOTAL_COMIC_BYTES = 512L * 1024L * 1024L
+
+    suspend fun extractComicPages(cbzFile: File, cacheBaseDir: File): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(cbzFile.exists() && cbzFile.isFile) { "CBZ file not found" }
+            val cbzRoot = File(cacheBaseDir, "cbz_view").apply { mkdirs() }
+            // Keep at most 2 recent comic sessions in cache
+            cbzRoot.listFiles()
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(1)
+                ?.forEach { AtomicFileOps.deleteQuietly(it) }
+
+            val sessionKey = "${cbzFile.absolutePath.hashCode().toUInt()}_${cbzFile.lastModified()}_${cbzFile.length()}"
+            val sessionDir = File(cbzRoot, sessionKey)
+            if (sessionDir.isDirectory) {
+                val cachedPages = sessionDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.sortedBy { it.name }
+                    ?.map { it.absolutePath }
+                    .orEmpty()
+                if (cachedPages.isNotEmpty()) {
+                    sessionDir.setLastModified(System.currentTimeMillis())
+                    return@runCatching cachedPages
+                }
+            }
+            sessionDir.mkdirs()
+
+            ZipFile(cbzFile).use { zip ->
+                val imageEntries = mutableListOf<java.util.zip.ZipEntry>()
+                val en = zip.entries()
+                var scanned = 0
+                while (en.hasMoreElements() && scanned < 4000) {
+                    val e = en.nextElement()
+                    scanned++
+                    if (e.isDirectory) continue
+                    val norm = e.name.replace('\\', '/')
+                    val leaf = norm.substringAfterLast('/')
+                    if (leaf.startsWith(".") || norm.startsWith("__MACOSX/")) continue
+                    val ext = leaf.substringAfterLast('.', "").lowercase()
+                    if (ext in PAGE_EXTS) {
+                        imageEntries.add(e)
+                    }
+                }
+                if (imageEntries.isEmpty()) error("No image pages found in CBZ")
+                val sorted = imageEntries.sortedWith { a, b -> compareNatural(a.name, b.name) }
+                    .take(MAX_COMIC_PAGES)
+
+                val outPaths = ArrayList<String>(sorted.size)
+                val buf = ByteArray(32 * 1024)
+                var totalWritten = 0L
+
+                sorted.forEachIndexed { idx, entry ->
+                    val ext = entry.name.substringAfterLast('.', "jpg").lowercase()
+                    val safeOut = File(sessionDir, String.format(java.util.Locale.US, "page_%04d.%s", idx + 1, ext))
+                    var pageWritten = 0L
+                    zip.getInputStream(entry).use { input ->
+                        java.io.BufferedOutputStream(java.io.FileOutputStream(safeOut), 32 * 1024).use { out ->
+                            var r: Int
+                            while (input.read(buf).also { r = it } != -1) {
+                                pageWritten += r
+                                totalWritten += r
+                                if (pageWritten > MAX_PAGE_BYTES || totalWritten > MAX_TOTAL_COMIC_BYTES) {
+                                    throw FileOperationException(FileOpError.ArchiveLimitExceeded)
+                                }
+                                out.write(buf, 0, r)
+                            }
+                            out.flush()
+                        }
+                    }
+                    if (safeOut.length() > 0L) {
+                        outPaths.add(safeOut.absolutePath)
+                    }
+                }
+                if (outPaths.isEmpty()) error("Unable to decode CBZ pages")
+                outPaths
+            }
+        }
+    }
+
+    private fun compareNatural(a: String, b: String): Int {
+        var ia = 0
+        var ib = 0
+        val na = a.length
+        val nb = b.length
+        while (ia < na && ib < nb) {
+            val ca = a[ia]
+            val cb = b[ib]
+            if (ca.isDigit() && cb.isDigit()) {
+                var za = ia
+                while (za < na && a[za] == '0') za++
+                var zb = ib
+                while (zb < nb && b[zb] == '0') zb++
+                var ea = za
+                while (ea < na && a[ea].isDigit()) ea++
+                var eb = zb
+                while (eb < nb && b[eb].isDigit()) eb++
+                val lenDiff = (ea - za) - (eb - zb)
+                if (lenDiff != 0) return lenDiff
+                for (k in 0 until (ea - za)) {
+                    val d = a[za + k].compareTo(b[zb + k])
+                    if (d != 0) return d
+                }
+                val rawLenDiff = (ea - ia) - (eb - ib)
+                if (rawLenDiff != 0) return rawLenDiff
+                ia = ea
+                ib = eb
+            } else {
+                val d = ca.lowercaseChar().compareTo(cb.lowercaseChar())
+                if (d != 0) return d
+                ia++
+                ib++
+            }
+        }
+        return na - nb
     }
 }

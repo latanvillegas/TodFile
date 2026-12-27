@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -37,8 +39,12 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -55,12 +61,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.fs.ActiveFileTracker
 import com.example.ui.theme.LocalTodFilesColors
+import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -89,12 +99,17 @@ import kotlin.coroutines.coroutineContext
 private const val PDF_MAX_RENDER_DIM_STANDARD = 2048
 private const val PDF_MAX_RENDER_DIM_LOW_RAM = 1536
 
+private enum class PdfReadingFilter {
+    ORIGINAL,
+    NIGHT,
+    SEPIA
+}
+
 /**
  * Native offline PDF viewer backed by android.graphics.pdf.PdfRenderer (zero external deps).
- * - Supports local file paths and content:// URIs safely via ParcelFileDescriptor.
- * - Serializes PdfRenderer access with a Mutex (single open Page at a time).
- * - Renders pages on demand into a bounded LRU cache with cancellation.
- * - Handles password-protected, corrupted, empty, and oversized pages gracefully.
+ * - Supports 1-finger horizontal page swipe via HorizontalPager + pinch-zoom/pan + double-tap zoom.
+ * - Includes Reading Mode filter (Original / Night Inverted / Warm Sepia) and direct Share action.
+ * - Serializes PdfRenderer access with a Mutex (single open Page at a time) into a bounded LRU cache.
  */
 @Composable
 fun PdfViewerScreen(
@@ -105,10 +120,12 @@ fun PdfViewerScreen(
     initialPage: Int = 0,
     bookmarks: List<Int> = emptyList(),
     onSavePage: (Int) -> Unit = {},
-    onToggleBookmark: (Int) -> Unit = {}
+    onToggleBookmark: (Int) -> Unit = {},
+    onShare: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
     val ext = LocalTodFilesColors.current
     val isContentUri = path.startsWith("content://")
     val displayName = remember(path) {
@@ -121,7 +138,8 @@ fun PdfViewerScreen(
 
     var pageCount by remember(path) { mutableIntStateOf(0) }
     var currentPage by rememberSaveable(path) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
-    var pageBitmap by remember(path, currentPage) { mutableStateOf<Bitmap?>(null) }
+    var readingFilterOrdinal by rememberSaveable { mutableIntStateOf(0) }
+    val readingFilter = PdfReadingFilter.entries.getOrElse(readingFilterOrdinal) { PdfReadingFilter.ORIGINAL }
     var isOpening by remember(path) { mutableStateOf(true) }
     var errorResId by remember(path) { mutableStateOf<Int?>(null) }
     var showJumpDialog by remember { mutableStateOf(false) }
@@ -129,10 +147,21 @@ fun PdfViewerScreen(
     var showSearchDialog by remember { mutableStateOf(false) }
     var searchResults by remember(path) { mutableStateOf<List<Int>>(emptyList()) }
     var searchMessage by remember(path) { mutableStateOf<String?>(null) }
+    var chromeVisible by remember { mutableStateOf(true) }
+    var isCurrentPageZoomed by remember { mutableStateOf(false) }
 
-    var scale by remember(path, currentPage) { mutableFloatStateOf(1f) }
-    var offsetX by remember(path, currentPage) { mutableFloatStateOf(0f) }
-    var offsetY by remember(path, currentPage) { mutableFloatStateOf(0f) }
+    val pagerState = rememberPagerState(
+        initialPage = currentPage.coerceAtLeast(0),
+        pageCount = { pageCount.coerceAtLeast(1) }
+    )
+
+    LaunchedEffect(pagerState.currentPage, pageCount) {
+        if (pageCount > 0 && pagerState.currentPage in 0 until pageCount) {
+            currentPage = pagerState.currentPage
+            isCurrentPageZoomed = false
+            onSavePage(pagerState.currentPage)
+        }
+    }
 
     val isLowRam = remember(context) {
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
@@ -157,6 +186,32 @@ fun PdfViewerScreen(
     }
     var rendererHolder by remember(path) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
 
+    val activeColorFilter = remember(readingFilter) {
+        when (readingFilter) {
+            PdfReadingFilter.ORIGINAL -> null
+            PdfReadingFilter.NIGHT -> ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        -0.88f, 0f, 0f, 0f, 232f,
+                        0f, -0.88f, 0f, 0f, 232f,
+                        0f, 0f, -0.86f, 0f, 228f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            PdfReadingFilter.SEPIA -> ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        0.96f, 0f, 0f, 0f, 0f,
+                        0f, 0.90f, 0f, 0f, 0f,
+                        0f, 0f, 0.76f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+    }
+
     DisposableEffect(path) {
         val activeKey = if (!isContentUri) ActiveFileTracker.acquire(path) else null
         onDispose {
@@ -166,7 +221,6 @@ fun PdfViewerScreen(
             pageCache.evictAll()
             thumbCache.evictAll()
             if (holder != null) {
-                // Serialize native close against any in-flight render on IO without blocking UI thread.
                 CoroutineScope(Dispatchers.IO).launch {
                     renderMutex.withLock {
                         runCatching { holder.second.close() }
@@ -207,8 +261,10 @@ fun PdfViewerScreen(
             if (count <= 0) {
                 errorResId = R.string.pdf_empty_error
             } else {
+                val clamped = currentPage.coerceIn(0, count - 1)
                 pageCount = count
-                currentPage = currentPage.coerceIn(0, count - 1)
+                currentPage = clamped
+                pagerState.scrollToPage(clamped)
             }
         }.onFailure { err ->
             errorResId = when (err) {
@@ -219,51 +275,18 @@ fun PdfViewerScreen(
         isOpening = false
     }
 
-    LaunchedEffect(rendererHolder, currentPage, pageCount) {
-        val holder = rendererHolder ?: return@LaunchedEffect
-        if (pageCount <= 0 || currentPage !in 0 until pageCount) return@LaunchedEffect
-        onSavePage(currentPage)
-        pageCache.get(currentPage)?.let {
-            pageBitmap = it
-            return@LaunchedEffect
-        }
-        pageBitmap = null
-        val rendered = withContext(Dispatchers.IO) {
-            renderMutex.withLock {
-                coroutineContext.ensureActive()
-                try {
-                    holder.second.openPage(currentPage).use { page ->
-                        val ratio = page.width.toFloat() / page.height.coerceAtLeast(1).toFloat()
-                        val targetW: Int
-                        val targetH: Int
-                        if (page.width >= page.height) {
-                            targetW = (page.width * 2).coerceIn(720, maxRenderDim)
-                            targetH = (targetW / ratio).toInt().coerceAtLeast(1)
-                        } else {
-                            targetH = (page.height * 2).coerceIn(960, maxRenderDim)
-                            targetW = (targetH * ratio).toInt().coerceAtLeast(1)
-                        }
-                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(AndroidColor.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bmp
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-        }
-        if (rendered != null) {
-            pageCache.put(currentPage, rendered)
-            pageBitmap = rendered
-        } else {
-            errorResId = R.string.pdf_corrupted_error
-        }
+    val backdrop = when (readingFilter) {
+        PdfReadingFilter.NIGHT -> Color(0xFF0E0E10)
+        PdfReadingFilter.SEPIA -> Color(0xFF2B241B)
+        PdfReadingFilter.ORIGINAL -> if (ext.isAmoledDark) Color.Black else MaterialTheme.colorScheme.background
     }
 
-    val backdrop = if (ext.isAmoledDark) Color.Black else MaterialTheme.colorScheme.background
+    fun jumpToPage(targetIdx: Int) {
+        if (pageCount <= 0) return
+        val safe = targetIdx.coerceIn(0, pageCount - 1)
+        currentPage = safe
+        scope.launch { pagerState.scrollToPage(safe) }
+    }
 
     Box(modifier = modifier.fillMaxSize().background(backdrop)) {
         when {
@@ -284,204 +307,353 @@ fun PdfViewerScreen(
                     Text(stringResource(R.string.action_open_with))
                 }
             }
-            pageBitmap != null -> {
-                Image(
-                    bitmap = pageBitmap!!.asImageBitmap(),
-                    contentDescription = stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(vertical = 68.dp, horizontal = 8.dp)
-                        .pointerInput(path, currentPage) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    if (scale > 1.2f) {
-                                        scale = 1f; offsetX = 0f; offsetY = 0f
-                                    } else {
-                                        scale = 2.5f
-                                    }
-                                }
-                            )
+            pageCount > 0 && rendererHolder != null -> {
+                val holder = rendererHolder!!
+                HorizontalPager(
+                    state = pagerState,
+                    key = { it },
+                    userScrollEnabled = pageCount > 1 && !isCurrentPageZoomed,
+                    beyondViewportPageCount = if (isLowRam) 0 else 1,
+                    modifier = Modifier.fillMaxSize()
+                ) { pageIdx ->
+                    var pageBmp by remember(holder, pageIdx) { mutableStateOf(pageCache.get(pageIdx)) }
+                    var pageScale by remember(path, pageIdx) { mutableFloatStateOf(1f) }
+                    var pageOffsetX by remember(path, pageIdx) { mutableFloatStateOf(0f) }
+                    var pageOffsetY by remember(path, pageIdx) { mutableFloatStateOf(0f) }
+
+                    LaunchedEffect(pagerState.currentPage) {
+                        if (pagerState.currentPage != pageIdx && pageScale != 1f) {
+                            pageScale = 1f
+                            pageOffsetX = 0f
+                            pageOffsetY = 0f
                         }
-                        .pointerInput(path, currentPage) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val next = (scale * zoom).coerceIn(1f, 5f)
-                                scale = next
-                                if (next > 1f) {
-                                    offsetX += pan.x
-                                    offsetY += pan.y
-                                } else {
-                                    offsetX = 0f; offsetY = 0f
+                    }
+
+                    LaunchedEffect(holder, pageIdx) {
+                        if (pageBmp != null) return@LaunchedEffect
+                        val rendered = withContext(Dispatchers.IO) {
+                            renderMutex.withLock {
+                                coroutineContext.ensureActive()
+                                pageCache.get(pageIdx)?.let { return@withLock it }
+                                try {
+                                    holder.second.openPage(pageIdx).use { page ->
+                                        val ratio = page.width.toFloat() / page.height.coerceAtLeast(1).toFloat()
+                                        val targetW: Int
+                                        val targetH: Int
+                                        if (page.width >= page.height) {
+                                            targetW = (page.width * 2).coerceIn(720, maxRenderDim)
+                                            targetH = (targetW / ratio).toInt().coerceAtLeast(1)
+                                        } else {
+                                            targetH = (page.height * 2).coerceIn(960, maxRenderDim)
+                                            targetW = (targetH * ratio).toInt().coerceAtLeast(1)
+                                        }
+                                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                        bmp.eraseColor(AndroidColor.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        bmp
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
                                 }
                             }
                         }
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offsetX,
-                            translationY = offsetY
-                        )
-                )
+                        if (rendered != null) {
+                            pageCache.put(pageIdx, rendered)
+                            pageBmp = rendered
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (pageBmp != null) {
+                            val zoomGestureModifier = if (pageScale > 1.02f) {
+                                Modifier.pointerInput(path, pageIdx, true) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        val next = (pageScale * zoom).coerceIn(1f, 5f)
+                                        pageScale = next
+                                        if (pageIdx == pagerState.currentPage) {
+                                            isCurrentPageZoomed = next > 1.02f
+                                        }
+                                        if (next > 1.02f) {
+                                            pageOffsetX += pan.x
+                                            pageOffsetY += pan.y
+                                        } else {
+                                            pageOffsetX = 0f
+                                            pageOffsetY = 0f
+                                        }
+                                    }
+                                }
+                            } else {
+                                // When unzoomed, only intercept 2-finger pinch so 1-finger swipe turns pages cleanly!
+                                Modifier.pointerInput(path, pageIdx, false) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            if (event.changes.count { it.pressed } >= 2) {
+                                                var prevDist = 0f
+                                                while (true) {
+                                                    val ev = awaitPointerEvent()
+                                                    val pressed = ev.changes.filter { it.pressed }
+                                                    if (pressed.size < 2) break
+                                                    val dx = pressed[0].position.x - pressed[1].position.x
+                                                    val dy = pressed[0].position.y - pressed[1].position.y
+                                                    val dist = kotlin.math.hypot(dx, dy)
+                                                    if (prevDist > 0f && dist > 0f) {
+                                                        val zoom = dist / prevDist
+                                                        val next = (pageScale * zoom).coerceIn(1f, 5f)
+                                                        pageScale = next
+                                                        if (pageIdx == pagerState.currentPage) {
+                                                            isCurrentPageZoomed = next > 1.02f
+                                                        }
+                                                    }
+                                                    prevDist = dist
+                                                    pressed.forEach { it.consume() }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Image(
+                                bitmap = pageBmp!!.asImageBitmap(),
+                                contentDescription = stringResource(R.string.pdf_page_indicator, pageIdx + 1, pageCount),
+                                contentScale = ContentScale.Fit,
+                                colorFilter = activeColorFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(
+                                        vertical = if (chromeVisible) 68.dp else 8.dp,
+                                        horizontal = 8.dp
+                                    )
+                                    .pointerInput(path, pageIdx) {
+                                        detectTapGestures(
+                                            onTap = { chromeVisible = !chromeVisible },
+                                            onDoubleTap = {
+                                                if (pageScale > 1.2f) {
+                                                    pageScale = 1f
+                                                    pageOffsetX = 0f
+                                                    pageOffsetY = 0f
+                                                    if (pageIdx == pagerState.currentPage) isCurrentPageZoomed = false
+                                                } else {
+                                                    pageScale = 2.4f
+                                                    if (pageIdx == pagerState.currentPage) isCurrentPageZoomed = true
+                                                }
+                                            }
+                                        )
+                                    }
+                                    .then(zoomGestureModifier)
+                                    .graphicsLayer(
+                                        scaleX = pageScale,
+                                        scaleY = pageScale,
+                                        translationX = pageOffsetX,
+                                        translationY = pageOffsetY
+                                    )
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
             }
             else -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
         }
 
-        // Top floating pill bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .clip(TodFilesRadius.Pill)
-                .background(Color.Black.copy(alpha = 0.78f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .align(Alignment.TopCenter)
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (pageCount > 0) {
-                    Text(
-                        stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount),
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
-            if (pageCount > 0 && errorResId == null) {
-                val isMarked = currentPage in bookmarks
-                IconButton(onClick = { onToggleBookmark(currentPage) }) {
-                    Icon(
-                        imageVector = if (isMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        contentDescription = stringResource(R.string.reader_bookmark_toggle),
-                        tint = if (isMarked) com.example.ui.theme.TodFilesColors.FolderAmber else Color.White
-                    )
-                }
-                IconButton(onClick = { showThumbs = !showThumbs }) {
-                    Icon(
-                        imageVector = Icons.Filled.GridView,
-                        contentDescription = stringResource(R.string.pdf_thumbnails_toggle),
-                        tint = if (showThumbs) com.example.ui.theme.TodFilesColors.SettingsTeal else Color.White
-                    )
-                }
-                IconButton(onClick = { showSearchDialog = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.action_search),
-                        tint = Color.White
-                    )
-                }
-            }
-            IconButton(onClick = { onOpenExternal(path) }) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
-            }
-        }
-
-        if (showThumbs && pageCount > 1 && errorResId == null) {
-            val holder = rendererHolder
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 78.dp)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.84f))
-            ) {
-                items((0 until pageCount).toList(), key = { it }) { pageIdx ->
-                    var thumb by remember(holder, pageIdx) { mutableStateOf(thumbCache.get(pageIdx)) }
-                    LaunchedEffect(holder, pageIdx) {
-                        if (thumb == null && holder != null) {
-                            val bmp = withContext(Dispatchers.IO) {
-                                renderMutex.withLock {
-                                    runCatching {
-                                        holder.second.openPage(pageIdx).use { p ->
-                                            val w = 96
-                                            val h = ((p.height.toFloat() / p.width.coerceAtLeast(1)) * w).toInt().coerceIn(64, 150)
-                                            Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { out ->
-                                                out.eraseColor(AndroidColor.WHITE)
-                                                p.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                            }
-                                        }
-                                    }.getOrNull()
-                                }
-                            }
-                            if (bmp != null) {
-                                thumbCache.put(pageIdx, bmp)
-                                thumb = bmp
-                            }
-                        }
-                    }
-                    val selected = pageIdx == currentPage
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) com.example.ui.theme.TodFilesColors.SettingsTeal else Color.White.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                            .clickable { currentPage = pageIdx }
-                            .padding(3.dp)
-                    ) {
-                        if (thumb != null) {
-                            Image(
-                                bitmap = thumb!!.asImageBitmap(),
-                                contentDescription = "${pageIdx + 1}",
-                                modifier = Modifier.width(52.dp).height(70.dp),
-                                contentScale = ContentScale.Fit
-                            )
-                        } else {
-                            Box(modifier = Modifier.width(52.dp).height(70.dp).background(Color.DarkGray))
-                        }
-                        Text(
-                            text = if (pageIdx in bookmarks) "★ ${pageIdx + 1}" else "${pageIdx + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-        }
-
-        if (pageCount > 1 && errorResId == null) {
+        if (chromeVisible) {
+            // Top floating pill bar
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 20.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .clip(TodFilesRadius.Pill)
                     .background(Color.Black.copy(alpha = 0.78f))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .align(Alignment.TopCenter)
             ) {
-                IconButton(enabled = currentPage > 0, onClick = { currentPage-- }) {
-                    Icon(
-                        Icons.Filled.ChevronLeft,
-                        contentDescription = stringResource(R.string.cd_previous),
-                        tint = if (currentPage > 0) Color.White else Color.Gray
-                    )
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
                 }
-                Text(
-                    text = "${currentPage + 1} / $pageCount",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelLarge,
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (pageCount > 0) {
+                        val modeLabel = when (readingFilter) {
+                            PdfReadingFilter.ORIGINAL -> ""
+                            PdfReadingFilter.NIGHT -> " · ${stringResource(R.string.pdf_mode_night)}"
+                            PdfReadingFilter.SEPIA -> " · ${stringResource(R.string.pdf_mode_sepia)}"
+                        }
+                        Text(
+                            stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount) + modeLabel,
+                            color = Color.White.copy(alpha = 0.75f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (pageCount > 0 && errorResId == null) {
+                    IconButton(onClick = {
+                        readingFilterOrdinal = (readingFilterOrdinal + 1) % PdfReadingFilter.entries.size
+                    }) {
+                        Icon(
+                            imageVector = when (readingFilter) {
+                                PdfReadingFilter.ORIGINAL -> Icons.Filled.LightMode
+                                PdfReadingFilter.NIGHT -> Icons.Filled.DarkMode
+                                PdfReadingFilter.SEPIA -> Icons.Filled.Palette
+                            },
+                            contentDescription = stringResource(R.string.pdf_reading_mode_toggle),
+                            tint = if (readingFilter != PdfReadingFilter.ORIGINAL) TodFilesColors.FolderAmber else Color.White
+                        )
+                    }
+                    val isMarked = currentPage in bookmarks
+                    IconButton(onClick = { onToggleBookmark(currentPage) }) {
+                        Icon(
+                            imageVector = if (isMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = stringResource(R.string.reader_bookmark_toggle),
+                            tint = if (isMarked) TodFilesColors.FolderAmber else Color.White
+                        )
+                    }
+                    IconButton(onClick = { showThumbs = !showThumbs }) {
+                        Icon(
+                            imageVector = Icons.Filled.GridView,
+                            contentDescription = stringResource(R.string.pdf_thumbnails_toggle),
+                            tint = if (showThumbs) TodFilesColors.SettingsTeal else Color.White
+                        )
+                    }
+                    IconButton(onClick = { showSearchDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = stringResource(R.string.action_search),
+                            tint = Color.White
+                        )
+                    }
+                }
+                if (!isContentUri) {
+                    IconButton(onClick = { onShare(path) }) {
+                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                    }
+                }
+                IconButton(onClick = { onOpenExternal(path) }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+                }
+            }
+
+            if (showThumbs && pageCount > 1 && errorResId == null) {
+                val holder = rendererHolder
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 78.dp)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.84f))
+                ) {
+                    items((0 until pageCount).toList(), key = { it }) { pageIdx ->
+                        var thumb by remember(holder, pageIdx) { mutableStateOf(thumbCache.get(pageIdx)) }
+                        LaunchedEffect(holder, pageIdx) {
+                            if (thumb == null && holder != null) {
+                                val bmp = withContext(Dispatchers.IO) {
+                                    renderMutex.withLock {
+                                        runCatching {
+                                            holder.second.openPage(pageIdx).use { p ->
+                                                val w = 96
+                                                val h = ((p.height.toFloat() / p.width.coerceAtLeast(1)) * w).toInt().coerceIn(64, 150)
+                                                Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { out ->
+                                                    out.eraseColor(AndroidColor.WHITE)
+                                                    p.render(out, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                }
+                                            }
+                                        }.getOrNull()
+                                    }
+                                }
+                                if (bmp != null) {
+                                    thumbCache.put(pageIdx, bmp)
+                                    thumb = bmp
+                                }
+                            }
+                        }
+                        val selected = pageIdx == currentPage
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) TodFilesColors.SettingsTeal else Color.White.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { jumpToPage(pageIdx) }
+                                .padding(3.dp)
+                        ) {
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb!!.asImageBitmap(),
+                                    contentDescription = "${pageIdx + 1}",
+                                    colorFilter = activeColorFilter,
+                                    modifier = Modifier.width(52.dp).height(70.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                Box(modifier = Modifier.width(52.dp).height(70.dp).background(Color.DarkGray))
+                            }
+                            Text(
+                                text = if (pageIdx in bookmarks) "★ ${pageIdx + 1}" else "${pageIdx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pageCount > 1 && errorResId == null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 20.dp)
                         .clip(TodFilesRadius.Pill)
-                        .clickable { showJumpDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-                IconButton(enabled = currentPage < pageCount - 1, onClick = { currentPage++ }) {
-                    Icon(
-                        Icons.Filled.ChevronRight,
-                        contentDescription = stringResource(R.string.cd_next),
-                        tint = if (currentPage < pageCount - 1) Color.White else Color.Gray
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    IconButton(
+                        enabled = currentPage > 0,
+                        onClick = {
+                            scope.launch { pagerState.animateScrollToPage((currentPage - 1).coerceAtLeast(0)) }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Filled.ChevronLeft,
+                            contentDescription = stringResource(R.string.cd_previous),
+                            tint = if (currentPage > 0) Color.White else Color.Gray
+                        )
+                    }
+                    Text(
+                        text = "${currentPage + 1} / $pageCount",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clip(TodFilesRadius.Pill)
+                            .clickable { showJumpDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                    IconButton(
+                        enabled = currentPage < pageCount - 1,
+                        onClick = {
+                            scope.launch { pagerState.animateScrollToPage((currentPage + 1).coerceAtMost(pageCount - 1)) }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Filled.ChevronRight,
+                            contentDescription = stringResource(R.string.cd_next),
+                            tint = if (currentPage < pageCount - 1) Color.White else Color.Gray
+                        )
+                    }
                 }
             }
         }
@@ -506,7 +678,7 @@ fun PdfViewerScreen(
                 TextButton(onClick = {
                     val target = input.toIntOrNull()
                     if (target != null) {
-                        currentPage = (target - 1).coerceIn(0, pageCount - 1)
+                        jumpToPage(target - 1)
                     }
                     showJumpDialog = false
                 }) {
@@ -550,7 +722,7 @@ fun PdfViewerScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(searchResults) { pg ->
                                     TextButton(onClick = {
-                                        currentPage = pg
+                                        jumpToPage(pg)
                                         showSearchDialog = false
                                     }) {
                                         Text("${pg + 1}")

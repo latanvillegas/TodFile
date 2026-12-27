@@ -290,21 +290,27 @@ class ExternalPickerActivity : ComponentActivity() {
             cancelAndFinish()
             return
         }
-        val preferFileScheme = intent?.data?.scheme.equals("file", ignoreCase = true) ||
-            intent?.action == ACTION_OI_PICK_DIRECTORY
-        val resultUri = if (preferFileScheme) {
-            Uri.fromFile(dir)
+        val docId = TodFilesDocumentsProviderHelper.buildDocumentIdForLocalFile(this, dir)
+        if (docId == null) {
+            cancelAndFinish()
+            return
+        }
+        val authority = TodFilesDocumentsProviderHelper.authorityFor(this)
+        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, docId)
+        val resultUri = if (intent?.action == ACTION_OI_PICK_DIRECTORY) {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         } else {
-            val docId = TodFilesDocumentsProviderHelper.buildDocumentIdForLocalFile(this, dir)
-            if (docId != null) {
-                DocumentsContract.buildTreeDocumentUri(TodFilesDocumentsProviderHelper.authorityFor(this), docId)
-            } else {
-                Uri.fromFile(dir)
-            }
+            treeUri
         }
         val resultIntent = Intent().apply {
             data = resultUri
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            clipData = ClipData.newRawUri(dir.name, resultUri)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
         }
         completedWithResult = true
         setResult(Activity.RESULT_OK, resultIntent)

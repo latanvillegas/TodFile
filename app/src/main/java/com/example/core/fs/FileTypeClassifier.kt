@@ -30,7 +30,7 @@ object FileTypeClassifier {
     private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv", "wmv", "m4v", "ts")
     private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma", "amr", "mid")
     private val PDF_EXTS = setOf("pdf")
-    private val DOC_EXTS = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub")
+    private val DOC_EXTS = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub", "cbz")
     private val TEXT_EXTS = setOf(
         "txt", "md", "json", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "log",
         "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css",

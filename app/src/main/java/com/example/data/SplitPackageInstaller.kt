@@ -185,7 +185,7 @@ class SplitPackageInstaller(private val context: Context) {
             // Explicit non-exported receiver Intent. On API 31+, PackageInstaller requires FLAG_MUTABLE
             // so the system can attach EXTRA_STATUS, EXTRA_STATUS_MESSAGE, and EXTRA_INTENT.
             val callbackIntent = Intent(context, PackageInstallReceiver::class.java).apply {
-                action = PackageInstallReceiver.ACTION_INSTALL_STATUS
+                action = PackageInstallReceiver.actionFor(context)
                 setPackage(context.packageName)
                 putExtra(PackageInstallReceiver.EXTRA_PACKAGE_LABEL, label)
             }

@@ -89,6 +89,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageViewerScreen
 import com.example.ui.screens.OfficePreviewScreen
 import com.example.ui.screens.PdfViewerScreen
+import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextEditorScreen
 import com.example.ui.screens.TrashScreen
@@ -629,6 +630,12 @@ private fun ScreenRouter(
             onCompressAdvanced = { paths, dest, name, level, tarContainer ->
                 viewModel.compressItemsAdvanced(paths, dest, name, level, tarContainer)
             },
+            onCompressAdvancedWithPassword = { paths, dest, name, level, tarContainer, pw ->
+                viewModel.compressItemsAdvanced(paths, dest, name, level, tarContainer, pw)
+            },
+            onCreateFolderInDir = { dirPath, name ->
+                viewModel.createFolder(dirPath, name)
+            },
             onCopyMoveTo = { paths, destDir, move ->
                 viewModel.copyOrMoveItemsTo(paths, destDir, move)
             },
@@ -672,7 +679,14 @@ private fun ScreenRouter(
             onPlayNext = { path -> viewModel.insertAudioPlayNext(path) },
             onAddToQueue = { path -> viewModel.appendAudioToQueue(path) },
             onAudioTagsSaved = { path -> viewModel.invalidateAudioArtworkAndRefresh(path) },
-            onNotify = { viewModel.showToast(it) }
+            onNotify = { viewModel.showToast(it) },
+            onShareItems = { viewModel.shareItems(it) },
+            onRenameItem = { p, n -> viewModel.renameItem(p, n) },
+            onDeleteItems = { paths, perm -> viewModel.deleteItems(paths, perm) },
+            onCopyMoveTo = { paths, destDir, move -> viewModel.copyOrMoveItemsTo(paths, destDir, move) },
+            onShowInFolder = { p -> File(p).parent?.let { viewModel.openFolderInBrowser(it) } },
+            onComputeSha256 = { viewModel.computeSha256(it) },
+            onInspectMetadata = { viewModel.inspectAdvancedMetadata(it) }
         )
         is AppScreen.Apps -> AppsScreen(
             uiState = uiState,
@@ -686,7 +700,8 @@ private fun ScreenRouter(
             onInfo = { viewModel.openAppInfo(it) },
             onUninstall = { viewModel.uninstallApp(it) },
             modifier = modifier,
-            useBinaryUnits = prefs.sizeUnitBinary
+            useBinaryUnits = prefs.sizeUnitBinary,
+            onShareApp = { viewModel.shareInstalledApp(it) }
         )
         is AppScreen.Analysis -> AnalysisScreen(
             uiState = uiState,
@@ -707,6 +722,9 @@ private fun ScreenRouter(
             onRestore = { viewModel.restoreTrash(it) },
             onDeletePermanently = { viewModel.deleteTrashPermanently(it) },
             onEmptyTrash = { viewModel.emptyTrash() },
+            onRestoreSelected = { viewModel.restoreTrashBatch(it) },
+            onDeleteSelectedPermanently = { viewModel.deleteTrashBatchPermanently(it) },
+            resolvePreviewPath = { viewModel.resolveTrashPreviewPath(it) },
             modifier = modifier
         )
         is AppScreen.Settings -> SettingsScreen(
@@ -781,6 +799,8 @@ private fun ScreenRouter(
             onBack = { viewModel.handleBack() },
             onShare = { viewModel.shareItems(listOf(it)) },
             onOpenExternal = { viewModel.openExternally(it) },
+            onSaveRotation = { path, deg -> viewModel.saveImageRotation(path, deg) },
+            onDeleteImage = { path -> viewModel.deleteImageFromViewer(path) },
             slideshowIntervalSec = prefs.slideshowIntervalSec,
             slideshowShuffle = prefs.slideshowShuffle,
             slideshowRepeat = prefs.slideshowRepeat,
@@ -910,6 +930,7 @@ private fun ScreenRouter(
             bookmarks = prefs.documentBookmarksFor(screen.path),
             onSavePage = { page -> viewModel.prefs.saveDocumentPosition(screen.path, page) },
             onToggleBookmark = { page -> viewModel.prefs.toggleDocumentBookmark(screen.path, page) },
+            onShare = { viewModel.shareItems(listOf(it)) },
             modifier = modifier
         )
         is AppScreen.EpubViewer -> EpubViewerScreen(
@@ -952,6 +973,16 @@ private fun ScreenRouter(
             volumes = uiState.volumes,
             bookmarks = prefs.bookmarks,
             recentPaths = prefs.recentFolderPaths
+        )
+        is AppScreen.SafBrowser -> SafBrowserScreen(
+            rootTreeUriString = screen.treeUri,
+            safRepo = viewModel.safRepo,
+            uiState = uiState,
+            userPrefs = prefs,
+            onBack = { viewModel.handleBack() },
+            onOpenSafFile = { uri, mime -> viewModel.handleExternalViewUri(uri, mime) },
+            onNotify = { viewModel.showToast(it) },
+            modifier = modifier
         )
     }
 }

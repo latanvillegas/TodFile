@@ -161,8 +161,9 @@ object TodFilesDocumentsProviderHelper {
             return null
         }
         val canonTarget = runCatching { target.canonicalFile }.getOrNull() ?: return null
-        val roots = resolveActiveRoots(context).filter { it.rootId != "downloads" }
-        for (root in roots) {
+        val allRoots = resolveActiveRoots(context)
+        val orderedRoots = allRoots.filter { it.rootId != "downloads" } + allRoots.filter { it.rootId == "downloads" }
+        for (root in orderedRoots) {
             if (SafePathGuard.isWithinBase(root.dir, canonTarget)) {
                 val basePath = root.dir.path.trimEnd(File.separatorChar)
                 val rel = if (canonTarget.path == basePath) {
