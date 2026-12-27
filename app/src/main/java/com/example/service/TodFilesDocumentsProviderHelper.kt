@@ -327,14 +327,16 @@ object TodFilesDocumentsProviderHelper {
 
         var added = 0
         var scannedDirs = 0
+        val deadlineMs = android.os.SystemClock.elapsedRealtime() + 1_800L
         fun walk(dir: File, depth: Int) {
             if (added >= 150 || scannedDirs >= 2500 || depth > 8) return
+            if (android.os.SystemClock.elapsedRealtime() > deadlineMs) return
             if (SafePathGuard.isRestrictedAndroidPath(dir.path) || isPrivateAppPath(context, dir)) return
             if (SafePathGuard.isSymlink(dir)) return
             scannedDirs++
             val list = dir.listFiles() ?: return
             for (f in list) {
-                if (added >= 150) break
+                if (added >= 150 || android.os.SystemClock.elapsedRealtime() > deadlineMs) break
                 if (f.name.startsWith(".")) continue
                 if (SafePathGuard.isRestrictedAndroidPath(f.path) || isPrivateAppPath(context, f)) continue
                 if (SafePathGuard.isSymlink(f)) continue
@@ -365,13 +367,15 @@ object TodFilesDocumentsProviderHelper {
 
         val collected = ArrayList<File>(128)
         var scanned = 0
+        val deadlineMs = android.os.SystemClock.elapsedRealtime() + 1_500L
         fun walk(dir: File, depth: Int) {
             if (scanned >= 2000 || depth > 4) return
+            if (android.os.SystemClock.elapsedRealtime() > deadlineMs) return
             if (SafePathGuard.isRestrictedAndroidPath(dir.path) || isPrivateAppPath(context, dir)) return
             if (SafePathGuard.isSymlink(dir)) return
             val list = dir.listFiles() ?: return
             for (f in list) {
-                if (scanned >= 2000) break
+                if (scanned >= 2000 || android.os.SystemClock.elapsedRealtime() > deadlineMs) break
                 if (f.name.startsWith(".")) continue
                 if (SafePathGuard.isRestrictedAndroidPath(f.path) || isPrivateAppPath(context, f)) continue
                 scanned++

@@ -20,10 +20,16 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import android.os.Build
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.core.fs.ThemeMode
 
 data class TodFilesExtendedColors(
@@ -373,9 +379,31 @@ private val TodFilesShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+fun applyWindowStatusBarVisibility(window: Window, view: View, hideStatusBar: Boolean) {
+    val controller = WindowCompat.getInsetsController(window, view)
+    controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (hideStatusBar) {
+        val desiredCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (window.attributes.layoutInDisplayCutoutMode != desiredCutout) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = desiredCutout
+            }
+        }
+        controller.hide(WindowInsetsCompat.Type.statusBars())
+    } else {
+        controller.show(WindowInsetsCompat.Type.statusBars())
+    }
+}
+
 @Composable
 fun TodFilesTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    hideStatusBar: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -412,6 +440,7 @@ fun TodFilesTheme(
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !useDark
                 controller.isAppearanceLightNavigationBars = !useDark
+                applyWindowStatusBarVisibility(window, view, hideStatusBar)
             }
         }
     }

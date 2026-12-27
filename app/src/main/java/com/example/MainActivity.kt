@@ -68,6 +68,7 @@ import com.example.core.fs.AudioDspScope
 import com.example.core.fs.DisplayLayoutMath
 import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.ViewMode
+import com.example.data.ExternalIntegrationManager
 import com.example.data.StartLocation
 import com.example.ui.components.ArchivePasswordDialog
 import com.example.ui.components.ConflictDialog
@@ -98,6 +99,7 @@ import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
 import com.example.ui.theme.TodFilesTheme
+import com.example.ui.theme.applyWindowStatusBarVisibility
 import com.example.viewmodel.BrowserViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -109,6 +111,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
     private val isInPipModeState = mutableStateOf(false)
     private var isColdLaunch = false
+    private var hideStatusBarActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,6 +129,8 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
+            val hideStatusBar = prefs.statusBarMode.shouldHideOn(uiState.screen)
+            hideStatusBarActive = hideStatusBar
 
             val legacyPermLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
@@ -215,7 +220,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            TodFilesTheme(themeMode = prefs.themeMode) {
+            TodFilesTheme(
+                themeMode = prefs.themeMode,
+                hideStatusBar = hideStatusBar
+            ) {
                 val ext = LocalTodFilesColors.current
 
                 ModalNavigationDrawer(
@@ -263,7 +271,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background)
-                            .statusBarsPadding()
+                            .then(if (!hideStatusBar) Modifier.statusBarsPadding() else Modifier)
                             .navigationBarsPadding()
                     ) { innerPadding ->
                         Box(
@@ -476,6 +484,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissionAndHome()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyWindowStatusBarVisibility(window, window.decorView, hideStatusBarActive)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -727,59 +742,71 @@ private fun ScreenRouter(
             resolvePreviewPath = { viewModel.resolveTrashPreviewPath(it) },
             modifier = modifier
         )
-        is AppScreen.Settings -> SettingsScreen(
-            userPrefs = prefs,
-            cacheBytes = uiState.cacheBytes,
-            onBack = { viewModel.handleBack() },
-            onThemeChange = { viewModel.prefs.setThemeMode(it) },
-            onViewModeChange = { viewModel.setViewMode(it) },
-            onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
-            onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
-            onShowHiddenChange = { viewModel.setShowHidden(it) },
-            onShowExtensionsChange = { viewModel.prefs.setShowExtensions(it) },
-            onMoveToTrashChange = { viewModel.prefs.setMoveToTrashByDefault(it) },
-            onConfirmTrashChange = { viewModel.prefs.setConfirmTrashDelete(it) },
-            onWarnStorageFullChange = { viewModel.prefs.setWarnStorageFull(it) },
-            onAlwaysShowDrawerChange = { viewModel.prefs.setAlwaysShowDrawerIcon(it) },
-            onSizeUnitBinaryChange = { viewModel.prefs.setSizeUnitBinary(it) },
-            onDateFormatChange = { viewModel.prefs.setDateFormatStyle(it) },
-            onShowBookmarkMenuChange = { viewModel.prefs.setShowBookmarkMenu(it) },
-            onShowQuickBarChange = { viewModel.prefs.setShowQuickCommandsBar(it) },
-            onClearCache = { viewModel.clearThumbnailCache() },
-            thumbnailCacheBytes = uiState.thumbnailCacheBytes,
-            cacheBreakdown = uiState.cacheBreakdown,
-            onClearOrphanCache = { viewModel.clearOrphanCache() },
-            onClearRecoverableCache = { viewModel.clearRecoverableCache() },
-            onClearThumbnailCacheOnly = { viewModel.clearThumbnailCacheOnly() },
-            onSaveSlideshowDefaults = { interval, shuffle, repeat ->
-                viewModel.prefs.setSlideshowDefaults(interval, shuffle, repeat)
-            },
-            onSaveVideoDefaultFit = { mode -> viewModel.prefs.setVideoDefaultFitMode(mode) },
-            onSaveReaderPrefs = { fs, ls, mg, theme ->
-                viewModel.prefs.setReaderPrefs(fs, ls, mg, theme)
-            },
-            onSaveHexDefaultBpr = { bpr -> viewModel.prefs.setHexDefaultBytesPerRow(bpr) },
-            onSetFileAssociation = { cat, mode -> viewModel.prefs.setFileAssociation(cat, mode) },
-            onResetFileAssociations = { viewModel.prefs.resetFileAssociations() },
-            onAddSafTree = onAddSafTree,
-            onRemoveSafTree = { uri -> viewModel.removeSafTree(uri) },
-            safTreeStatuses = uiState.safTreeStatuses,
-            onOpenSafTree = { uri -> viewModel.openSafTree(uri) },
-            onApplyBackupSnapshot = {
-                viewModel.prefs.applySnapshotPreservingSaf(it)
-                viewModel.reloadMusicDsp()
-            },
-            onResetPrefsCategory = {
-                viewModel.prefs.resetCategory(it)
-                viewModel.reloadMusicDsp()
-            },
-            onChangeMediaEfficiencyMode = { mode ->
-                viewModel.prefs.setMediaEfficiencyMode(mode)
-                viewModel.reloadMusicDsp()
-            },
-            onNotify = { viewModel.showToast(it) },
-            modifier = modifier
-        )
+        is AppScreen.Settings -> {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            SettingsScreen(
+                userPrefs = prefs,
+                cacheBytes = uiState.cacheBytes,
+                onBack = { viewModel.handleBack() },
+                onThemeChange = { viewModel.prefs.setThemeMode(it) },
+                onViewModeChange = { viewModel.setViewMode(it) },
+                onUpdateDisplaySettings = { settings, folderPath -> viewModel.updateDisplaySettings(settings, folderPath) },
+                onResetDisplaySettings = { folderPath -> viewModel.resetDisplaySettings(folderPath) },
+                onShowHiddenChange = { viewModel.setShowHidden(it) },
+                onShowExtensionsChange = { viewModel.prefs.setShowExtensions(it) },
+                onMoveToTrashChange = { viewModel.prefs.setMoveToTrashByDefault(it) },
+                onConfirmTrashChange = { viewModel.prefs.setConfirmTrashDelete(it) },
+                onWarnStorageFullChange = { viewModel.prefs.setWarnStorageFull(it) },
+                onAlwaysShowDrawerChange = { viewModel.prefs.setAlwaysShowDrawerIcon(it) },
+                onSizeUnitBinaryChange = { viewModel.prefs.setSizeUnitBinary(it) },
+                onDateFormatChange = { viewModel.prefs.setDateFormatStyle(it) },
+                onShowBookmarkMenuChange = { viewModel.prefs.setShowBookmarkMenu(it) },
+                onShowQuickBarChange = { viewModel.prefs.setShowQuickCommandsBar(it) },
+                onClearCache = { viewModel.clearThumbnailCache() },
+                thumbnailCacheBytes = uiState.thumbnailCacheBytes,
+                cacheBreakdown = uiState.cacheBreakdown,
+                onClearOrphanCache = { viewModel.clearOrphanCache() },
+                onClearRecoverableCache = { viewModel.clearRecoverableCache() },
+                onClearThumbnailCacheOnly = { viewModel.clearThumbnailCacheOnly() },
+                onSaveSlideshowDefaults = { interval, shuffle, repeat ->
+                    viewModel.prefs.setSlideshowDefaults(interval, shuffle, repeat)
+                },
+                onSaveVideoDefaultFit = { mode -> viewModel.prefs.setVideoDefaultFitMode(mode) },
+                onSaveReaderPrefs = { fs, ls, mg, theme ->
+                    viewModel.prefs.setReaderPrefs(fs, ls, mg, theme)
+                },
+                onSaveHexDefaultBpr = { bpr -> viewModel.prefs.setHexDefaultBytesPerRow(bpr) },
+                onSetFileAssociation = { cat, mode -> viewModel.prefs.setFileAssociation(cat, mode) },
+                onResetFileAssociations = { viewModel.prefs.resetFileAssociations() },
+                onAddSafTree = onAddSafTree,
+                onRemoveSafTree = { uri -> viewModel.removeSafTree(uri) },
+                safTreeStatuses = uiState.safTreeStatuses,
+                onOpenSafTree = { uri -> viewModel.openSafTree(uri) },
+                onApplyBackupSnapshot = {
+                    viewModel.prefs.applySnapshotPreservingSaf(it)
+                    ExternalIntegrationManager.applyMode(context, it.externalAccessMode)
+                    viewModel.reloadMusicDsp()
+                },
+                onResetPrefsCategory = {
+                    viewModel.prefs.resetCategory(it)
+                    ExternalIntegrationManager.applyMode(context, viewModel.prefs.state.value.externalAccessMode)
+                    viewModel.reloadMusicDsp()
+                },
+                onChangeMediaEfficiencyMode = { mode ->
+                    viewModel.prefs.setMediaEfficiencyMode(mode)
+                    viewModel.reloadMusicDsp()
+                },
+                onStatusBarModeChange = { mode ->
+                    viewModel.prefs.setStatusBarMode(mode)
+                },
+                onExternalAccessModeChange = { mode ->
+                    viewModel.prefs.setExternalAccessMode(mode)
+                    ExternalIntegrationManager.applyMode(context, mode)
+                },
+                onNotify = { viewModel.showToast(it) },
+                modifier = modifier
+            )
+        }
         is AppScreen.ArchiveViewer -> ArchiveViewerScreen(
             archivePath = screen.path,
             uiState = uiState,
@@ -954,7 +981,9 @@ private fun ScreenRouter(
             path = screen.path,
             onBack = { viewModel.handleBack() },
             onOpenExternal = { viewModel.openExternally(it) },
-            modifier = modifier
+            modifier = modifier,
+            onShare = { viewModel.shareItems(listOf(it)) },
+            onNotify = { viewModel.showToast(it) }
         )
         is AppScreen.HexViewer -> HexViewerScreen(
             sourcePath = screen.path,

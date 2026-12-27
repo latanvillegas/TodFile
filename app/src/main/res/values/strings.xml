@@ -1019,4 +1019,30 @@
         <item quantity="one">%1$d item restored</item>
         <item quantity="other">%1$d items restored</item>
     </plurals>
+
+    <string name="pkg_action_update_apk">Update</string>
+    <string name="pkg_action_reinstall_apk">Reinstall</string>
+    <string name="office_structured_badge">Structured view</string>
+    <string name="cd_font_decrease">Decrease font size</string>
+    <string name="cd_font_increase">Increase font size</string>
+    <string name="md_mode_reader">Reader</string>
+    <string name="md_switch_to_edit">Edit Markdown source</string>
+    <string name="md_switch_to_reader">Markdown reader view</string>
+    <string name="picker_todfiles_subtitle">TodFiles local file selector</string>
+    <string name="picker_confirm_attach">Select (%1$d)</string>
+
+    <string name="settings_status_bar_title">System status bar</string>
+    <string name="settings_status_bar_show_always">Always show</string>
+    <string name="settings_status_bar_hide_viewers">Hide in viewers and players</string>
+    <string name="settings_status_bar_hide_always">Hide across the entire app (fullscreen)</string>
+
+    <string name="settings_privacy_external_section">Privacy &amp; external app access</string>
+    <string name="settings_external_access_title">Access from other apps (Gemini, browser, etc.)</string>
+    <string name="settings_external_mode_isolated">Internal only · Isolated (maximum privacy)</string>
+    <string name="settings_external_mode_isolated_desc">Hides TodFiles completely from external apps and Android\'s file picker.</string>
+    <string name="settings_external_mode_picker">Open TodFiles full interface</string>
+    <string name="settings_external_mode_picker_desc">Opens TodFiles\'s visual explorer (categories, covers, tablet grid) when selected from Gemini or other apps.</string>
+    <string name="settings_external_mode_saf">Android SAF sidebar + Picker</string>
+    <string name="settings_external_mode_saf_desc">Also exposes Main storage and Downloads inside Android\'s native system file picker sidebar.</string>
+    <string name="settings_external_access_updated">External app access: %1$s</string>
 </resources>

@@ -478,6 +478,9 @@ object TextCodecHelper {
 
     fun tokenize(text: String, language: SyntaxLanguage, maxLength: Int = 60_000): List<SyntaxToken> {
         if (language == SyntaxLanguage.PLAIN || text.isEmpty() || text.length > maxLength) return emptyList()
+        if (language == SyntaxLanguage.MARKDOWN) {
+            return MarkdownDocumentParser.tokenizeMarkdown(text, maxLength)
+        }
         val tokens = mutableListOf<SyntaxToken>()
         val len = text.length
         var i = 0

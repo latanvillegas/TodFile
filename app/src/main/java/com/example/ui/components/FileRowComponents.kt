@@ -259,6 +259,8 @@ private fun FilePreviewSurface(
     val backdrop = when {
         activeBitmap != null && isDocCover && fitDocumentPage ->
             if (ext.isAmoledDark) Color(0xFF141416) else ext.pressed.copy(alpha = 0.65f)
+        activeBitmap != null && item.kind == FileKind.APK ->
+            if (ext.isAmoledDark) Color(0xFF121316) else ext.cardSurface
         activeBitmap != null -> Color.Black
         else -> tint.copy(alpha = if (ext.isAmoledDark) 0.14f else 0.10f)
     }

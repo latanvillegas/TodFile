@@ -22,6 +22,13 @@ class TodFilesApplication : Application() {
         val isLowRam = getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
         MediaThumbnailLoader.configureForMemory(isLowRam)
         PaperTextureCache.configureForMemory(isLowRam)
+        val appCtx = applicationContext
+        appScope.launch {
+            runCatching {
+                val mode = com.example.data.AppPreferences(appCtx).state.value.externalAccessMode
+                com.example.data.ExternalIntegrationManager.applyMode(appCtx, mode)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

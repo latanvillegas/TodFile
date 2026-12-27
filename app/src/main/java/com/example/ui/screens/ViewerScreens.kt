@@ -185,6 +185,15 @@ import com.example.core.fs.ConflictAction
 import com.example.core.fs.FileSnapshot
 import com.example.core.fs.LineEnding
 import com.example.core.fs.SortOrder
+import android.graphics.Paint as AndroidPaint
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.content.res.ResourcesCompat
+import com.example.core.fs.MarkdownDocumentParser
+import com.example.core.fs.SyntaxLanguage
 import com.example.core.fs.SyntaxTokenKind
 import com.example.core.fs.TextCodecHelper
 import com.example.core.fs.TextDocumentLoadResult
@@ -197,6 +206,7 @@ import com.example.data.LargeTextChunk
 import com.example.data.SparseLineEntry
 import com.example.ui.components.ArchiveExtractDestinationDialog
 import com.example.ui.components.PickerMode
+import com.example.ui.components.StructuredDocumentView
 import com.example.ui.components.UniversalPickerDialog
 import com.example.ui.components.copyToClipboard
 import com.example.ui.theme.JetBrainsMono
@@ -1672,6 +1682,15 @@ fun TextEditorScreen(
     var saveAsPath by remember(path) { mutableStateOf(file.absolutePath) }
     var goToLineInput by remember { mutableStateOf("") }
 
+    val isMarkdownFile = syntaxLanguage == SyntaxLanguage.MARKDOWN
+    var markdownPreviewMode by rememberSaveable(path) { mutableStateOf(isMarkdownFile) }
+    var editorLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val density = LocalDensity.current
+    val monoTypeface = remember(context) {
+        runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull()
+            ?: android.graphics.Typeface.MONOSPACE
+    }
+
     val isDirty = text != original && !isReadOnly
 
     DisposableEffect(path) {
@@ -1821,10 +1840,14 @@ fun TextEditorScreen(
         }
     }
 
+    val canPreviewMarkdown = isMarkdownFile && !isBinary && !isTruncated
+    val activeMarkdownPreview = canPreviewMarkdown && markdownPreviewMode
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1841,23 +1864,39 @@ fun TextEditorScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 val meta = buildString {
+                    if (activeMarkdownPreview) {
+                        append(stringResource(R.string.md_mode_reader)).append(" · ")
+                    }
                     append(encoding.label).append(" · ").append(lineEnding.label).append(" · ")
                     append(FileTypeClassifier.formatBytes(if (totalFileBytes > 0L) totalFileBytes else utf8ByteLength(text)))
                     if (isReadOnly) append(" · ").append("RO")
                 }
                 Text(meta, style = MaterialTheme.typography.labelSmall, color = ext.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(
-                enabled = !isReadOnly && undoStack.canUndo(),
-                onClick = { undoStack.undo(text)?.let { text = it } }
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(R.string.editor_undo))
+            if (canPreviewMarkdown) {
+                IconButton(onClick = { markdownPreviewMode = !markdownPreviewMode }) {
+                    Icon(
+                        imageVector = if (activeMarkdownPreview) Icons.Filled.Edit else Icons.Filled.Visibility,
+                        contentDescription = stringResource(
+                            if (activeMarkdownPreview) R.string.md_switch_to_edit else R.string.md_switch_to_reader
+                        ),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
-            IconButton(
-                enabled = !isReadOnly && undoStack.canRedo(),
-                onClick = { undoStack.redo(text)?.let { text = it } }
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(R.string.editor_redo))
+            if (!activeMarkdownPreview) {
+                IconButton(
+                    enabled = !isReadOnly && undoStack.canUndo(),
+                    onClick = { undoStack.undo(text)?.let { text = it } }
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(R.string.editor_undo))
+                }
+                IconButton(
+                    enabled = !isReadOnly && undoStack.canRedo(),
+                    onClick = { undoStack.redo(text)?.let { text = it } }
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(R.string.editor_redo))
+                }
             }
             IconButton(onClick = { saveAction(file, false) }, enabled = isDirty) {
                 Icon(
@@ -1871,6 +1910,27 @@ fun TextEditorScreen(
                     Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.cd_more))
                 }
                 DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                    if (canPreviewMarkdown) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (activeMarkdownPreview) R.string.md_switch_to_edit else R.string.md_switch_to_reader
+                                    )
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (activeMarkdownPreview) Icons.Filled.Edit else Icons.Filled.Visibility,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showOverflow = false
+                                markdownPreviewMode = !markdownPreviewMode
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.editor_find_replace)) },
                         leadingIcon = { Icon(Icons.Filled.FindReplace, contentDescription = null) },
@@ -2083,52 +2143,105 @@ fun TextEditorScreen(
                     color = ext.mutedText,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp)
                 )
+                activeMarkdownPreview -> {
+                    val parsedMarkdown = remember(text) { MarkdownDocumentParser.parse(text) }
+                    StructuredDocumentView(
+                        document = parsedMarkdown,
+                        fontSizeSp = (fontSizeSp + 2).coerceIn(13, 26),
+                        searchQuery = if (showFind) findQuery else "",
+                        onNotify = onNotify,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 else -> {
                     val hScrollModifier = if (!wordWrap) Modifier.horizontalScroll(rememberScrollState()) else Modifier
                     val lineHeightSp = (fontSizeSp + 7).sp
-                    Row(
+                    val startLine = chunkLineStart ?: 1L
+                    val showGutter = showLineNumbers && (!isTruncated || chunkLineStart != null)
+                    val maxLogicalLine = remember(text, startLine) {
+                        startLine + text.count { it == '\n' }.toLong()
+                    }
+                    val gutterDigits = remember(maxLogicalLine) {
+                        maxLogicalLine.toString().length.coerceIn(2, 7)
+                    }
+                    val gutterWidthDp = remember(showGutter, gutterDigits, fontSizeSp) {
+                        if (!showGutter) 0.dp else ((gutterDigits * fontSizeSp * 0.64f) + 22f).dp
+                    }
+                    val mutedArgb = ext.mutedText.toArgb()
+                    val borderColor = ext.border
+                    val gutterPaint = remember(monoTypeface, mutedArgb, fontSizeSp, density.density, density.fontScale) {
+                        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            typeface = monoTypeface
+                            color = mutedArgb
+                            textAlign = AndroidPaint.Align.RIGHT
+                            textSize = with(density) { fontSizeSp.sp.toPx() }
+                        }
+                    }
+
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(vScroll)
                             .then(hScrollModifier)
-                            .padding(14.dp)
+                            .padding(vertical = 12.dp, horizontal = 8.dp)
                     ) {
-                        if (showLineNumbers && (!isTruncated || chunkLineStart != null)) {
-                            val startLine = chunkLineStart ?: 1L
-                            val lineNumbersText = remember(text, startLine) {
-                                val lineCount = text.count { it == '\n' } + 1
-                                (0 until lineCount).joinToString("\n") { (startLine + it).toString() }
-                            }
-                            Text(
-                                text = lineNumbersText,
-                                style = TextStyle(
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val layout = editorLayoutResult
+                                    if (showGutter && layout != null) {
+                                        val gutterPx = gutterWidthDp.toPx()
+                                        val dividerX = gutterPx - 9.dp.toPx()
+                                        val numberRightX = dividerX - 7.dp.toPx()
+                                        drawLine(
+                                            color = borderColor,
+                                            start = Offset(dividerX, 0f),
+                                            end = Offset(dividerX, size.height),
+                                            strokeWidth = 1.dp.toPx()
+                                        )
+                                        val renderedText = layout.layoutInput.text.text
+                                        val rawLen = renderedText.length
+                                        var logicalLine = startLine
+                                        for (vLine in 0 until layout.lineCount) {
+                                            val lineStart = layout.getLineStart(vLine)
+                                            val isLogicalStart = vLine == 0 ||
+                                                (lineStart in 1..rawLen && renderedText[lineStart - 1] == '\n')
+                                            if (isLogicalStart) {
+                                                drawContext.canvas.nativeCanvas.drawText(
+                                                    logicalLine.toString(),
+                                                    numberRightX,
+                                                    layout.getLineBaseline(vLine),
+                                                    gutterPaint
+                                                )
+                                                logicalLine++
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(start = if (showGutter) gutterWidthDp else 6.dp, end = 6.dp)
+                        ) {
+                            BasicTextField(
+                                value = text,
+                                onValueChange = { updated ->
+                                    if (!isReadOnly && updated != text) {
+                                        undoStack.record(text)
+                                        text = updated
+                                    }
+                                },
+                                onTextLayout = { editorLayoutResult = it },
+                                readOnly = isReadOnly,
+                                visualTransformation = syntaxTransform,
+                                textStyle = TextStyle(
                                     fontFamily = JetBrainsMono,
                                     fontSize = fontSizeSp.sp,
                                     lineHeight = lineHeightSp,
-                                    color = ext.mutedText
+                                    color = MaterialTheme.colorScheme.onBackground
                                 ),
-                                modifier = Modifier.padding(end = 12.dp)
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = if (wordWrap) Modifier.fillMaxWidth() else Modifier
                             )
                         }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { updated ->
-                                if (!isReadOnly && updated != text) {
-                                    undoStack.record(text)
-                                    text = updated
-                                }
-                            },
-                            readOnly = isReadOnly,
-                            visualTransformation = syntaxTransform,
-                            textStyle = TextStyle(
-                                fontFamily = JetBrainsMono,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = lineHeightSp,
-                                color = MaterialTheme.colorScheme.onBackground
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = if (wordWrap) Modifier.weight(1f).fillMaxWidth() else Modifier
-                        )
                     }
                 }
             }
@@ -2303,10 +2416,32 @@ fun TextEditorScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val lineNum = goToLineInput.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val totalLines = (text.count { it == '\n' } + 1).coerceAtLeast(1)
-                    val frac = ((lineNum - 1).toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
-                    scope.launch { vScroll.animateScrollTo((frac * vScroll.maxValue).toInt()) }
+                    val targetLogical = goToLineInput.toLongOrNull()?.coerceAtLeast(1L) ?: 1L
+                    val layout = editorLayoutResult
+                    val startL = chunkLineStart ?: 1L
+                    if (layout != null && !activeMarkdownPreview) {
+                        val renderedText = layout.layoutInput.text.text
+                        val rawLen = renderedText.length
+                        var logical = startL
+                        var targetTopPx: Int? = null
+                        for (vLine in 0 until layout.lineCount) {
+                            val ls = layout.getLineStart(vLine)
+                            val isStart = vLine == 0 || (ls in 1..rawLen && renderedText[ls - 1] == '\n')
+                            if (isStart) {
+                                if (logical >= targetLogical) {
+                                    targetTopPx = layout.getLineTop(vLine).toInt()
+                                    break
+                                }
+                                logical++
+                            }
+                        }
+                        val scrollY = (targetTopPx ?: vScroll.maxValue).coerceIn(0, vScroll.maxValue)
+                        scope.launch { vScroll.animateScrollTo(scrollY) }
+                    } else {
+                        val totalLines = (text.count { it == '\n' } + 1).coerceAtLeast(1)
+                        val frac = ((targetLogical - 1L).toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
+                        scope.launch { vScroll.animateScrollTo((frac * vScroll.maxValue).toInt()) }
+                    }
                     showGoToLineDialog = false
                 }) { Text(stringResource(R.string.action_ok)) }
             },

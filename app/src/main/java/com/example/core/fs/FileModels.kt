@@ -196,6 +196,36 @@ sealed interface AppScreen {
     data class EpubViewer(val path: String) : AppScreen
     data class OfficePreview(val path: String) : AppScreen
     data class SafBrowser(val treeUri: String) : AppScreen
+
+    val isImmersiveViewerOrPlayer: Boolean
+        get() = when (this) {
+            is PdfViewer,
+            is EpubViewer,
+            is ImageViewer,
+            is OfficePreview,
+            is TextEditor,
+            is VideoPlayer,
+            is AudioPlayer -> true
+            else -> false
+        }
+}
+
+enum class StatusBarMode {
+    SHOW_ALWAYS,
+    HIDE_IN_VIEWERS,
+    HIDE_ALWAYS;
+
+    fun shouldHideOn(screen: AppScreen): Boolean = when (this) {
+        SHOW_ALWAYS -> false
+        HIDE_IN_VIEWERS -> screen.isImmersiveViewerOrPlayer
+        HIDE_ALWAYS -> true
+    }
+}
+
+enum class ExternalAccessMode {
+    ISOLATED,
+    TODFILES_PICKER,
+    SAF_AND_PICKER
 }
 
 data class DetailedColumnsConfig(
@@ -203,3 +233,4 @@ data class DetailedColumnsConfig(
     val showDate: Boolean = true,
     val showPermissions: Boolean = false
 )
+

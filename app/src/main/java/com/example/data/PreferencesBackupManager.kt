@@ -5,12 +5,14 @@ import android.net.Uri
 import com.example.core.fs.AudioDspScope
 import com.example.core.fs.DateFormatStyle
 import com.example.core.fs.DisplaySettings
+import com.example.core.fs.ExternalAccessMode
 import com.example.core.fs.FileGroupMode
 import com.example.core.fs.LocalPlaylist
 import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.RepeatMode
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
+import com.example.core.fs.StatusBarMode
 import com.example.core.fs.ThemeMode
 import com.example.core.fs.VideoAspectMode
 import com.example.core.fs.ViewMode
@@ -95,6 +97,8 @@ object PreferencesBackupManager {
 
         val appearance = JSONObject().apply {
             put("themeMode", prefs.themeMode.name)
+            put("statusBarMode", prefs.statusBarMode.name)
+            put("externalAccessMode", prefs.externalAccessMode.name)
             put("sizeUnitBinary", prefs.sizeUnitBinary)
             put("dateFormatStyle", prefs.dateFormatStyle.name)
             put("alwaysShowDrawerIcon", prefs.alwaysShowDrawerIcon)
@@ -287,6 +291,8 @@ object PreferencesBackupManager {
         obj.optJSONObject("appearance")?.let { a ->
             next = next.copy(
                 themeMode = safeEnum(a.optString("themeMode"), next.themeMode),
+                statusBarMode = safeEnum(a.optString("statusBarMode"), next.statusBarMode),
+                externalAccessMode = safeEnum(a.optString("externalAccessMode"), next.externalAccessMode),
                 sizeUnitBinary = if (a.has("sizeUnitBinary")) a.optBoolean("sizeUnitBinary", next.sizeUnitBinary) else next.sizeUnitBinary,
                 dateFormatStyle = safeEnum(a.optString("dateFormatStyle"), next.dateFormatStyle),
                 alwaysShowDrawerIcon = if (a.has("alwaysShowDrawerIcon")) a.optBoolean("alwaysShowDrawerIcon", next.alwaysShowDrawerIcon) else next.alwaysShowDrawerIcon

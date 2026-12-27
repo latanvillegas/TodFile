@@ -316,19 +316,28 @@ object OfficePreviewHelper {
     private const val MAX_PREVIEW_CHARS = 250_000
     private const val MAX_XML_ENTRY_BYTES = 8 * 1024 * 1024
 
+    suspend fun extractStructuredPreview(
+        file: File,
+        explicitExtension: String? = null
+    ): Result<StructuredDocument> = withContext(Dispatchers.IO) {
+        StructuredOfficeParser.parseFile(file, explicitExtension)
+    }
+
     suspend fun extractTextPreview(file: File): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val ext = file.extension.lowercase()
-            if (ext == "rtf") {
-                return@runCatching extractRtfPlainText(file)
-            }
-            ZipFile(file).use { zip ->
-                val sb = StringBuilder()
-                when (ext) {
-                    "docx" -> {
-                        val entry = zip.getEntry("word/document.xml") ?: error("Invalid DOCX")
-                        zip.getInputStream(entry).use { appendXmlText(it, sb, setOf("p", "br", "tab")) }
-                    }
+        StructuredOfficeParser.parseFile(file)
+            .map { it.toPlainText(MAX_PREVIEW_CHARS) }
+            .recoverCatching {
+                val ext = file.extension.lowercase()
+                if (ext == "rtf") {
+                    return@recoverCatching extractRtfPlainText(file)
+                }
+                ZipFile(file).use { zip ->
+                    val sb = StringBuilder()
+                    when (ext) {
+                        "docx" -> {
+                            val entry = zip.getEntry("word/document.xml") ?: error("Invalid DOCX")
+                            zip.getInputStream(entry).use { appendXmlText(it, sb, setOf("p", "br", "tab")) }
+                        }
                     "pptx" -> {
                         val slides = buildList {
                             val en = zip.entries()

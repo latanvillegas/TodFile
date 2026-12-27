@@ -100,12 +100,14 @@ import com.example.core.fs.DateFormatStyle
 import java.io.File
 import com.example.core.fs.DisplayLayoutMath
 import com.example.core.fs.DisplaySettings
+import com.example.core.fs.ExternalAccessMode
 import com.example.core.fs.FileItem
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
 import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.PackageBadgeResolver
 import com.example.core.fs.PackageInspectionSummary
+import com.example.core.fs.StatusBarMode
 import com.example.core.fs.ThemeMode
 import com.example.core.fs.TrashEntry
 import com.example.core.fs.VideoAspectMode
@@ -2469,12 +2471,17 @@ fun SettingsScreen(
     onApplyBackupSnapshot: (UserPrefs) -> Unit = {},
     onResetPrefsCategory: (PrefsResetCategory) -> Unit = {},
     onChangeMediaEfficiencyMode: (MediaEfficiencyMode) -> Unit = {},
+    onStatusBarModeChange: (StatusBarMode) -> Unit = {},
+    onExternalAccessModeChange: (ExternalAccessMode) -> Unit = {},
     onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val ext = LocalTodFilesColors.current
     var showThemeDialog by remember { mutableStateOf(false) }
     var showViewDialog by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
+    var showStatusBarDialog by remember { mutableStateOf(false) }
+    var showExternalAccessDialog by remember { mutableStateOf(false) }
     var showSizeUnitDialog by remember { mutableStateOf(false) }
     var showDateFormatDialog by remember { mutableStateOf(false) }
     var showViewerDefaultsDialog by remember { mutableStateOf(false) }
@@ -2497,6 +2504,16 @@ fun SettingsScreen(
         ThemeMode.PAPER_IVORY -> stringResource(R.string.theme_paper_ivory)
         ThemeMode.PAPER_MINERAL -> stringResource(R.string.theme_paper_mineral)
         ThemeMode.PAPER_RECYCLED -> stringResource(R.string.theme_paper_recycled)
+    }
+    val statusBarLabel = when (userPrefs.statusBarMode) {
+        StatusBarMode.SHOW_ALWAYS -> stringResource(R.string.settings_status_bar_show_always)
+        StatusBarMode.HIDE_IN_VIEWERS -> stringResource(R.string.settings_status_bar_hide_viewers)
+        StatusBarMode.HIDE_ALWAYS -> stringResource(R.string.settings_status_bar_hide_always)
+    }
+    val externalAccessLabel = when (userPrefs.externalAccessMode) {
+        ExternalAccessMode.ISOLATED -> stringResource(R.string.settings_external_mode_isolated)
+        ExternalAccessMode.TODFILES_PICKER -> stringResource(R.string.settings_external_mode_picker)
+        ExternalAccessMode.SAF_AND_PICKER -> stringResource(R.string.settings_external_mode_saf)
     }
     val viewLabel = stringResource(viewModeLabelRes(userPrefs.viewMode))
     val sizeUnitLabel = stringResource(
@@ -2558,6 +2575,14 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.settings_customize_display_sub),
                     onClick = { showCustomizeDialog = true },
                     modifier = Modifier.testTag("settings_customize_display_row")
+                )
+            }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_status_bar_title),
+                    subtitle = statusBarLabel,
+                    onClick = { showStatusBarDialog = true },
+                    modifier = Modifier.testTag("settings_status_bar_row")
                 )
             }
             item {
@@ -2732,6 +2757,18 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+            item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
+
+            // Privacidad y acceso de otras aplicaciones (Gemini, navegador, selector externo y SAF)
+            item { SettingsSectionHeader(stringResource(R.string.settings_privacy_external_section)) }
+            item {
+                SettingsValueRow(
+                    title = stringResource(R.string.settings_external_access_title),
+                    subtitle = externalAccessLabel,
+                    onClick = { showExternalAccessDialog = true },
+                    modifier = Modifier.testTag("settings_external_access_row")
+                )
             }
             item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
 
@@ -3067,6 +3104,106 @@ fun SettingsScreen(
                 showMediaEfficiencyDialog = false
             },
             onDismiss = { showMediaEfficiencyDialog = false }
+        )
+    }
+
+    if (showStatusBarDialog) {
+        SingleChoiceSettingsDialog(
+            title = stringResource(R.string.settings_status_bar_title),
+            options = listOf(
+                StatusBarMode.SHOW_ALWAYS to stringResource(R.string.settings_status_bar_show_always),
+                StatusBarMode.HIDE_IN_VIEWERS to stringResource(R.string.settings_status_bar_hide_viewers),
+                StatusBarMode.HIDE_ALWAYS to stringResource(R.string.settings_status_bar_hide_always)
+            ),
+            selected = userPrefs.statusBarMode,
+            onSelect = {
+                onStatusBarModeChange(it)
+                showStatusBarDialog = false
+            },
+            onDismiss = { showStatusBarDialog = false }
+        )
+    }
+
+    if (showExternalAccessDialog) {
+        val accessOptions = listOf(
+            Triple(
+                ExternalAccessMode.ISOLATED,
+                stringResource(R.string.settings_external_mode_isolated),
+                stringResource(R.string.settings_external_mode_isolated_desc)
+            ),
+            Triple(
+                ExternalAccessMode.TODFILES_PICKER,
+                stringResource(R.string.settings_external_mode_picker),
+                stringResource(R.string.settings_external_mode_picker_desc)
+            ),
+            Triple(
+                ExternalAccessMode.SAF_AND_PICKER,
+                stringResource(R.string.settings_external_mode_saf),
+                stringResource(R.string.settings_external_mode_saf_desc)
+            )
+        )
+        AlertDialog(
+            onDismissRequest = { showExternalAccessDialog = false },
+            modifier = if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "external_access_dialog") else Modifier,
+            shape = TodFilesRadius.OneUiCard,
+            containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
+            title = {
+                Text(
+                    text = stringResource(R.string.settings_external_access_title),
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.selectableGroup()
+                ) {
+                    accessOptions.forEach { (mode, label, desc) ->
+                        val isSelected = mode == userPrefs.externalAccessMode
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onExternalAccessModeChange(mode)
+                                    onNotify(context.getString(R.string.settings_external_access_updated, label))
+                                    showExternalAccessDialog = false
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = {
+                                    onExternalAccessModeChange(mode)
+                                    onNotify(context.getString(R.string.settings_external_access_updated, label))
+                                    showExternalAccessDialog = false
+                                }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f).padding(top = 2.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExternalAccessDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
         )
     }
 }

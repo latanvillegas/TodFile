@@ -72,10 +72,23 @@ import com.example.core.fs.EpubBook
 import com.example.core.fs.EpubLoadResult
 import com.example.core.fs.EpubParser
 import com.example.core.fs.OfficePreviewHelper
+import com.example.core.fs.StructuredDocument
+import com.example.data.ExternalUriResolver
 import com.example.data.ReaderTheme
+import com.example.ui.components.StructuredDocumentView
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
+import com.example.ui.theme.paperSurface
+import android.net.Uri
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TextDecrease
+import androidx.compose.material.icons.filled.TextIncrease
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -536,58 +549,147 @@ fun EpubViewerScreen(
 }
 
 /**
- * Lightweight read-only plain text preview for DOCX / PPTX / XLSX OOXML files.
- * Explicitly discloses that formatting, layout, formulas, and embedded objects are not rendered.
+ * Structured offline document viewer for DOCX, XLSX, PPTX, ODT, ODS, ODP, and RTF files.
+ * Preserves tables, multi-sheet workbooks, slide sections, headings, inline styles, search, and font zoom.
  */
 @Composable
 fun OfficePreviewScreen(
     path: String,
     onBack: () -> Unit,
     onOpenExternal: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onShare: ((String) -> Unit)? = null,
+    onNotify: ((String) -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val ext = LocalTodFilesColors.current
-    val file = remember(path) { File(path) }
-    var text by remember(path) { mutableStateOf<String?>(null) }
+    val isContentUri = remember(path) { path.startsWith("content://", ignoreCase = true) }
+    val displayName = remember(path) {
+        if (isContentUri) {
+            ExternalUriResolver.queryMeta(context, Uri.parse(path), null).displayName
+        } else {
+            File(path).name
+        }
+    }
+    var structuredDoc by remember(path) { mutableStateOf<StructuredDocument?>(null) }
     var errorMsg by remember(path) { mutableStateOf<String?>(null) }
+    var fontSizeSp by rememberSaveable { mutableIntStateOf(16) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    DisposableEffect(path) {
+        val activeKey = if (!isContentUri) ActiveFileTracker.acquire(path) else null
+        onDispose {
+            activeKey?.let { ActiveFileTracker.release(it) }
+        }
+    }
 
     LaunchedEffect(path) {
-        OfficePreviewHelper.extractTextPreview(file)
-            .onSuccess { text = it }
-            .onFailure { errorMsg = it.message }
+        structuredDoc = null
+        errorMsg = null
+        var stagedTmp: File? = null
+        try {
+            val res = withContext(Dispatchers.IO) {
+                if (isContentUri) {
+                    val uri = Uri.parse(path)
+                    val meta = ExternalUriResolver.queryMeta(context, uri, null)
+                    val staged = ExternalUriResolver.stageToPrivateCache(
+                        context = context,
+                        uri = uri,
+                        hintMime = meta.mimeType,
+                        maxBytes = 96L * 1024L * 1024L
+                    ).getOrThrow()
+                    stagedTmp = staged.first
+                    val inferredExt = meta.displayName.substringAfterLast('.', "")
+                        .ifBlank { staged.first.extension }
+                    OfficePreviewHelper.extractStructuredPreview(staged.first, inferredExt)
+                } else {
+                    OfficePreviewHelper.extractStructuredPreview(File(path))
+                }
+            }
+            res.onSuccess { structuredDoc = it }
+                .onFailure { errorMsg = it.message ?: "Error" }
+        } catch (t: Throwable) {
+            errorMsg = t.message ?: "Error"
+        } finally {
+            stagedTmp?.let { tmp -> withContext(Dispatchers.IO) { runCatching { tmp.delete() } } }
+        }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .paperSurface()
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
-                .background(MaterialTheme.colorScheme.surface)
+                .height(58.dp)
+                .background(if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 4.dp)
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(file.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    stringResource(R.string.office_preview_badge),
+                    text = structuredDoc?.formatLabel?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.office_structured_badge),
                     style = MaterialTheme.typography.labelSmall,
-                    color = TodFilesColors.FolderAmber,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            IconButton(onClick = { fontSizeSp = (fontSizeSp - 2).coerceAtLeast(12) }) {
+                Icon(Icons.Filled.TextDecrease, contentDescription = stringResource(R.string.cd_font_decrease))
+            }
+            IconButton(onClick = { fontSizeSp = (fontSizeSp + 2).coerceAtMost(26) }) {
+                Icon(Icons.Filled.TextIncrease, contentDescription = stringResource(R.string.cd_font_increase))
+            }
+            IconButton(onClick = {
+                searchOpen = !searchOpen
+                if (!searchOpen) searchQuery = ""
+            }) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Filled.Close else Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.action_search)
+                )
+            }
+            if (!isContentUri && onShare != null) {
+                IconButton(onClick = { onShare(path) }) {
+                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share))
+                }
             }
             IconButton(onClick = { onOpenExternal(path) }) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with))
             }
         }
         HorizontalDivider(thickness = 1.dp, color = ext.border)
+
+        if (searchOpen) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(stringResource(R.string.pdf_search_hint)) },
+                singleLine = true,
+                shape = TodFilesRadius.Pill,
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.action_cancel))
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -601,36 +703,14 @@ fun OfficePreviewScreen(
                         Text(stringResource(R.string.action_open_with))
                     }
                 }
-                text == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                else -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        tonalElevation = 0.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, ext.border, RoundedCornerShape(10.dp))
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.office_preview_disclaimer),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.mutedText
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    SelectionContainer {
-                        Text(
-                            text = text!!.ifBlank { stringResource(R.string.office_preview_empty) },
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
+                structuredDoc == null -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                else -> StructuredDocumentView(
+                    document = structuredDoc!!,
+                    fontSizeSp = fontSizeSp,
+                    searchQuery = searchQuery,
+                    onNotify = onNotify,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }

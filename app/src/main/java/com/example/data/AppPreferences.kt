@@ -10,6 +10,7 @@ import com.example.core.fs.CustomVideoPreset
 import com.example.core.fs.DateFormatStyle
 import com.example.core.fs.DisplayLayoutMath
 import com.example.core.fs.DisplaySettings
+import com.example.core.fs.ExternalAccessMode
 import com.example.core.fs.FileGroupMode
 import com.example.core.fs.FolderSortCodec
 import com.example.core.fs.FolderSortConfig
@@ -20,6 +21,7 @@ import com.example.core.fs.RepeatMode
 import com.example.core.fs.SearchMatcher
 import com.example.core.fs.SortField
 import com.example.core.fs.SortOrder
+import com.example.core.fs.StatusBarMode
 import com.example.core.fs.SubtitleStylePrefs
 import com.example.core.fs.ThemeMode
 import com.example.core.fs.VideoAspectMode
@@ -68,6 +70,8 @@ enum class StartLocation {
 
 data class UserPrefs(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val statusBarMode: StatusBarMode = StatusBarMode.SHOW_ALWAYS,
+    val externalAccessMode: ExternalAccessMode = ExternalAccessMode.TODFILES_PICKER,
     val viewMode: ViewMode = ViewMode.EXTENDED_LIST,
     val displaySettings: DisplaySettings = DisplaySettings(),
     val folderDisplayOverrides: Map<String, DisplaySettings> = emptyMap(),
@@ -195,6 +199,12 @@ class AppPreferences(context: Context) {
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name)!!)
             }.getOrDefault(ThemeMode.SYSTEM),
+            statusBarMode = runCatching {
+                StatusBarMode.valueOf(prefs.getString(KEY_STATUS_BAR_MODE, StatusBarMode.SHOW_ALWAYS.name)!!)
+            }.getOrDefault(StatusBarMode.SHOW_ALWAYS),
+            externalAccessMode = runCatching {
+                ExternalAccessMode.valueOf(prefs.getString(KEY_EXTERNAL_ACCESS_MODE, ExternalAccessMode.TODFILES_PICKER.name)!!)
+            }.getOrDefault(ExternalAccessMode.TODFILES_PICKER),
             viewMode = globalDisplay.viewMode,
             displaySettings = globalDisplay,
             folderDisplayOverrides = overrides,
@@ -286,6 +296,16 @@ class AppPreferences(context: Context) {
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME, mode.name).apply()
         _state.value = _state.value.copy(themeMode = mode)
+    }
+
+    fun setStatusBarMode(mode: StatusBarMode) {
+        prefs.edit().putString(KEY_STATUS_BAR_MODE, mode.name).apply()
+        _state.value = _state.value.copy(statusBarMode = mode)
+    }
+
+    fun setExternalAccessMode(mode: ExternalAccessMode) {
+        prefs.edit().putString(KEY_EXTERNAL_ACCESS_MODE, mode.name).apply()
+        _state.value = _state.value.copy(externalAccessMode = mode)
     }
 
     fun setViewMode(mode: ViewMode, folderPath: String? = null) {
@@ -937,6 +957,8 @@ class AppPreferences(context: Context) {
         val merged = snapshot.copy(safTreeUris = preservedSaf)
         prefs.edit()
             .putString(KEY_THEME, merged.themeMode.name)
+            .putString(KEY_STATUS_BAR_MODE, merged.statusBarMode.name)
+            .putString(KEY_EXTERNAL_ACCESS_MODE, merged.externalAccessMode.name)
             .putString(KEY_VIEW, merged.viewMode.name)
             .putInt(KEY_ICON_SCALE, merged.displaySettings.iconScalePercent)
             .putInt(KEY_TEXT_SCALE, merged.displaySettings.textScalePercent)
@@ -1005,12 +1027,14 @@ class AppPreferences(context: Context) {
             PrefsResetCategory.APPEARANCE -> {
                 prefs.edit()
                     .remove(KEY_THEME)
+                    .remove(KEY_STATUS_BAR_MODE)
                     .remove(KEY_SIZE_BINARY)
                     .remove(KEY_DATE_STYLE)
                     .remove(KEY_ALWAYS_DRAWER)
                     .apply()
                 _state.value = _state.value.copy(
                     themeMode = ThemeMode.SYSTEM,
+                    statusBarMode = StatusBarMode.SHOW_ALWAYS,
                     sizeUnitBinary = true,
                     dateFormatStyle = DateFormatStyle.MEDIUM,
                     alwaysShowDrawerIcon = true
@@ -1245,6 +1269,8 @@ class AppPreferences(context: Context) {
         private const val MAX_VIDEO_POSITIONS = 64
 
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_STATUS_BAR_MODE = "status_bar_mode"
+        private const val KEY_EXTERNAL_ACCESS_MODE = "external_access_mode"
         private const val KEY_VIEW = "view_mode"
         private const val KEY_ICON_SCALE = "display_icon_scale"
         private const val KEY_TEXT_SCALE = "display_text_scale"

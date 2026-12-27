@@ -56,17 +56,57 @@ class SplitPackageInstaller(private val context: Context) {
         runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
     /**
-     * Preserves standard single-APK installation via FileProvider -> ACTION_VIEW.
+     * Launches standard single-APK installation via FileProvider while explicitly excluding
+     * TodFiles's own packageName so `ACTION_VIEW` never loops back into `MainActivity` when
+     * TodFiles is set as the default handler for `.apk` files.
      */
     fun launchLegacySingleApkInstall(apkPath: String): Result<Unit> = runCatching {
         val file = File(apkPath)
         require(file.exists() && file.isFile) { "APK file not found" }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
+        val pm = context.packageManager
+
+        @Suppress("DEPRECATION")
+        val candidateActions = listOf(Intent.ACTION_INSTALL_PACKAGE, Intent.ACTION_VIEW)
+        var targetPkg: String? = null
+        var targetCls: String? = null
+        var chosenAction: String = Intent.ACTION_VIEW
+
+        for (act in candidateActions) {
+            val probe = Intent(act).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(probe, android.content.pm.PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(probe, 0)
+            }.filter { it.activityInfo != null && it.activityInfo.packageName != context.packageName }
+
+            val preferred = matches.firstOrNull {
+                (it.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            } ?: matches.firstOrNull()
+
+            if (preferred != null) {
+                targetPkg = preferred.activityInfo.packageName
+                targetCls = preferred.activityInfo.name
+                chosenAction = act
+                break
+            }
+        }
+
+        val launchIntent = Intent(chosenAction).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (targetPkg != null && targetCls != null) {
+                setClassName(targetPkg, targetCls)
+            }
         }
-        context.startActivity(intent)
+        require(targetPkg != null || launchIntent.resolveActivity(pm)?.packageName != context.packageName) {
+            "System package installer not found"
+        }
+        context.startActivity(launchIntent)
     }
 
     /**

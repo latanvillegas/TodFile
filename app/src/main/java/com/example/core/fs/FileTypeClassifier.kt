@@ -105,7 +105,8 @@ object FileTypeClassifier {
             "html", "htm" -> "text/html"
             "csv" -> "text/csv"
             "rtf" -> "application/rtf"
-            "txt", "md", "log", "kt", "kts", "java", "py", "js", "ts", "css", "c", "cpp", "h", "sh", "yaml", "yml" -> "text/plain"
+            "md", "markdown" -> "text/markdown"
+            "txt", "log", "kt", "kts", "java", "py", "js", "ts", "css", "c", "cpp", "h", "sh", "yaml", "yml" -> "text/plain"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "xls" -> "application/vnd.ms-excel"
@@ -126,15 +127,19 @@ object FileTypeClassifier {
         val fileMime = mimeTypeFor(fileName).lowercase(Locale.ROOT)
         val fileTypePrefix = fileMime.substringBefore('/', "")
         val isPkg = isPackageFile(fileName)
+        val isTextKind = classify(fileName, false) == FileKind.TEXT
         for (pat in cleaned) {
             if (pat == fileMime) return true
+            if (pat == "application/octet-stream") return true
+            if (pat == "text/plain" && isTextKind) return true
             if (pat.endsWith("/*")) {
                 val patPrefix = pat.substringBefore('/')
                 if (patPrefix == "*" || (fileTypePrefix.isNotEmpty() && patPrefix == fileTypePrefix)) {
                     return true
                 }
+                if (patPrefix == "text" && isTextKind) return true
             }
-            if (isPkg && (pat == "application/vnd.android.package-archive" || pat == "application/octet-stream")) {
+            if (isPkg && pat == "application/vnd.android.package-archive") {
                 return true
             }
         }

@@ -552,9 +552,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             requestUnknownSourcesPermission()
             return
         }
-        splitInstaller.launchLegacySingleApkInstall(path).onFailure {
-            showToast(ctx.getString(R.string.msg_no_app_to_open))
-        }
+        splitInstaller.launchLegacySingleApkInstall(path)
+            .onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    inspectingPackage = null,
+                    appsLoaded = false,
+                    packageFilesLoaded = false
+                )
+            }
+            .onFailure {
+                showToast(ctx.getString(R.string.msg_no_app_to_open))
+            }
     }
 
     fun installSplitContainer(summary: PackageInspectionSummary) {

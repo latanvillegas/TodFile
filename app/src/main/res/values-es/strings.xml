@@ -1019,4 +1019,30 @@
         <item quantity="one">%1$d elemento restaurado</item>
         <item quantity="other">%1$d elementos restaurados</item>
     </plurals>
+
+    <string name="pkg_action_update_apk">Actualizar</string>
+    <string name="pkg_action_reinstall_apk">Reinstalar</string>
+    <string name="office_structured_badge">Vista estructurada</string>
+    <string name="cd_font_decrease">Reducir tamaño de letra</string>
+    <string name="cd_font_increase">Aumentar tamaño de letra</string>
+    <string name="md_mode_reader">Lectura</string>
+    <string name="md_switch_to_edit">Editar código Markdown</string>
+    <string name="md_switch_to_reader">Vista de lectura Markdown</string>
+    <string name="picker_todfiles_subtitle">Selector local de archivos TodFiles</string>
+    <string name="picker_confirm_attach">Seleccionar (%1$d)</string>
+
+    <string name="settings_status_bar_title">Barra de estado del sistema</string>
+    <string name="settings_status_bar_show_always">Mostrar siempre</string>
+    <string name="settings_status_bar_hide_viewers">Ocultar en visores y reproductores</string>
+    <string name="settings_status_bar_hide_always">Ocultar en toda la aplicación (pantalla completa)</string>
+
+    <string name="settings_privacy_external_section">Privacidad y acceso de otras aplicaciones</string>
+    <string name="settings_external_access_title">Acceso desde otras aplicaciones (Gemini, navegador, etc.)</string>
+    <string name="settings_external_mode_isolated">Solo uso interno · Aislado (privacidad máxima)</string>
+    <string name="settings_external_mode_isolated_desc">Oculta TodFiles por completo ante otras aplicaciones y el selector de archivos de Android.</string>
+    <string name="settings_external_mode_picker">Abrir interfaz completa de TodFiles</string>
+    <string name="settings_external_mode_picker_desc">Abre el explorador visual de TodFiles (categorías, portadas y cuadrícula tablet) cuando lo eliges al subir archivos en Gemini u otras apps.</string>
+    <string name="settings_external_mode_saf">Panel lateral de Android (SAF) + Selector</string>
+    <string name="settings_external_mode_saf_desc">Expone también Almacenamiento principal y Descargas dentro del panel lateral nativo del selector de Android.</string>
+    <string name="settings_external_access_updated">Acceso externo: %1$s</string>
 </resources>

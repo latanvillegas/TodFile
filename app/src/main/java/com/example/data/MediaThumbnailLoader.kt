@@ -1395,6 +1395,22 @@ object MediaThumbnailLoader {
         if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
             return scaleDown(drawable.bitmap, sizePx, recyclePrivateSource = false)
         }
+        if (drawable is android.graphics.drawable.AdaptiveIconDrawable) {
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(0xFFFFFFFF.toInt())
+            val inset = (-sizePx * 0.25f).toInt()
+            val expandMax = sizePx - inset
+            drawable.background?.let { bg ->
+                bg.setBounds(inset, inset, expandMax, expandMax)
+                bg.draw(canvas)
+            }
+            drawable.foreground?.let { fg ->
+                fg.setBounds(inset, inset, expandMax, expandMax)
+                fg.draw(canvas)
+            }
+            return bitmap
+        }
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, sizePx, sizePx)

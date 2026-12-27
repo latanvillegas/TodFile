@@ -449,13 +449,23 @@ fun PackageInspectorDialog(
                     }
                 }
                 summary.canInstallViaSplitSession -> {
+                    val splitLabelRes = when (summary.comparison.relation) {
+                        PackageInstallRelation.UPDATE -> R.string.pkg_action_update_apk
+                        PackageInstallRelation.INSTALLED_SAME -> R.string.pkg_action_reinstall_apk
+                        else -> R.string.pkg_install_split
+                    }
                     Button(onClick = { onInstallSplitContainer(summary) }) {
-                        Text(stringResource(R.string.pkg_install_split))
+                        Text(stringResource(splitLabelRes))
                     }
                 }
                 summary.canInstallDirectly -> {
+                    val apkLabelRes = when (summary.comparison.relation) {
+                        PackageInstallRelation.UPDATE -> R.string.pkg_action_update_apk
+                        PackageInstallRelation.INSTALLED_SAME -> R.string.pkg_action_reinstall_apk
+                        else -> R.string.pkg_install_apk
+                    }
                     Button(onClick = { onInstallLegacyApk(summary.sourcePath) }) {
-                        Text(stringResource(R.string.pkg_install_apk))
+                        Text(stringResource(apkLabelRes))
                     }
                 }
                 else -> {

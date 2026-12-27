@@ -235,44 +235,68 @@ fun PdfViewerScreen(
         isOpening = true
         errorResId = null
         pageCount = 0
-        val openResult = withContext(Dispatchers.IO) {
-            runCatching {
-                val pfd = if (isContentUri) {
-                    context.contentResolver.openFileDescriptor(Uri.parse(path), "r")
+        var uncommittedPair: Pair<ParcelFileDescriptor, PdfRenderer>? = null
+        try {
+            val openResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pfd = if (isContentUri) {
+                        context.contentResolver.openFileDescriptor(Uri.parse(path), "r")
+                    } else {
+                        val file = File(path)
+                        if (!file.exists() || !file.isFile) return@runCatching Result.failure(NoSuchElementException())
+                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    } ?: return@runCatching Result.failure(NoSuchElementException())
+
+                    try {
+                        val renderer = PdfRenderer(pfd)
+                        Result.success(pfd to renderer)
+                    } catch (t: Throwable) {
+                        runCatching { pfd.close() }
+                        Result.failure(t)
+                    }
+                }.getOrElse { Result.failure(it) }
+            }
+
+            openResult.onSuccess { pair ->
+                uncommittedPair = pair
+                val count = pair.second.pageCount
+                if (count <= 0) {
+                    runCatching { pair.second.close() }
+                    runCatching { pair.first.close() }
+                    uncommittedPair = null
+                    errorResId = R.string.pdf_empty_error
                 } else {
-                    val file = File(path)
-                    if (!file.exists() || !file.isFile) return@runCatching Result.failure(NoSuchElementException())
-                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                } ?: return@runCatching Result.failure(NoSuchElementException())
-
-                try {
-                    val renderer = PdfRenderer(pfd)
-                    Result.success(pfd to renderer)
-                } catch (t: Throwable) {
-                    runCatching { pfd.close() }
-                    Result.failure(t)
+                    val clamped = currentPage.coerceIn(0, count - 1)
+                    currentPage = clamped
+                    rendererHolder = pair
+                    uncommittedPair = null
+                    pageCount = count
                 }
-            }.getOrElse { Result.failure(it) }
+            }.onFailure { err ->
+                errorResId = when (err) {
+                    is SecurityException -> R.string.pdf_protected_error
+                    else -> R.string.pdf_corrupted_error
+                }
+            }
+        } catch (ce: CancellationException) {
+            uncommittedPair?.let {
+                runCatching { it.second.close() }
+                runCatching { it.first.close() }
+            }
+            throw ce
+        } finally {
+            isOpening = false
         }
+    }
 
-        openResult.onSuccess { pair ->
-            rendererHolder = pair
-            val count = pair.second.pageCount
-            if (count <= 0) {
-                errorResId = R.string.pdf_empty_error
-            } else {
-                val clamped = currentPage.coerceIn(0, count - 1)
-                pageCount = count
-                currentPage = clamped
-                pagerState.scrollToPage(clamped)
-            }
-        }.onFailure { err ->
-            errorResId = when (err) {
-                is SecurityException -> R.string.pdf_protected_error
-                else -> R.string.pdf_corrupted_error
+    // Scroll to initial/restored page only AFTER isOpening is false and HorizontalPager is composed
+    LaunchedEffect(rendererHolder, pageCount, isOpening) {
+        if (!isOpening && rendererHolder != null && pageCount > 0) {
+            val target = currentPage.coerceIn(0, pageCount - 1)
+            if (pagerState.currentPage != target) {
+                pagerState.scrollToPage(target)
             }
         }
-        isOpening = false
     }
 
     val backdrop = when (readingFilter) {
@@ -280,6 +304,13 @@ fun PdfViewerScreen(
         PdfReadingFilter.SEPIA -> Color(0xFF2B241B)
         PdfReadingFilter.ORIGINAL -> if (ext.isAmoledDark) Color.Black else MaterialTheme.colorScheme.background
     }
+
+    val useLightChrome = readingFilter == PdfReadingFilter.ORIGINAL && !ext.isAmoledDark
+    val chromeBg = if (useLightChrome) ext.cardSurface.copy(alpha = 0.94f) else Color(0xFF121316).copy(alpha = 0.84f)
+    val chromeBorder = if (useLightChrome) ext.border else Color.White.copy(alpha = 0.14f)
+    val chromeContent = if (useLightChrome) MaterialTheme.colorScheme.onSurface else Color.White
+    val chromeMuted = if (useLightChrome) ext.mutedText else Color.White.copy(alpha = 0.75f)
+    val chromeDisabled = if (useLightChrome) ext.mutedText.copy(alpha = 0.42f) else Color.Gray
 
     fun jumpToPage(targetIdx: Int) {
         if (pageCount <= 0) return
@@ -376,8 +407,10 @@ fun PdfViewerScreen(
                                             isCurrentPageZoomed = next > 1.02f
                                         }
                                         if (next > 1.02f) {
-                                            pageOffsetX += pan.x
-                                            pageOffsetY += pan.y
+                                            val maxX = ((size.width * (next - 1f)) * 0.5f).coerceAtLeast(0f)
+                                            val maxY = ((size.height * (next - 1f)) * 0.5f).coerceAtLeast(0f)
+                                            pageOffsetX = (pageOffsetX + pan.x).coerceIn(-maxX, maxX)
+                                            pageOffsetY = (pageOffsetY + pan.y).coerceIn(-maxY, maxY)
                                         } else {
                                             pageOffsetX = 0f
                                             pageOffsetY = 0f
@@ -461,23 +494,23 @@ fun PdfViewerScreen(
         }
 
         if (chromeVisible) {
-            // Top floating pill bar
+            // Top floating pill bar (theme-harmonized across Paper, Light, AMOLED, Night & Sepia)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .clip(TodFilesRadius.Pill)
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                    .background(chromeBg)
+                    .border(1.dp, chromeBorder, TodFilesRadius.Pill)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
                     .align(Alignment.TopCenter)
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = chromeContent)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(displayName, color = chromeContent, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (pageCount > 0) {
                         val modeLabel = when (readingFilter) {
                             PdfReadingFilter.ORIGINAL -> ""
@@ -486,7 +519,7 @@ fun PdfViewerScreen(
                         }
                         Text(
                             stringResource(R.string.pdf_page_indicator, currentPage + 1, pageCount) + modeLabel,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = chromeMuted,
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -504,7 +537,7 @@ fun PdfViewerScreen(
                                 PdfReadingFilter.SEPIA -> Icons.Filled.Palette
                             },
                             contentDescription = stringResource(R.string.pdf_reading_mode_toggle),
-                            tint = if (readingFilter != PdfReadingFilter.ORIGINAL) TodFilesColors.FolderAmber else Color.White
+                            tint = if (readingFilter != PdfReadingFilter.ORIGINAL) TodFilesColors.FolderAmber else chromeContent
                         )
                     }
                     val isMarked = currentPage in bookmarks
@@ -512,31 +545,31 @@ fun PdfViewerScreen(
                         Icon(
                             imageVector = if (isMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             contentDescription = stringResource(R.string.reader_bookmark_toggle),
-                            tint = if (isMarked) TodFilesColors.FolderAmber else Color.White
+                            tint = if (isMarked) TodFilesColors.FolderAmber else chromeContent
                         )
                     }
                     IconButton(onClick = { showThumbs = !showThumbs }) {
                         Icon(
                             imageVector = Icons.Filled.GridView,
                             contentDescription = stringResource(R.string.pdf_thumbnails_toggle),
-                            tint = if (showThumbs) TodFilesColors.SettingsTeal else Color.White
+                            tint = if (showThumbs) MaterialTheme.colorScheme.primary else chromeContent
                         )
                     }
                     IconButton(onClick = { showSearchDialog = true }) {
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = stringResource(R.string.action_search),
-                            tint = Color.White
+                            tint = chromeContent
                         )
                     }
                 }
                 if (!isContentUri) {
                     IconButton(onClick = { onShare(path) }) {
-                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = chromeContent)
                     }
                 }
                 IconButton(onClick = { onOpenExternal(path) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = chromeContent)
                 }
             }
 
@@ -549,7 +582,7 @@ fun PdfViewerScreen(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 78.dp)
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.84f))
+                        .background(chromeBg)
                 ) {
                     items((0 until pageCount).toList(), key = { it }) { pageIdx ->
                         var thumb by remember(holder, pageIdx) { mutableStateOf(thumbCache.get(pageIdx)) }
@@ -582,7 +615,7 @@ fun PdfViewerScreen(
                                 .clip(RoundedCornerShape(6.dp))
                                 .border(
                                     width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) TodFilesColors.SettingsTeal else Color.White.copy(alpha = 0.25f),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else chromeBorder,
                                     shape = RoundedCornerShape(6.dp)
                                 )
                                 .clickable { jumpToPage(pageIdx) }
@@ -602,7 +635,7 @@ fun PdfViewerScreen(
                             Text(
                                 text = if (pageIdx in bookmarks) "★ ${pageIdx + 1}" else "${pageIdx + 1}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = chromeContent
                             )
                         }
                     }
@@ -617,8 +650,8 @@ fun PdfViewerScreen(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 20.dp)
                         .clip(TodFilesRadius.Pill)
-                        .background(Color.Black.copy(alpha = 0.78f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                        .background(chromeBg)
+                        .border(1.dp, chromeBorder, TodFilesRadius.Pill)
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
                     IconButton(
@@ -630,12 +663,12 @@ fun PdfViewerScreen(
                         Icon(
                             Icons.Filled.ChevronLeft,
                             contentDescription = stringResource(R.string.cd_previous),
-                            tint = if (currentPage > 0) Color.White else Color.Gray
+                            tint = if (currentPage > 0) chromeContent else chromeDisabled
                         )
                     }
                     Text(
                         text = "${currentPage + 1} / $pageCount",
-                        color = Color.White,
+                        color = chromeContent,
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier
                             .clip(TodFilesRadius.Pill)
@@ -651,7 +684,7 @@ fun PdfViewerScreen(
                         Icon(
                             Icons.Filled.ChevronRight,
                             contentDescription = stringResource(R.string.cd_next),
-                            tint = if (currentPage < pageCount - 1) Color.White else Color.Gray
+                            tint = if (currentPage < pageCount - 1) chromeContent else chromeDisabled
                         )
                     }
                 }

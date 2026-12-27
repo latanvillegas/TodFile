@@ -30,10 +30,16 @@
         android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
 
-    <!-- Android 11+ package visibility strictly to resolve system SAF document picker safely -->
+    <!-- Android 11+ package visibility strictly to resolve system SAF document picker & package installer safely -->
     <queries>
         <intent>
             <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data
+                android:mimeType="application/vnd.android.package-archive"
+                android:scheme="content" />
         </intent>
     </queries>
 
