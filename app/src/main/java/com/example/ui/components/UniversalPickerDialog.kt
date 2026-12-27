@@ -95,13 +95,14 @@ private data class PickerEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long,
     val lastModified: Long,
-    val isRestricted: Boolean
+    val isRestricted: Boolean,
+    val fileItem: com.example.core.fs.FileItem
 )
 
 /**
  * Reusable Material 3 universal file and folder picker aligned with pure AMOLED (#000000) /
- * light (#FFFFFF). Respects storage volumes, bookmarks, recents, breadcrumbs, search, sort,
- * read/write indicators, restricted Android paths, and an optional collapsed manual path entry.
+ * light (#FFFFFF) and paper themes. Respects storage volumes, bookmarks, recents, breadcrumbs,
+ * search, sort, real thumbnails/icons, MIME filters, save-as filename, and restricted paths.
  */
 @Composable
 fun UniversalPickerDialog(
@@ -116,6 +117,9 @@ fun UniversalPickerDialog(
     modifier: Modifier = Modifier,
     requireWritable: Boolean = false,
     allowedExtensions: Set<String>? = null,
+    allowedMimePatterns: List<String>? = null,
+    saveFileNameInitial: String? = null,
+    onConfirmSaveInFolder: ((folderPath: String, fileName: String) -> Unit)? = null,
     onLaunchSaf: (() -> Unit)? = null
 ) {
     val ext = LocalTodFilesColors.current
@@ -142,6 +146,7 @@ fun UniversalPickerDialog(
     var newFolderError by remember { mutableStateOf<String?>(null) }
     var showAdvancedPath by remember { mutableStateOf(false) }
     var manualPath by remember(currentDir) { mutableStateOf(currentDir) }
+    var saveFileName by remember(saveFileNameInitial) { mutableStateOf(saveFileNameInitial.orEmpty()) }
     var reloadTick by remember { mutableIntStateOf(0) }
     val selectedPaths = remember { mutableStateListOf<String>() }
 
@@ -152,7 +157,9 @@ fun UniversalPickerDialog(
     val errFolderExists = stringResource(R.string.picker_folder_exists)
     val errFolderFailed = stringResource(R.string.picker_folder_create_failed)
 
-    LaunchedEffect(currentDir, query, sortMode, allowedExtensions, reloadTick) {
+    val isSaveMode = mode == PickerMode.FOLDER && onConfirmSaveInFolder != null
+
+    LaunchedEffect(currentDir, query, sortMode, allowedExtensions, allowedMimePatterns, reloadTick) {
         withContext(Dispatchers.IO) {
             val f = File(currentDir)
             if (SafePathGuard.isRestrictedAndroidPath(currentDir)) {
@@ -192,16 +199,32 @@ fun UniversalPickerDialog(
                     val extLower = child.extension.lowercase(Locale.ROOT)
                     if (extLower !in allowedExtensions) return@mapNotNull null
                 }
+                if (child.isFile && !allowedMimePatterns.isNullOrEmpty()) {
+                    if (!FileTypeClassifier.matchesMimeFilter(child.name, allowedMimePatterns)) {
+                        return@mapNotNull null
+                    }
+                }
                 if (normQuery.isNotEmpty() && !child.name.lowercase(Locale.ROOT).contains(normQuery)) {
                     return@mapNotNull null
                 }
+                val isDir = child.isDirectory
+                val sizeB = if (child.isFile) child.length() else 0L
+                val lm = child.lastModified()
                 PickerEntry(
                     path = child.absolutePath,
                     name = child.name,
-                    isDirectory = child.isDirectory,
-                    sizeBytes = if (child.isFile) child.length() else 0L,
-                    lastModified = child.lastModified(),
-                    isRestricted = SafePathGuard.isRestrictedAndroidPath(child.absolutePath)
+                    isDirectory = isDir,
+                    sizeBytes = sizeB,
+                    lastModified = lm,
+                    isRestricted = SafePathGuard.isRestrictedAndroidPath(child.absolutePath),
+                    fileItem = com.example.core.fs.FileItem(
+                        path = child.absolutePath,
+                        name = child.name,
+                        isDirectory = isDir,
+                        size = sizeB,
+                        lastModified = lm,
+                        kind = FileTypeClassifier.classify(child.name, isDir)
+                    )
                 )
             }
             val sorted = when (sortMode) {
@@ -224,8 +247,10 @@ fun UniversalPickerDialog(
         }
     }
 
+    val saveNameValid = !isSaveMode || saveFileNameInitial == null ||
+        SafePathGuard.isValidEntryName(saveFileName.trim())
     val confirmEnabled = when (mode) {
-        PickerMode.FOLDER -> !dirRestricted && dirError == null && (!requireWritable || dirWritable)
+        PickerMode.FOLDER -> !dirRestricted && dirError == null && (!requireWritable || dirWritable) && saveNameValid
         PickerMode.SINGLE_FILE -> selectedPaths.size == 1
         PickerMode.MULTIPLE_FILES -> selectedPaths.isNotEmpty()
     }
@@ -611,17 +636,20 @@ fun UniversalPickerDialog(
                                         )
                                         Spacer(Modifier.width(4.dp))
                                     }
-                                    Icon(
-                                        imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
-                                        contentDescription = null,
-                                        tint = when {
-                                            entry.isRestricted -> ext.mutedText
-                                            entry.isDirectory -> TodFilesColors.FolderAmber
-                                            isSelected -> TodFilesColors.SettingsTeal
-                                            else -> ext.mutedText
-                                        },
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    if (entry.isRestricted) {
+                                        Icon(
+                                            imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                                            contentDescription = null,
+                                            tint = ext.mutedText,
+                                            modifier = Modifier.size(38.dp)
+                                        )
+                                    } else {
+                                        FileIconOrThumbnail(
+                                            item = entry.fileItem,
+                                            size = 38.dp,
+                                            reqThumbnailPx = 160
+                                        )
+                                    }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -789,6 +817,20 @@ fun UniversalPickerDialog(
                     }
                 }
 
+                if (isSaveMode && saveFileNameInitial != null) {
+                    HorizontalDivider(thickness = 1.dp, color = ext.border)
+                    OutlinedTextField(
+                        value = saveFileName,
+                        onValueChange = { saveFileName = it },
+                        label = { Text(stringResource(R.string.label_name)) },
+                        singleLine = true,
+                        isError = !saveNameValid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
                 // Footer actions
                 Row(
                     horizontalArrangement = Arrangement.End,
@@ -815,7 +857,9 @@ fun UniversalPickerDialog(
                     Button(
                         enabled = confirmEnabled,
                         onClick = {
-                            if (mode == PickerMode.FOLDER) {
+                            if (isSaveMode) {
+                                onConfirmSaveInFolder?.invoke(currentDir, saveFileName.trim())
+                            } else if (mode == PickerMode.FOLDER) {
                                 onConfirmPaths(listOf(currentDir))
                             } else {
                                 onConfirmPaths(selectedPaths.toList())
@@ -826,8 +870,11 @@ fun UniversalPickerDialog(
                     ) {
                         Text(
                             stringResource(
-                                if (mode == PickerMode.FOLDER) R.string.picker_select_this_folder
-                                else R.string.action_select
+                                when {
+                                    isSaveMode -> R.string.action_save
+                                    mode == PickerMode.FOLDER -> R.string.picker_select_this_folder
+                                    else -> R.string.action_select
+                                }
                             )
                         )
                     }

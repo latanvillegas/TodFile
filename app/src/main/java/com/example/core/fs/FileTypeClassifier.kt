@@ -84,20 +84,27 @@ object FileTypeClassifier {
             "mp3" -> "audio/mpeg"
             "flac" -> "audio/flac"
             "wav" -> "audio/wav"
-            "ogg", "opus" -> "audio/ogg"
+            "ogg" -> "audio/ogg"
+            "opus" -> "audio/opus"
             "m4a", "aac" -> "audio/mp4"
             "pdf" -> "application/pdf"
+            "epub" -> "application/epub+zip"
+            "cbz" -> "application/vnd.comicbook+zip"
             "zip" -> "application/zip"
             "rar" -> "application/vnd.rar"
             "7z" -> "application/x-7z-compressed"
             "tar" -> "application/x-tar"
             "gz", "tgz" -> "application/gzip"
+            "bz2", "tbz2" -> "application/x-bzip2"
+            "xz", "txz" -> "application/x-xz"
             "apk" -> "application/vnd.android.package-archive"
-            "apks", "xapk", "apkm", "aab" -> "application/zip"
+            "apkm" -> "application/vnd.apkm"
+            "apks", "xapk", "aab" -> "application/zip"
             "json" -> "application/json"
             "xml" -> "text/xml"
             "html", "htm" -> "text/html"
             "csv" -> "text/csv"
+            "rtf" -> "application/rtf"
             "txt", "md", "log", "kt", "kts", "java", "py", "js", "ts", "css", "c", "cpp", "h", "sh", "yaml", "yml" -> "text/plain"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -105,8 +112,33 @@ object FileTypeClassifier {
             "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             "ppt" -> "application/vnd.ms-powerpoint"
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "odt" -> "application/vnd.oasis.opendocument.text"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
             else -> "*/*"
         }
+    }
+
+    fun matchesMimeFilter(fileName: String, mimePatterns: List<String>?): Boolean {
+        if (mimePatterns.isNullOrEmpty()) return true
+        val cleaned = mimePatterns.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty() || "*/*" in cleaned || "*" in cleaned) return true
+        val fileMime = mimeTypeFor(fileName).lowercase(Locale.ROOT)
+        val fileTypePrefix = fileMime.substringBefore('/', "")
+        val isPkg = isPackageFile(fileName)
+        for (pat in cleaned) {
+            if (pat == fileMime) return true
+            if (pat.endsWith("/*")) {
+                val patPrefix = pat.substringBefore('/')
+                if (patPrefix == "*" || (fileTypePrefix.isNotEmpty() && patPrefix == fileTypePrefix)) {
+                    return true
+                }
+            }
+            if (isPkg && (pat == "application/vnd.android.package-archive" || pat == "application/octet-stream")) {
+                return true
+            }
+        }
+        return false
     }
 
     fun isZipReadable(name: String): Boolean {

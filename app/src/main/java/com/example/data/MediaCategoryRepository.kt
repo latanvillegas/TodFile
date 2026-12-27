@@ -33,7 +33,7 @@ class MediaCategoryRepository(private val context: Context) {
         map[MediaCategory.NEW_FILES] = summarizeRecentFiles(limit = 400, sinceSeconds = thirtyDaysAgoSeconds, showHidden = showHidden)
         coroutineContext.ensureActive()
         val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        map[MediaCategory.DOWNLOADS] = summarizeDirectoryShallow(downloadsDir, showHidden)
+        map[MediaCategory.DOWNLOADS] = summarizeDirectoryBounded(downloadsDir, showHidden)
         map
     }
 
@@ -44,10 +44,7 @@ class MediaCategoryRepository(private val context: Context) {
             MediaCategory.VIDEOS -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
             MediaCategory.DOWNLOADS -> {
                 val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                dir.listFiles().orEmpty()
-                    .filter { it.exists() && (showHidden || (!it.isHidden && !it.name.startsWith("."))) }
-                    .map { it.toFileItem() }
-                    .sortedByDescending { it.lastModified }
+                collectDownloadsItemsBounded(dir, showHidden, maxItems = 600, maxDepth = 3)
             }
             MediaCategory.DOCUMENTS -> queryFilesByExtensions(DOC_EXTENSIONS, showHidden)
             MediaCategory.ARCHIVES -> queryFilesByExtensions(ARCHIVE_EXTENSIONS, showHidden)
@@ -163,26 +160,65 @@ class MediaCategoryRepository(private val context: Context) {
         return result
     }
 
-    private fun summarizeDirectoryShallow(dir: File, showHidden: Boolean): CategorySummary {
+    private fun summarizeDirectoryBounded(dir: File, showHidden: Boolean): CategorySummary {
         if (!dir.exists() || !dir.isDirectory) return CategorySummary()
-        val children = dir.listFiles().orEmpty()
-            .filter { showHidden || (!it.isHidden && !it.name.startsWith(".")) }
         var total = 0L
         var count = 0
-        children.forEach { file ->
-            count++
-            if (file.isFile) {
-                total += file.length().coerceAtLeast(0L)
-            } else if (!com.example.core.fs.SafePathGuard.isSymlink(file)) {
-                // Bounded quick folder sizing so home screen stays snappy
-                file.listFiles()?.forEach { sub ->
-                    if (sub.isFile && (showHidden || (!sub.isHidden && !sub.name.startsWith(".")))) {
-                        total += sub.length().coerceAtLeast(0L)
-                    }
+        var scanned = 0
+        fun walk(current: File, depth: Int) {
+            if (scanned >= 1200 || depth > 3) return
+            val children = current.listFiles() ?: return
+            for (child in children) {
+                if (scanned >= 1200) break
+                if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                if (com.example.core.fs.SafePathGuard.isRestrictedAndroidPath(child.path)) continue
+                scanned++
+                if (child.isFile) {
+                    count++
+                    total += child.length().coerceAtLeast(0L)
+                } else if (child.isDirectory && !com.example.core.fs.SafePathGuard.isSymlink(child)) {
+                    if (depth == 0) count++
+                    walk(child, depth + 1)
                 }
             }
         }
+        walk(dir, 0)
         return CategorySummary(count = count, totalBytes = total)
+    }
+
+    private suspend fun collectDownloadsItemsBounded(
+        rootDir: File,
+        showHidden: Boolean,
+        maxItems: Int,
+        maxDepth: Int
+    ): List<FileItem> {
+        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+        val out = ArrayList<FileItem>()
+        val seen = HashSet<String>()
+
+        suspend fun walk(dir: File, depth: Int) {
+            coroutineContext.ensureActive()
+            if (out.size >= maxItems || depth > maxDepth) return
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                if (out.size >= maxItems) break
+                if (!child.exists()) continue
+                if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
+                if (com.example.core.fs.SafePathGuard.isRestrictedAndroidPath(child.path)) continue
+                val abs = child.absolutePath
+                if (child.isDirectory) {
+                    if (com.example.core.fs.SafePathGuard.isSymlink(child)) continue
+                    if (depth == 0 && seen.add(abs)) {
+                        out.add(child.toFileItem())
+                    }
+                    walk(child, depth + 1)
+                } else if (child.isFile && seen.add(abs)) {
+                    out.add(child.toFileItem())
+                }
+            }
+        }
+        walk(rootDir, 0)
+        return out.sortedByDescending { it.lastModified }
     }
 
     private suspend fun summarizeMediaUri(uri: Uri, showHidden: Boolean): CategorySummary {
@@ -354,7 +390,7 @@ class MediaCategoryRepository(private val context: Context) {
             "txt", "md", "rtf", "odt", "ods", "odp", "csv", "epub"
         )
         private val ARCHIVE_EXTENSIONS = listOf(
-            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar", "apk", "apks", "xapk"
+            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar", "apk", "apks", "xapk", "apkm", "aab"
         )
     }
 }

@@ -73,7 +73,9 @@ import com.example.ui.components.ArchivePasswordDialog
 import com.example.ui.components.ConflictDialog
 import com.example.ui.components.MiniAudioPlayerBar
 import com.example.ui.components.PackageInspectorDialog
+import com.example.ui.components.PickerMode
 import com.example.ui.components.TodFilesDrawerSheet
+import com.example.ui.components.UniversalPickerDialog
 import com.example.ui.screens.AnalysisScreen
 import com.example.ui.screens.AppsScreen
 import com.example.ui.screens.ArchiveViewerScreen
@@ -438,6 +440,34 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                uiState.pendingSharedSend?.let { shared ->
+                    val defaultDir = remember(uiState.screen) {
+                        val cur = uiState.screen
+                        if (cur is AppScreen.Browser && File(cur.path).isDirectory) {
+                            cur.path
+                        } else {
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+                        }
+                    }
+                    UniversalPickerDialog(
+                        mode = PickerMode.FOLDER,
+                        title = stringResource(R.string.picker_external_save_title),
+                        initialPath = defaultDir,
+                        volumes = uiState.volumes,
+                        bookmarks = prefs.bookmarks,
+                        recentPaths = prefs.recentFolderPaths,
+                        requireWritable = true,
+                        saveFileNameInitial = shared.initialSingleName,
+                        onConfirmSaveInFolder = { folderPath, customName ->
+                            viewModel.confirmIncomingSendToFolder(folderPath, customName)
+                        },
+                        onDismiss = { viewModel.dismissPendingSharedSend() },
+                        onConfirmPaths = { selected ->
+                            selected.firstOrNull()?.let { viewModel.confirmIncomingSendToFolder(it, null) }
+                        }
+                    )
+                }
             }
         }
     }
@@ -467,9 +497,24 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_APPLICATION_PREFERENCES -> {
                 viewModel.navigateTo(AppScreen.Settings)
             }
+            android.app.DownloadManager.ACTION_VIEW_DOWNLOADS -> {
+                viewModel.openDownloadsFolderInBrowser()
+            }
+            "org.openintents.action.VIEW_DIRECTORY" -> {
+                val uri = intent.data
+                if (uri != null) {
+                    viewModel.handleExternalViewUri(uri, "resource/folder")
+                } else {
+                    viewModel.openDownloadsFolderInBrowser()
+                }
+            }
             Intent.ACTION_VIEW -> {
-                val uri = intent.data ?: return
-                viewModel.handleExternalViewUri(uri, intent.type)
+                val uri = intent.data
+                if (uri != null) {
+                    viewModel.handleExternalViewUri(uri, intent.type)
+                } else if (com.example.data.ExternalUriResolver.isDirectoryMime(intent.type)) {
+                    viewModel.openDownloadsFolderInBrowser()
+                }
             }
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

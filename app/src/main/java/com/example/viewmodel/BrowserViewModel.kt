@@ -139,6 +139,12 @@ data class PendingOpenChoice(
     val siblings: List<FileItem>
 )
 
+data class PendingSharedSend(
+    val uris: List<Uri>,
+    val hintMime: String?,
+    val initialSingleName: String? = null
+)
+
 data class BrowserUiState(
     val screen: AppScreen = AppScreen.Home,
     val hasStoragePermission: Boolean = false,
@@ -164,6 +170,7 @@ data class BrowserUiState(
     val trashLoaded: Boolean = false,
     val apps: List<AppEntry> = emptyList(),
     val appsLoaded: Boolean = false,
+    val backupStatusMessage: String? = null,
     val packageFiles: List<PackageInspectionSummary> = emptyList(),
     val packageFilesLoaded: Boolean = false,
     val packageFilesLoading: Boolean = false,
@@ -176,6 +183,7 @@ data class BrowserUiState(
     val archiveError: String? = null,
     val archivePasswordPrompt: ArchivePasswordPrompt? = null,
     val pendingOpenChoice: PendingOpenChoice? = null,
+    val pendingSharedSend: PendingSharedSend? = null,
     val cacheBytes: Long = 0L,
     val thumbnailCacheBytes: Long = 0L,
     val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
@@ -1983,12 +1991,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openHexViewer(path: String) = navigateTo(AppScreen.HexViewer(path))
     fun openCompare(leftPath: String, rightPath: String? = null) = navigateTo(AppScreen.Compare(leftPath, rightPath))
 
+    fun openDownloadsFolderInBrowser() {
+        val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (dl.exists() && dl.isDirectory) {
+            openFolderInBrowser(dl.absolutePath)
+        } else {
+            navigateTo(AppScreen.Category(MediaCategory.DOWNLOADS))
+        }
+    }
+
     fun handleExternalViewUri(uri: Uri, hintMime: String?) {
         val ctx = getApplication<Application>()
         if (!ExternalUriResolver.isSupportedScheme(uri)) {
             showToast(ctx.getString(R.string.msg_provider_unavailable))
             return
         }
+
+        // 1. Directory URIs (`file://`, ExternalStorageProvider, DownloadsProvider, TodFilesDocumentsProvider)
+        ExternalUriResolver.resolveLocalDirectoryIfSafe(ctx, uri)?.let { dir ->
+            openFolderInBrowser(dir.absolutePath)
+            return
+        }
+        if (ExternalUriResolver.isDirectoryMime(hintMime)) {
+            openDownloadsFolderInBrowser()
+            return
+        }
+
         val classified = ImageFormatSniffer.classifySource(uri.toString())
         if (classified.isFileUri) {
             val path = classified.localFilePath ?: uri.path
@@ -2001,8 +2029,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 return
             }
             val file = File(path)
-            if (!file.exists() || !file.isFile) {
+            if (!file.exists()) {
                 showToast(ctx.getString(R.string.err_not_found))
+                return
+            }
+            if (file.isDirectory) {
+                openFolderInBrowser(file.absolutePath)
                 return
             }
             openItem(
@@ -2023,12 +2055,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         // content:// URI — never convert arbitrarily to a filesystem path.
         viewModelScope.launch {
+            val rawCrType = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
+            }
+            if (ExternalUriResolver.isDirectoryMime(rawCrType)) {
+                openDownloadsFolderInBrowser()
+                return@launch
+            }
             val meta = withContext(Dispatchers.IO) {
                 ExternalUriResolver.queryMeta(ctx, uri, hintMime)
             }
             val mime = (ImageFormatSniffer.normalizeImageMime(meta.mimeType) ?: meta.mimeType).lowercase()
             val kind = FileTypeClassifier.classify(meta.displayName, false)
             when {
+                mime == "application/vnd.android.package-archive" ||
+                    mime == "application/vnd.apkm" ||
+                    kind == FileKind.APK ||
+                    FileTypeClassifier.isPackageFile(meta.displayName) -> {
+                    _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
+                    ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
+                        .onSuccess { (staged, _) ->
+                            inspectPackageFile(staged.absolutePath)
+                        }.onFailure { err ->
+                            showToast(FileOpErrorMapper.toMessage(ctx, err))
+                        }
+                    _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                }
                 mime.startsWith("image/") || kind == FileKind.IMAGE -> {
                     navigateTo(AppScreen.ImageViewer(listOf(classified.normalizedSource), 0))
                 }
@@ -2066,20 +2118,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
                 }
                 meta.displayName.lowercase().let {
-                    it.endsWith(".docx") || it.endsWith(".pptx") || it.endsWith(".xlsx")
+                    it.endsWith(".docx") || it.endsWith(".pptx") || it.endsWith(".xlsx") ||
+                        it.endsWith(".odt") || it.endsWith(".ods") || it.endsWith(".odp") || it.endsWith(".rtf")
                 } -> {
                     _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
                     ExternalUriResolver.stageToPrivateCache(ctx, uri, hintMime)
                         .onSuccess { (staged, _) ->
-                            navigateTo(AppScreen.OfficePreview(staged.absolutePath))
+                            if (staged.name.lowercase().endsWith(".rtf")) {
+                                navigateTo(AppScreen.TextEditor(staged.absolutePath))
+                            } else {
+                                navigateTo(AppScreen.OfficePreview(staged.absolutePath))
+                            }
                         }.onFailure { err ->
                             showToast(FileOpErrorMapper.toMessage(ctx, err))
                         }
                     _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
                 }
-                mime == "application/zip" || mime == "application/java-archive" ||
-                    mime == "application/x-tar" || mime == "application/gzip" ||
-                    mime == "application/x-7z-compressed" || mime == "application/vnd.rar" ||
+                mime == "application/zip" || mime == "application/x-zip-compressed" || mime == "application/java-archive" ||
+                    mime == "application/x-tar" || mime == "application/gzip" || mime == "application/x-gzip" ||
+                    mime == "application/x-7z-compressed" || mime == "application/vnd.rar" || mime == "application/x-rar-compressed" ||
                     mime == "application/x-bzip2" || mime == "application/x-xz" ||
                     FileTypeClassifier.isZipReadable(meta.displayName) ||
                     meta.displayName.lowercase().let {
@@ -2103,6 +2160,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun dismissPendingSharedSend() {
+        _uiState.value = _uiState.value.copy(pendingSharedSend = null)
+    }
+
     fun handleIncomingSend(uris: List<Uri>, hintMime: String?) {
         if (uris.isEmpty()) return
         val ctx = getApplication<Application>()
@@ -2110,14 +2171,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showToast(ctx.getString(R.string.perm_denied_notice))
             return
         }
+        viewModelScope.launch {
+            val singleName = if (uris.size == 1) {
+                withContext(Dispatchers.IO) {
+                    runCatching { ExternalUriResolver.queryMeta(ctx, uris.first(), hintMime).displayName }.getOrNull()
+                }
+            } else {
+                null
+            }
+            _uiState.value = _uiState.value.copy(
+                pendingSharedSend = PendingSharedSend(
+                    uris = uris,
+                    hintMime = hintMime,
+                    initialSingleName = singleName
+                )
+            )
+        }
+    }
+
+    fun confirmIncomingSendToFolder(folderPath: String, customSingleName: String?) {
+        val pending = _uiState.value.pendingSharedSend ?: return
+        _uiState.value = _uiState.value.copy(pendingSharedSend = null)
+        val ctx = getApplication<Application>()
+        if (!checkStoragePermission()) {
+            showToast(ctx.getString(R.string.perm_denied_notice))
+            return
+        }
+        val destDir = File(folderPath)
         activeOpJob?.cancel()
         activeOpJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_copying))
             try {
-                val (saved, firstErr) = ExternalUriResolver.receiveSharedUris(ctx, uris, hintMime)
-                val destDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "TodFiles/Received"
+                val (saved, firstErr) = ExternalUriResolver.receiveSharedUrisToDirectory(
+                    ctx,
+                    pending.uris,
+                    pending.hintMime,
+                    destDir,
+                    customSingleName?.takeIf { it.isNotBlank() }
                 )
                 if (saved > 0) {
                     if (firstErr != null) {

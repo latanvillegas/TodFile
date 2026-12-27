@@ -987,4 +987,12 @@
     <string name="audio_restore_last_queue">Restore last queue</string>
     <string name="audio_restore_last_queue_done">Previous queue restored (paused)</string>
     <string name="audio_restore_last_queue_empty">No accessible files in previous queue</string>
+
+    <string name="picker_external_file_title">Select file</string>
+    <string name="picker_external_multi_title">Select files</string>
+    <string name="picker_external_folder_title">Select folder</string>
+    <string name="picker_external_save_title">Save in folder</string>
+    <string name="assoc_system_defaults_title">System file manager &amp; default apps</string>
+    <string name="assoc_system_defaults_body">TodFiles is registered for folders, Downloads, file picking, Save as, and Android\'s system sidebar. Manage or reset \"Always open with\" defaults in Android App Info.</string>
+    <string name="assoc_open_system_settings">System app defaults</string>
 </resources>

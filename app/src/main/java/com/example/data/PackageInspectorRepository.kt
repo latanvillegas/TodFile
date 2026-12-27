@@ -325,24 +325,37 @@ class PackageInspectorRepository(private val context: Context) {
             }
         }
 
-        // Also check Downloads/TodFiles/Backups in case MediaStore hasn't indexed fresh backups yet.
-        val backupsDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "TodFiles/Backups"
-        )
-        backupsDir.listFiles()?.forEach { f ->
-            if (foundPaths.size < maxResults && f.isFile && FileTypeClassifier.isPackageFile(f.name)) {
-                foundPaths.add(f.absolutePath)
+        // Scan Download and its subdirectories (e.g. Telegram, Backups, Received, browser folders)
+        // so freshly downloaded .apk/.xapk/.apks/.apkm/.aab packages appear before MediaStore indexes them.
+        val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        var scannedCount = 0
+        fun scanPkgDir(dir: File, depth: Int) {
+            if (depth > 3 || scannedCount >= 1500 || foundPaths.size >= maxResults) return
+            if (!dir.exists() || !dir.isDirectory || SafePathGuard.isSymlink(dir)) return
+            if (SafePathGuard.isRestrictedAndroidPath(dir.path)) return
+            val children = dir.listFiles() ?: return
+            for (f in children) {
+                if (scannedCount >= 1500 || foundPaths.size >= maxResults) break
+                if (f.name.startsWith(".")) continue
+                scannedCount++
+                if (f.isFile && FileTypeClassifier.isPackageFile(f.name)) {
+                    foundPaths.add(f.absolutePath)
+                } else if (f.isDirectory) {
+                    scanPkgDir(f, depth + 1)
+                }
             }
         }
+        scanPkgDir(downloadsRoot, 0)
 
-        foundPaths.map { path -> inspectPackageFile(path) }
+        foundPaths.sortedByDescending { File(it).lastModified() }
+            .take(maxResults)
+            .map { path -> inspectPackageFile(path) }
     }
 
     /**
-     * Loads a real app icon for a standalone APK file or base APK extracted from a container.
+     * Loads a real app icon for any supported package file (.apk, .xapk, .apks, .apkm, .aab).
      */
-    suspend fun loadIconBitmapForPackage(path: String, reqPx: Int = 128): Bitmap? =
+    suspend fun loadIconBitmapForPackage(path: String, reqPx: Int = 192): Bitmap? =
         MediaThumbnailLoader.loadPackageFileIcon(path, context, reqPx)
 
     private fun inspectStandaloneApk(
@@ -360,6 +373,8 @@ class PackageInspectorRepository(private val context: Context) {
         }
         val pkgName = archiveInfo?.packageName ?: rootManifest?.packageName
         val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
+            ?.takeIf { it.isNotBlank() && it != pkgName }
+            ?: rootManifest?.appLabelLiteral
         val versionName = archiveInfo?.versionName ?: rootManifest?.versionName
         val versionCode = archiveInfo?.longVersionCode ?: rootManifest?.versionCode
         val minSdk = appInfo?.minSdkVersion ?: rootManifest?.minSdkVersion

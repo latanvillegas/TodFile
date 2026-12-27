@@ -987,4 +987,12 @@
     <string name="audio_restore_last_queue">Restaurar última cola</string>
     <string name="audio_restore_last_queue_done">Cola anterior restaurada en pausa</string>
     <string name="audio_restore_last_queue_empty">No hay archivos accesibles en la cola anterior</string>
+
+    <string name="picker_external_file_title">Seleccionar archivo</string>
+    <string name="picker_external_multi_title">Seleccionar archivos</string>
+    <string name="picker_external_folder_title">Seleccionar carpeta</string>
+    <string name="picker_external_save_title">Guardar en carpeta</string>
+    <string name="assoc_system_defaults_title">Gestor del sistema y apps predeterminadas</string>
+    <string name="assoc_system_defaults_body">TodFiles está registrado para carpetas, Descargas, selector de archivos, Guardar como y el panel lateral de Android. Administra o restablece «Abrir siempre con» en la información de la aplicación.</string>
+    <string name="assoc_open_system_settings">Predeterminados en Android</string>
 </resources>

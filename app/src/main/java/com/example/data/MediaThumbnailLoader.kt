@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.ExifInterface
@@ -19,6 +21,7 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.util.DisplayMetrics
 import android.util.LruCache
 import android.util.Size
 import com.example.core.fs.AudioArtworkRules
@@ -29,6 +32,7 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.ImageFormat
 import com.example.core.fs.ImageFormatSniffer
 import com.example.core.fs.LocalAudioArtworkReader
+import com.example.core.fs.PackageIconExtractor
 import com.example.core.fs.SingleFlightGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -46,10 +50,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -96,9 +102,13 @@ object MediaThumbnailLoader {
 
     private val dirArtworkCache = LruCache<String, DirArtworkIndex>(64)
     private val negativeCache = LruCache<String, Boolean>(512)
-    // Audio misses may be transient (MediaStore indexing, permissions, new sidecars).
+    // Audio and package misses may be transient (in-progress downloads, MediaStore, permissions).
     private const val AUDIO_MISS_TTL_MS = 60_000L
+    private const val PKG_MISS_TTL_MS = 15_000L
     private val audioMisses = LruCache<String, Long>(512)
+    private val pkgMisses = LruCache<String, Long>(256)
+    @Volatile
+    private var cachedDefaultIconSig: IntArray? = null
     private val audioGeneration = AtomicLong(0)
     private val _audioGenerationFlow = MutableStateFlow(0L)
     val audioGenerationFlow: StateFlow<Long> = _audioGenerationFlow.asStateFlow()
@@ -109,6 +119,9 @@ object MediaThumbnailLoader {
 
     private fun recentlyMissingAudio(key: String): Boolean =
         audioMisses.get(key)?.let { SystemClock.elapsedRealtime() - it < AUDIO_MISS_TTL_MS } == true
+
+    private fun recentlyMissingPkg(key: String): Boolean =
+        pkgMisses.get(key)?.let { SystemClock.elapsedRealtime() - it < PKG_MISS_TTL_MS } == true
 
     private val singleFlight = SingleFlightGate<String, Bitmap?>(loaderScope)
 
@@ -137,6 +150,7 @@ object MediaThumbnailLoader {
         dirArtworkCache.evictAll()
         negativeCache.evictAll()
         audioMisses.evictAll()
+        pkgMisses.evictAll()
     }
 
     /** Explicit audio refresh must re-check external tags, sibling encodings and sidecars. */
@@ -155,6 +169,7 @@ object MediaThumbnailLoader {
         val negToEvict = negativeCache.snapshot().keys.filter { it.contains(":$normalized:") }
         negToEvict.forEach { negativeCache.remove(it) }
         audioMisses.snapshot().keys.filter { it.contains(":$normalized:") }.forEach { audioMisses.remove(it) }
+        pkgMisses.snapshot().keys.filter { it.contains(":$normalized:") }.forEach { pkgMisses.remove(it) }
         File(normalized).parent?.let { dirArtworkCache.remove(it) }
         bumpAudioGeneration()
     }
@@ -1011,45 +1026,313 @@ object MediaThumbnailLoader {
     suspend fun loadPackageFileIcon(
         apkPath: String,
         context: Context,
-        reqSizePx: Int = 128
+        reqSizePx: Int = 192
     ): Bitmap? = withContext(Dispatchers.IO) {
-        if (!apkPath.lowercase().endsWith(".apk")) return@withContext null
-        val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
-        val key = fingerprintKey("apkicon", apkPath, bucketPx.toString())
+        val src = ImageFormatSniffer.classifySource(apkPath)
+        if (!src.isAllowed) return@withContext null
+        val targetPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx).coerceIn(96, 512)
+        val key = fingerprintKey("apkicon", apkPath, targetPx.toString(), context)
         cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-        if (negativeCache.get(key) == true) return@withContext null
+        if (recentlyMissingPkg(key)) return@withContext null
+
         singleFlight.awaitOrLaunch(key) {
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
             imagePermits.withPermit {
-                coroutineContext.ensureActive()
-                val loaded = runCatching {
-                    val pm = context.packageManager
-                    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(0))
+                val activeCtx = currentCoroutineContext()
+                val checkActive = Runnable { activeCtx.ensureActive() }
+                var stagedTmp: File? = null
+                try {
+                    val file: File? = if (src.isContentUri) {
+                        val meta = ExternalUriResolver.queryMeta(context, Uri.parse(src.normalizedSource), null)
+                        if (!PackageIconExtractor.isSupportedPackageFileName(meta.displayName) &&
+                            meta.mimeType != "application/vnd.android.package-archive"
+                        ) {
+                            return@withPermit null
+                        }
+                        stagedTmp = ExternalUriResolver.stageToPrivateCache(
+                            context,
+                            Uri.parse(src.normalizedSource),
+                            meta.mimeType,
+                            maxBytes = 192L * 1024L * 1024L
+                        ).getOrNull()?.first
+                        stagedTmp
                     } else {
-                        @Suppress("DEPRECATION")
-                        pm.getPackageArchiveInfo(apkPath, 0)
+                        val local = src.localFilePath?.let { File(it) }
+                        if (local == null || !local.isFile || !PackageIconExtractor.isSupportedPackageFileName(local.name)) {
+                            return@withPermit null
+                        }
+                        local
                     }
-                    val appInfo = info?.applicationInfo?.apply {
-                        sourceDir = apkPath
-                        publicSourceDir = apkPath
-                    } ?: return@runCatching null
-                    val drawable = appInfo.loadIcon(pm)
-                    drawableToBitmap(drawable, bucketPx.coerceIn(64, 192))
-                }.getOrNull()
-                if (loaded != null) {
-                    cache.put(key, loaded)
-                } else {
-                    negativeCache.put(key, true)
+                    if (file == null || !file.isFile || file.length() <= 0L) {
+                        return@withPermit null
+                    }
+
+                    val loaded = decodePackageIconAllStages(file, context, targetPx, checkActive)
+                    if (loaded != null && !loaded.isRecycled) {
+                        cache.put(key, loaded)
+                    } else if (file.length() > 0L) {
+                        pkgMisses.put(key, SystemClock.elapsedRealtime())
+                    }
+                    loaded
+                } finally {
+                    stagedTmp?.let { runCatching { it.delete() } }
                 }
-                loaded
             }
         }
     }
 
-    suspend fun loadAppIcon(context: Context, packageName: String): Bitmap? =
+    private fun decodePackageIconAllStages(
+        file: File,
+        context: Context,
+        targetPx: Int,
+        checkActive: Runnable
+    ): Bitmap? {
+        val pm = context.packageManager
+        val lowerName = file.name.lowercase(Locale.ROOT)
+        val isPlainApk = lowerName.endsWith(".apk")
+
+        // Stage 1: For container formats (.xapk, .apks, .apkm, .aab), extract direct/ARSC icon first.
+        var extracted: PackageIconExtractor.ExtractedPackageIcon? = null
+        if (!isPlainApk) {
+            extracted = PackageIconExtractor.extract(file, checkActive)
+            decodeExtractedPackageIcon(extracted, targetPx)?.let { return it }
+        }
+
+        checkActive.run()
+
+        // Stage 2: Native PackageManager archive resolution (with sibling or inner split wiring).
+        if (isPlainApk) {
+            loadStandaloneApkViaPackageManager(file, context, pm, targetPx)?.let { return it }
+            extracted = PackageIconExtractor.extract(file, checkActive)
+            // Retry with explicit roundIconResId / iconResId from AXML if PM missed it
+            if (extracted != null && (extracted.roundIconResId != 0 || extracted.iconResId != 0)) {
+                loadStandaloneApkViaPackageManager(
+                    file, context, pm, targetPx, extracted.roundIconResId, extracted.iconResId
+                )?.let { return it }
+            }
+        } else if (extracted != null && !extracted.innerBaseApkEntry.isNullOrBlank()) {
+            // VectorDrawable-only split bundle: materialize base + top density split briefly for PM
+            loadContainerVectorIconViaPackageManager(file, extracted, context, pm, targetPx)?.let { return it }
+        }
+
+        checkActive.run()
+
+        // Stage 3: Pure-JVM AXML + ARSC + AdaptiveIcon + mipmap raster extraction for standalone .apk
+        if (isPlainApk) {
+            decodeExtractedPackageIcon(extracted, targetPx)?.let { return it }
+        }
+
+        // Stage 4: Installed-application icon fallback when package is already installed on device
+        // (covers split_config.arm64_v8a.apk modules and resource-stripped updates in Download).
+        val pkgName = extracted?.packageName ?: runCatching {
+            if (isPlainApk) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(0))?.packageName
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+                }
+            } else null
+        }.getOrNull()
+
+        if (!pkgName.isNullOrBlank()) {
+            val installedDrawable = runCatching { pm.getApplicationIcon(pkgName) }.getOrNull()
+            if (installedDrawable != null && !isSystemDefaultIcon(pm, installedDrawable)) {
+                return drawableToBitmap(installedDrawable, targetPx)
+            }
+        }
+
+        return null
+    }
+
+    private fun decodeExtractedPackageIcon(
+        extracted: PackageIconExtractor.ExtractedPackageIcon?,
+        targetPx: Int
+    ): Bitmap? {
+        if (extracted == null) return null
+        if (extracted.hasDirectRaster()) {
+            decodeSampledBytes(extracted.imageBytes, targetPx)?.let { bmp ->
+                return scaleDown(bmp, targetPx, recyclePrivateSource = true)
+            }
+        }
+        if (extracted.hasAdaptiveLayers()) {
+            val fg = decodeSampledBytes(extracted.foregroundBytes, (targetPx * 1.6f).toInt()) ?: return null
+            val bg = extracted.backgroundBytes?.let { decodeSampledBytes(it, (targetPx * 1.6f).toInt()) }
+            val out = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawColor(extracted.backgroundColor ?: 0xFFFFFFFF.toInt())
+            // AdaptiveIcon layers are authored on a 108dp canvas with central 72dp visible safe zone.
+            val inset = -targetPx * 0.25f
+            val layerRect = RectF(inset, inset, targetPx - inset, targetPx - inset)
+            if (bg != null && !bg.isRecycled) {
+                canvas.drawBitmap(bg, null, layerRect, paint)
+                bg.recycle()
+            }
+            if (!fg.isRecycled) {
+                canvas.drawBitmap(fg, null, layerRect, paint)
+                fg.recycle()
+            }
+            return out
+        }
+        return null
+    }
+
+    private fun loadStandaloneApkViaPackageManager(
+        apkFile: File,
+        context: Context,
+        pm: PackageManager,
+        targetPx: Int,
+        hintRoundIconId: Int = 0,
+        hintIconId: Int = 0
+    ): Bitmap? = runCatching {
+        val path = apkFile.absolutePath
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(path, PackageManager.GET_META_DATA)
+        } ?: return null
+
+        val appInfo = info.applicationInfo ?: return null
+        appInfo.sourceDir = path
+        appInfo.publicSourceDir = path
+
+        // Wire sibling density split APKs in the same folder when present
+        val parent = apkFile.parentFile
+        if (parent != null && parent.isDirectory) {
+            val siblingSplits = parent.listFiles()
+                ?.filter {
+                    it.isFile && it.absolutePath != path &&
+                        it.name.lowercase(Locale.ROOT).let { n ->
+                            n.endsWith(".apk") && (n.startsWith("split_config.") || n.startsWith("config."))
+                        }
+                }
+                ?.take(6)
+                ?.map { it.absolutePath }
+                .orEmpty()
+            if (siblingSplits.isNotEmpty() && appInfo.splitSourceDirs.isNullOrEmpty()) {
+                val arr = siblingSplits.toTypedArray()
+                appInfo.splitSourceDirs = arr
+                appInfo.splitPublicSourceDirs = arr
+            }
+        }
+
+        val res = runCatching { pm.getResourcesForApplication(appInfo) }.getOrNull()
+        val candidateIds = intArrayOf(hintRoundIconId, appInfo.icon, hintIconId).filter { it != 0 }.distinct()
+        for (resId in candidateIds) {
+            val hiRes = res?.let {
+                runCatching { it.getDrawableForDensity(resId, DisplayMetrics.DENSITY_XXXHIGH, context.theme) }.getOrNull()
+                    ?: runCatching { it.getDrawableForDensity(resId, DisplayMetrics.DENSITY_XXHIGH, null) }.getOrNull()
+            }
+            if (hiRes != null && !isSystemDefaultIcon(pm, hiRes)) {
+                return drawableToBitmap(hiRes, targetPx)
+            }
+        }
+
+        val fallbackDrawable = runCatching { appInfo.loadUnbadgedIcon(pm) }.getOrNull()
+            ?: runCatching { appInfo.loadIcon(pm) }.getOrNull()
+            ?: return null
+        if (isSystemDefaultIcon(pm, fallbackDrawable)) {
+            return null
+        }
+        drawableToBitmap(fallbackDrawable, targetPx)
+    }.getOrNull()
+
+    private fun loadContainerVectorIconViaPackageManager(
+        containerFile: File,
+        extracted: PackageIconExtractor.ExtractedPackageIcon,
+        context: Context,
+        pm: PackageManager,
+        targetPx: Int
+    ): Bitmap? {
+        val baseEntry = extracted.innerBaseApkEntry ?: return null
+        val tmpDir = File(context.cacheDir, "pkg_icons/${System.nanoTime()}").apply { mkdirs() }
+        return try {
+            ZipFile(containerFile).use { zip ->
+                val baseTmp = File(tmpDir, "base.apk")
+                if (!copyZipEntryBounded(zip, baseEntry, baseTmp, 96L * 1024L * 1024L)) return null
+                val splitPaths = ArrayList<String>(2)
+                for (spEntry in extracted.innerDensitySplitEntries.take(2)) {
+                    val spTmp = File(tmpDir, "split_${splitPaths.size}.apk")
+                    if (copyZipEntryBounded(zip, spEntry, spTmp, 48L * 1024L * 1024L)) {
+                        splitPaths.add(spTmp.absolutePath)
+                    }
+                }
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(baseTmp.absolutePath, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(baseTmp.absolutePath, 0)
+                }
+                val appInfo = info?.applicationInfo?.apply {
+                    sourceDir = baseTmp.absolutePath
+                    publicSourceDir = baseTmp.absolutePath
+                    if (splitPaths.isNotEmpty()) {
+                        val arr = splitPaths.toTypedArray()
+                        splitSourceDirs = arr
+                        splitPublicSourceDirs = arr
+                    }
+                } ?: return null
+                val drawable = runCatching { appInfo.loadUnbadgedIcon(pm) }.getOrNull()
+                    ?: runCatching { appInfo.loadIcon(pm) }.getOrNull()
+                    ?: return null
+                if (isSystemDefaultIcon(pm, drawable)) null else drawableToBitmap(drawable, targetPx)
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { tmpDir.deleteRecursively() }
+        }
+    }
+
+    private fun copyZipEntryBounded(zip: ZipFile, entryName: String, dest: File, maxBytes: Long): Boolean =
+        runCatching {
+            val ze = zip.getEntry(entryName) ?: return false
+            if (ze.size > maxBytes) return false
+            val buf = ByteArray(32 * 1024)
+            var total = 0L
+            zip.getInputStream(ze).use { input ->
+                FileOutputStream(dest).use { out ->
+                    var n: Int
+                    while (input.read(buf).also { n = it } != -1) {
+                        total += n
+                        if (total > maxBytes) return false
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            total > 0L
+        }.getOrDefault(false)
+
+    private fun isSystemDefaultIcon(pm: PackageManager, candidate: Drawable): Boolean = runCatching {
+        val defSig = cachedDefaultIconSig ?: computeIconSignature(pm.defaultActivityIcon).also {
+            cachedDefaultIconSig = it
+        }
+        val candSig = computeIconSignature(candidate)
+        defSig.contentEquals(candSig)
+    }.getOrDefault(false)
+
+    private fun computeIconSignature(drawable: Drawable): IntArray {
+        val s = 24
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        drawable.setBounds(0, 0, s, s)
+        drawable.draw(c)
+        val px = IntArray(s * s)
+        bmp.getPixels(px, 0, s, 0, 0, s, s)
+        bmp.recycle()
+        return px
+    }
+
+    suspend fun loadAppIcon(
+        context: Context,
+        packageName: String,
+        reqSizePx: Int = 192
+    ): Bitmap? =
         withContext(Dispatchers.IO) {
-            val key = "app:$packageName"
+            val targetPx = reqSizePx.coerceIn(96, 384)
+            val key = "app:$packageName:$targetPx"
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
             singleFlight.awaitOrLaunch(key) {
                 cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
@@ -1057,7 +1340,7 @@ object MediaThumbnailLoader {
                     coroutineContext.ensureActive()
                     runCatching {
                         val drawable = context.packageManager.getApplicationIcon(packageName)
-                        drawableToBitmap(drawable, 96).also { cache.put(key, it) }
+                        drawableToBitmap(drawable, targetPx).also { cache.put(key, it) }
                     }.getOrNull()
                 }
             }

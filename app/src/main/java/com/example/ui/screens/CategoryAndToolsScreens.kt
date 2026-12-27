@@ -1083,12 +1083,13 @@ private fun PackageFileRow(
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
-    var iconBitmap by remember(pkg.sourcePath) { mutableStateOf<Bitmap?>(null) }
+    var iconBitmap by remember(pkg.sourcePath, pkg.packageName) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(pkg.sourcePath) {
-        if (pkg.sourcePath.lowercase().endsWith(".apk")) {
-            iconBitmap = MediaThumbnailLoader.loadPackageFileIcon(pkg.sourcePath, context, 128)
-        }
+    LaunchedEffect(pkg.sourcePath, pkg.packageName) {
+        iconBitmap = MediaThumbnailLoader.loadPackageFileIcon(pkg.sourcePath, context, 192)
+            ?: pkg.packageName?.takeIf { it.isNotBlank() }?.let {
+                MediaThumbnailLoader.loadAppIcon(context, it, 192)
+            }
     }
 
     Row(

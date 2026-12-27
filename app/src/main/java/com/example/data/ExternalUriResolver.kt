@@ -287,9 +287,11 @@ object ExternalUriResolver {
         }
         val normMime = ImageFormatSniffer.normalizeImageMime(mimeType) ?: mimeType
         val ext = when {
+            normMime == "application/vnd.android.package-archive" -> ".apk"
             normMime == "application/zip" -> ".zip"
             normMime == "application/java-archive" -> ".jar"
             normMime == "application/pdf" -> ".pdf"
+            normMime == "application/epub+zip" -> ".epub"
             normMime.startsWith("image/") -> ImageFormatSniffer.extensionForMime(normMime)
             normMime.startsWith("video/") -> ".mp4"
             normMime.startsWith("audio/") -> ".mp3"
@@ -299,9 +301,83 @@ object ExternalUriResolver {
         return "shared_${UUID.randomUUID().toString().take(8)}$ext"
     }
 
+    fun isDirectoryMime(mime: String?): Boolean {
+        val lower = mime?.trim()?.lowercase() ?: return false
+        return lower == DocumentsContract.Document.MIME_TYPE_DIR ||
+            lower == "resource/folder" ||
+            lower == "inode/directory" ||
+            lower == "x-directory/normal" ||
+            lower == "vnd.android.cursor.dir/file"
+    }
+
+    /**
+     * Safely resolves known local directory URIs (`file://`, ExternalStorageProvider, DownloadsProvider,
+     * and TodFilesDocumentsProvider) to an existing non-restricted [File] directory.
+     */
+    fun resolveLocalDirectoryIfSafe(context: Context, uri: Uri): File? = runCatching {
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme == "file") {
+            val p = uri.path ?: return null
+            if (SafePathGuard.isRestrictedAndroidPath(p)) return null
+            val f = File(p)
+            return if (f.exists() && f.isDirectory && !SafePathGuard.isSymlink(f)) f else null
+        }
+        if (scheme != "content") return null
+
+        val authority = uri.authority.orEmpty()
+        if (authority == "${context.packageName}.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            val dir = com.example.service.TodFilesDocumentsProviderHelper.resolveDocIdToLocalFileOrNull(context, docId)
+            return if (dir != null && dir.exists() && dir.isDirectory) dir else null
+        }
+
+        if (authority == "com.android.externalstorage.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                ?: return null
+            val colon = docId.indexOf(':')
+            val volId = if (colon >= 0) docId.substring(0, colon) else docId
+            val rel = if (colon >= 0) docId.substring(colon + 1).trim('/') else ""
+            if (rel.split('/').any { it == ".." }) return null
+
+            val baseDir: File? = if (volId.equals("primary", ignoreCase = true)) {
+                Environment.getExternalStorageDirectory()
+            } else {
+                val sm = context.getSystemService(Context.STORAGE_SERVICE) as? android.os.storage.StorageManager
+                sm?.storageVolumes?.firstOrNull { it.uuid.equals(volId, ignoreCase = true) }?.let { vol ->
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) vol.directory else null
+                }
+            }
+            if (baseDir == null || !baseDir.isDirectory) return null
+            val target = if (rel.isEmpty()) baseDir else File(baseDir, rel)
+            if (!SafePathGuard.isWithinBase(baseDir, target) || SafePathGuard.isRestrictedAndroidPath(target.path)) {
+                return null
+            }
+            return if (target.exists() && target.isDirectory && !SafePathGuard.isSymlink(target)) target else null
+        }
+
+        if (authority == "com.android.providers.downloads.documents" || authority == "downloads") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            if (docId != null && docId.startsWith("raw:")) {
+                val rawPath = docId.removePrefix("raw:")
+                if (!SafePathGuard.isRestrictedAndroidPath(rawPath)) {
+                    val f = File(rawPath)
+                    if (f.exists() && f.isDirectory && !SafePathGuard.isSymlink(f)) return f
+                    if (f.exists() && f.isFile) return f.parentFile?.takeIf { it.isDirectory }
+                }
+            }
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            return if (dl.exists() && dl.isDirectory) dl else null
+        }
+
+        null
+    }.getOrNull()
+
     /**
      * Stages a content:// or file:// URI into app-private cacheDir/external_in (not exposed
-     * by FileProvider) for viewers that require random file access (ZIP, TextEditor).
+     * by FileProvider) for viewers that require random file access (ZIP, TextEditor, PackageInspector).
      */
     suspend fun stageToPrivateCache(
         context: Context,
@@ -345,28 +421,47 @@ object ExternalUriResolver {
 
     /**
      * Receives incoming ACTION_SEND / ACTION_SEND_MULTIPLE URIs into Downloads/TodFiles/Received
-     * using atomic writes, conflict-safe sibling names, and size/path validation.
+     * or a user-chosen destination directory using atomic writes, conflict-safe sibling names,
+     * and size/path validation.
      */
     suspend fun receiveSharedUris(
         context: Context,
         uris: List<Uri>,
         hintMime: String?
-    ): Pair<Int, FileOpError?> = withContext(Dispatchers.IO) {
-        val destDir = File(
+    ): Pair<Int, FileOpError?> {
+        val defaultDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             "TodFiles/Received"
         )
+        return receiveSharedUrisToDirectory(context, uris, hintMime, defaultDir, null)
+    }
+
+    suspend fun receiveSharedUrisToDirectory(
+        context: Context,
+        uris: List<Uri>,
+        hintMime: String?,
+        destDir: File,
+        singleCustomName: String? = null
+    ): Pair<Int, FileOpError?> = withContext(Dispatchers.IO) {
+        if (SafePathGuard.isRestrictedAndroidPath(destDir.path) || SafePathGuard.isSymlink(destDir)) {
+            return@withContext 0 to FileOpError.RestrictedPath
+        }
         if (!destDir.exists() && !destDir.mkdirs()) {
             return@withContext 0 to FileOpError.DirectoryNotAccessible
         }
         var saved = 0
         var firstError: FileOpError? = null
-        for (uri in uris) {
+        for ((index, uri) in uris.withIndex()) {
             coroutineContext.ensureActive()
             runCatching {
                 if (!isSupportedScheme(uri)) throw FileOperationException(FileOpError.PermissionDenied)
                 val meta = queryMeta(context, uri, hintMime)
-                val intended = SafePathGuard.resolveSafeChild(destDir, meta.displayName).getOrThrow()
+                val effectiveName = if (uris.size == 1 && index == 0 && !singleCustomName.isNullOrBlank()) {
+                    sanitizeDisplayName(singleCustomName, meta.mimeType)
+                } else {
+                    meta.displayName
+                }
+                val intended = SafePathGuard.resolveSafeChild(destDir, effectiveName).getOrThrow()
                 val target = FileConflictResolver.uniqueSibling(intended)
                 val maxAdaptive = AtomicFileOps.computeAdaptiveCopyLimit(destDir, RECEIVE_RESERVE_BYTES)
                 if (meta.sizeBytes > 0L) {

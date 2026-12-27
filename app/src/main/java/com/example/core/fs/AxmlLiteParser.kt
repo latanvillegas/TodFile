@@ -16,7 +16,12 @@ data class ParsedManifestSummary(
     val splitTypes: String? = null,
     val isDebuggable: Boolean = false,
     val usesSplits: List<String> = emptyList(),
-    val usesPermissions: List<String> = emptyList()
+    val usesPermissions: List<String> = emptyList(),
+    val iconResId: Int = 0,
+    val roundIconResId: Int = 0,
+    val iconPath: String? = null,
+    val roundIconPath: String? = null,
+    val appLabelLiteral: String? = null
 )
 
 /**
@@ -39,6 +44,7 @@ object AxmlLiteParser {
 
     private const val FLAG_UTF8 = 1 shl 8
 
+    private const val TYPE_REFERENCE = 0x01
     private const val TYPE_STRING = 0x03
     private const val TYPE_FIRST_INT = 0x10
     private const val TYPE_INT_DEC = 0x10
@@ -47,17 +53,21 @@ object AxmlLiteParser {
     private const val TYPE_LAST_INT = 0x1F
 
     // Canonical Android framework attribute resource IDs (stable across SDK levels)
-    private const val ATTR_MIN_SDK = 0x0101020C
-    private const val ATTR_TARGET_SDK = 0x01010270
-    private const val ATTR_VERSION_CODE = 0x0101021B
-    private const val ATTR_VERSION_CODE_MAJOR = 0x01010576
-    private const val ATTR_VERSION_NAME = 0x0101021C
-    private const val ATTR_DEBUGGABLE = 0x0101000F
+    private const val ATTR_LABEL = 0x01010001
+    private const val ATTR_ICON = 0x01010002
     private const val ATTR_NAME = 0x01010003
+    private const val ATTR_DEBUGGABLE = 0x0101000F
+    private const val ATTR_MIN_SDK = 0x0101020C
+    private const val ATTR_VERSION_CODE = 0x0101021B
+    private const val ATTR_VERSION_NAME = 0x0101021C
+    private const val ATTR_TARGET_SDK = 0x01010270
+    private const val ATTR_LOGO = 0x010102BE
+    private const val ATTR_ROUND_ICON = 0x0101052C
+    private const val ATTR_CONFIG_FOR_SPLIT = 0x01010549
+    private const val ATTR_IS_FEATURE_SPLIT = 0x0101055B
+    private const val ATTR_VERSION_CODE_MAJOR = 0x01010576
     private const val ATTR_REQUIRED_SPLIT_TYPES = 0x0101064E
     private const val ATTR_SPLIT_TYPES = 0x0101064F
-    private const val ATTR_IS_FEATURE_SPLIT = 0x0101055B
-    private const val ATTR_CONFIG_FOR_SPLIT = 0x01010549
 
     fun isBinaryXml(data: ByteArray): Boolean {
         if (data.size < 8) return false
@@ -94,6 +104,11 @@ object AxmlLiteParser {
         var requiredSplitTypes: String? = null
         var splitTypes: String? = null
         var isDebuggable = false
+        var iconResId = 0
+        var roundIconResId = 0
+        var iconPath: String? = null
+        var roundIconPath: String? = null
+        var appLabelLiteral: String? = null
         val usesSplits = LinkedHashSet<String>()
         val usesPermissions = LinkedHashSet<String>()
 
@@ -155,8 +170,8 @@ object AxmlLiteParser {
                                     else -> asString()?.toIntOrNull()
                                 }
 
-                                fun asBool(): Boolean = when (aDataType) {
-                                    TYPE_INT_BOOLEAN -> aData != 0
+                                fun asBool(): Boolean = when {
+                                    TYPE_INT_BOOLEAN == aDataType -> aData != 0
                                     else -> asString()?.equals("true", ignoreCase = true) == true
                                 }
 
@@ -178,6 +193,23 @@ object AxmlLiteParser {
                                     }
                                     "application" -> when {
                                         aName == "debuggable" || aResId == ATTR_DEBUGGABLE -> isDebuggable = asBool()
+                                        aName == "icon" || aResId == ATTR_ICON -> {
+                                            if (aDataType == TYPE_REFERENCE && aData != 0) iconResId = aData
+                                            else asString()?.takeIf { it.isNotBlank() }?.let { iconPath = it }
+                                        }
+                                        aName == "roundIcon" || aResId == ATTR_ROUND_ICON -> {
+                                            if (aDataType == TYPE_REFERENCE && aData != 0) roundIconResId = aData
+                                            else asString()?.takeIf { it.isNotBlank() }?.let { roundIconPath = it }
+                                        }
+                                        (aName == "logo" || aResId == ATTR_LOGO) && iconResId == 0 && iconPath == null -> {
+                                            if (aDataType == TYPE_REFERENCE && aData != 0) iconResId = aData
+                                            else asString()?.takeIf { it.isNotBlank() }?.let { iconPath = it }
+                                        }
+                                        aName == "label" || aResId == ATTR_LABEL -> {
+                                            if (aDataType != TYPE_REFERENCE) {
+                                                asString()?.takeIf { it.isNotBlank() }?.let { appLabelLiteral = it }
+                                            }
+                                        }
                                     }
                                     "uses-split" -> if (aName == "name" || aResId == ATTR_NAME) {
                                         asString()?.takeIf { it.isNotBlank() }?.let { usesSplits.add(it) }
@@ -219,7 +251,12 @@ object AxmlLiteParser {
             splitTypes = splitTypes?.takeIf { it.isNotBlank() },
             isDebuggable = isDebuggable,
             usesSplits = usesSplits.toList(),
-            usesPermissions = usesPermissions.toList()
+            usesPermissions = usesPermissions.toList(),
+            iconResId = iconResId,
+            roundIconResId = roundIconResId,
+            iconPath = iconPath,
+            roundIconPath = roundIconPath,
+            appLabelLiteral = appLabelLiteral
         )
     }
 

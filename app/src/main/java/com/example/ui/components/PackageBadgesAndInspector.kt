@@ -182,14 +182,15 @@ fun PackageInspectorDialog(
     var iconBitmap by remember(summary.sourcePath, summary.packageName) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(summary.sourcePath, summary.packageName) {
-        iconBitmap = when {
-            summary.sourcePath.lowercase().endsWith(".apk") && summary.comparison.relation != PackageInstallRelation.INSTALLED_SAME -> {
-                MediaThumbnailLoader.loadPackageFileIcon(summary.sourcePath, context, 128)
-            }
-            !summary.packageName.isNullOrBlank() -> {
-                MediaThumbnailLoader.loadAppIcon(context, summary.packageName)
-            }
-            else -> null
+        val isInstalledDataPath = summary.sourcePath.startsWith("/data/") &&
+            summary.comparison.relation == PackageInstallRelation.INSTALLED_SAME
+        iconBitmap = if (isInstalledDataPath && !summary.packageName.isNullOrBlank()) {
+            MediaThumbnailLoader.loadAppIcon(context, summary.packageName, 256)
+        } else {
+            MediaThumbnailLoader.loadPackageFileIcon(summary.sourcePath, context, 256)
+                ?: summary.packageName?.takeIf { it.isNotBlank() }?.let {
+                    MediaThumbnailLoader.loadAppIcon(context, it, 256)
+                }
         }
     }
 
