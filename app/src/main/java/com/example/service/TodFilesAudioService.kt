@@ -538,7 +538,7 @@ class TodFilesAudioService : MediaSessionService() {
                     val current = player?.currentMediaItem
                     if (current != null && (targetPath.isNullOrBlank() || current.mediaId == targetPath)) {
                         lastArtworkMediaId = null
-                        enrichCurrentTrackMetadataAsync(current)
+                        enrichCurrentTrackMetadataAsync(current, forceReload = true)
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, buildMediaExtBundle()))
                 }
@@ -822,15 +822,15 @@ class TodFilesAudioService : MediaSessionService() {
             File(pathOrUri).nameWithoutExtension.ifBlank { File(pathOrUri).name }
         }
 
-    private fun enrichCurrentTrackMetadataAsync(mediaItem: MediaItem?) {
+    private fun enrichCurrentTrackMetadataAsync(mediaItem: MediaItem?, forceReload: Boolean = false) {
         val item = mediaItem ?: return
         val source = item.mediaId
-        if (source.isBlank() || source == lastArtworkMediaId) return
+        if (source.isBlank() || (!forceReload && source == lastArtworkMediaId)) return
         if (!MediaSourceGuard.isAllowedSource(source)) return
         lastArtworkMediaId = source
         artworkJob?.cancel()
 
-        val embeddedFromMedia3 = item.mediaMetadata.artworkData
+        val embeddedFromMedia3 = if (forceReload) null else item.mediaMetadata.artworkData
         artworkJob = serviceScope.launch {
             val isContentUri = source.startsWith("content://", ignoreCase = true)
             val fallbackTitle = fallbackTitleFor(source)
@@ -864,6 +864,8 @@ class TodFilesAudioService : MediaSessionService() {
             }
             if (artBytes != null) {
                 metaBuilder.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            } else if (forceReload) {
+                metaBuilder.setArtworkData(null, null)
             }
             val updated = currentItem.buildUpon().setMediaMetadata(metaBuilder.build()).build()
             active.replaceMediaItem(currentIdx, updated)

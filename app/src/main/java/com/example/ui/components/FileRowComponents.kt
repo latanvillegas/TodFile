@@ -53,6 +53,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -131,9 +132,11 @@ fun FileIconOrThumbnail(
     val safeReqPx = remember(reqThumbnailPx, size, density) {
         DisplayLayoutMath.effectiveThumbnailPx(size.value, density).coerceAtLeast(reqThumbnailPx.coerceIn(128, 640))
     }
-    var bitmap by remember(item.path, item.lastModified, item.size) { mutableStateOf<Bitmap?>(null) }
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    val effectiveAudioGen = if (item.kind == FileKind.AUDIO) audioGen else 0L
+    var bitmap by remember(item.path, item.lastModified, item.size, effectiveAudioGen) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, safeReqPx) {
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, safeReqPx, effectiveAudioGen) {
         val targetPath = item.path
         val loaded = when (item.kind) {
             FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, safeReqPx, context)
@@ -192,9 +195,11 @@ private fun FilePreviewSurface(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var bitmap by remember(item.path, item.lastModified, item.size) { mutableStateOf<Bitmap?>(null) }
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    val effectiveAudioGen = if (item.kind == FileKind.AUDIO) audioGen else 0L
+    var bitmap by remember(item.path, item.lastModified, item.size, effectiveAudioGen) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, reqThumbnailPx) {
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, reqThumbnailPx, effectiveAudioGen) {
         val targetPath = item.path
         val loaded = when (item.kind) {
             FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, reqThumbnailPx, context)
@@ -722,8 +727,9 @@ fun MiniAudioPlayerBar(
         onRegisterProgressConsumer()
         onDispose { onUnregisterProgressConsumer() }
     }
-    var artwork by remember(audio.currentPath, audio.artworkKey) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(audio.currentPath, audio.artworkKey) {
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    var artwork by remember(audio.currentPath, audio.artworkKey, audioGen) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(audio.currentPath, audio.artworkKey, audioGen) {
         val targetPath = audio.currentPath
         val targetKey = audio.artworkKey
         val bytes = audio.artworkBytes
@@ -777,7 +783,7 @@ fun MiniAudioPlayerBar(
                     )
                 } else {
                     AudioVinylPlaceholder(
-                        accentColor = animatedAccent,
+                        accentColor = if (ext.isPaperTheme) controlAccent else animatedAccent,
                         size = 42.dp
                     )
                 }

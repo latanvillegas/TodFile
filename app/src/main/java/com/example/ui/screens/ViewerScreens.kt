@@ -79,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,6 +97,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -824,7 +826,8 @@ fun AudioPlayerScreen(
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
-    var artwork by remember(audio.currentPath, audio.artworkKey) { mutableStateOf<Bitmap?>(null) }
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    var artwork by remember(audio.currentPath, audio.artworkKey, audioGen) { mutableStateOf<Bitmap?>(null) }
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -854,7 +857,7 @@ fun AudioPlayerScreen(
         }
     }
 
-    LaunchedEffect(audio.currentPath, audio.artworkKey) {
+    LaunchedEffect(audio.currentPath, audio.artworkKey, audioGen) {
         val targetPath = audio.currentPath
         val targetKey = audio.artworkKey
         val bytes = audio.artworkBytes
@@ -867,12 +870,14 @@ fun AudioPlayerScreen(
         }
     }
 
-    val rawAccent = remember(artwork) { extractVibrantAccent(artwork, TodFilesColors.EncoreTeal) }
+    val fallbackAccent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.EncoreTeal
+    val rawAccent = remember(artwork, fallbackAccent) { extractVibrantAccent(artwork, fallbackAccent) }
     val accent by animateColorAsState(
         targetValue = rawAccent,
         animationSpec = TodFilesMotion.expressiveSpring(),
         label = "encoreAccent"
     )
+    val onAccent = if (accent.luminance() > 0.42f) Color(0xFF14110E) else Color(0xFFFFFDF8)
     val baseBg = MaterialTheme.colorScheme.background
 
     Box(
@@ -1226,7 +1231,7 @@ fun AudioPlayerScreen(
                         Text(
                             text = FileTypeClassifier.formatDuration(previewMs),
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.Black
+                            color = onAccent
                         )
                     }
                 }
@@ -1315,7 +1320,7 @@ fun AudioPlayerScreen(
                     onClick = onTogglePlayPause,
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = accent,
-                        contentColor = Color.Black
+                        contentColor = onAccent
                     ),
                     modifier = Modifier.size(72.dp).clip(CircleShape)
                 ) {
@@ -1434,9 +1439,10 @@ private fun QueueTrackRow(
 ) {
     val context = LocalContext.current
     val ext = LocalTodFilesColors.current
-    var thumb by remember(path) { mutableStateOf<Bitmap?>(null) }
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    var thumb by remember(path, audioGen) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(path) {
+    LaunchedEffect(path, audioGen) {
         val targetPath = path
         val loaded = MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqSizePx = 128)
         if (path == targetPath) {

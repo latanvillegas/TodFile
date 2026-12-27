@@ -84,6 +84,23 @@ public final class LocalAudioArtworkReaderRegression {
         readEquals(dir,"v23-unsync.mp3",id3(3,128,unsync(frame)),JPEG);
         byte[] data=unsync(apic(JPEG,3));
         readEquals(dir,"v24-unsync.aac",id3(4,0,cat(ascii("APIC"),sync(data.length),new byte[]{0,2},data)),JPEG);
+
+        // Non-syncsafe 32-bit big-endian APIC size > 127 bytes inside ID3v2.4
+        byte[] largePng=cat(PNG,new byte[300]);
+        byte[] nonSyncApic=apic(largePng,3);
+        readEquals(dir,"v24-nonsyncsafe.mp3",id3(4,0,cat(ascii("APIC"),be(nonSyncApic.length),new byte[2],nonSyncApic)),largePng);
+
+        // Stacked ID3v2 headers (text-only outer tag followed by inner APIC tag)
+        byte[] tit2Body=cat(new byte[]{3},ascii("Stacked Title"));
+        byte[] textOnlyId3=id3(3,0,cat(ascii("TIT2"),be(tit2Body.length),new byte[2],tit2Body));
+        readEquals(dir,"stacked-id3.mp3",cat(textOnlyId3,tag(PNG),new byte[64]),PNG);
+
+        // APEv2 Cover Art (Front) trailer with optional 128-byte ID3v1 TAG tail
+        byte[] apeVal=cat(ascii("cover.png"),new byte[]{0},PNG);
+        byte[] apeItem=cat(le(apeVal.length),le(2),ascii("Cover Art (Front)"),new byte[]{0},apeVal);
+        byte[] apeFooter=cat(ascii("APETAGEX"),le(2000),le(apeItem.length+32),le(1),le(0),new byte[8]);
+        byte[] id3v1=cat(ascii("TAG"),new byte[125]);
+        readEquals(dir,"apev2-tail.mp3",cat(new byte[256],apeItem,apeFooter,id3v1),PNG);
     }
 
     public static void waveAndFlac(Path dir) throws IOException {
@@ -108,6 +125,11 @@ public final class LocalAudioArtworkReaderRegression {
             atom("moov",atom("udta",atom("meta",cat(new byte[4],
                 atom("ilst",atom("covr",atom("data",cat(new byte[8],PNG)))))))));
         readEquals(dir,"cover.m4a",mp4,PNG);
+        // QuickTime-style meta box without 4-byte FullBox version/flags prefix
+        byte[] qtMp4=cat(atom("ftyp",ascii("M4A ")),
+            atom("moov",atom("meta",cat(atom("hdlr",new byte[16]),
+                atom("ilst",atom("covr",atom("data",cat(new byte[8],PNG))))))));
+        readEquals(dir,"qt-meta.m4a",qtMp4,PNG);
         byte[] value=ascii("METADATA_BLOCK_PICTURE="+Base64.getEncoder().encodeToString(flacPicture(PNG,3)));
         byte[] tags=comment(ascii("OpusTags"),value);
         byte[] head=ascii("OpusHead");
@@ -165,6 +187,14 @@ public final class LocalAudioArtworkReaderRegression {
         same(PNG,LocalAudioArtworkReader.readMatchingVariant(wav,ACTIVE),"same name alternate version");
         file(dir,"same-song.flac",tag(JPEG));
         same(null,LocalAudioArtworkReader.readMatchingVariant(wav,ACTIVE),"conflicting alternate pictures");
+
+        // Explicit take/export suffix fallback must match base song without colliding numbered tracks
+        file(dir,"Alabanza en Gozo.mp3",tag(PNG));
+        File take=file(dir,"Alabanza en Gozo (Instrumental).mp3",new byte[]{0,1,2});
+        same(PNG,LocalAudioArtworkReader.readMatchingVariant(take,ACTIVE),"instrumental take inherits base cover");
+        File numbered=file(dir,"Alabanza en Gozo 2.mp3",new byte[]{0,1,2});
+        same(null,LocalAudioArtworkReader.readMatchingVariant(numbered,ACTIVE),"plain numbered sequel must not inherit");
+
         try {
             LocalAudioArtworkReader.read(offset,()->{throw new CancellationException("cancel");});
             throw new AssertionError("Cancellation was swallowed");
@@ -176,9 +206,9 @@ public final class LocalAudioArtworkReaderRegression {
     public static void main(String[] args) throws Exception {
         Path dir=Files.createTempDirectory("tod-artwork-regression");
         try {
-            id3Variants(dir);System.out.println("PASS ID3v2.2, v2.3/v2.4, front selection and unsynchronisation");
+            id3Variants(dir);System.out.println("PASS ID3v2.2, v2.3/v2.4, non-syncsafe, stacked ID3, APEv2, front selection and unsync");
             waveAndFlac(dir);System.out.println("PASS WAV tail ID3, AIFF, FLAC front selection");
-            mp4AndOgg(dir);System.out.println("PASS M4A, Vorbis and Opus across Ogg pages");
+            mp4AndOgg(dir);System.out.println("PASS M4A (ISO + QuickTime meta), Vorbis and Opus across Ogg pages");
             wma(dir);System.out.println("PASS WMA binary WM/Picture");
             boundariesAndVariants(dir);System.out.println("PASS no artwork, truncated metadata, descriptor bounds, alternate versions, cancellation");
         } finally {

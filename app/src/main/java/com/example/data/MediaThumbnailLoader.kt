@@ -34,8 +34,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -45,6 +48,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
@@ -62,6 +66,7 @@ import kotlin.coroutines.coroutineContext
 object MediaThumbnailLoader {
 
     private const val MAX_THUMB_BUFFER_BYTES = 12 * 1024 * 1024
+    private const val MAX_DIR_SCAN_ENTRIES = 4096
 
     private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
@@ -78,11 +83,26 @@ object MediaThumbnailLoader {
             if (bitmap.isRecycled) 0 else bitmap.byteCount / 1024
     }
 
+    private data class DirArtworkIndex(
+        val dirModified: Long,
+        val imagesByLowerStem: Map<String, String>,
+        val videosByLowerStem: Map<String, String>,
+        val audiosByCanonicalStem: Map<String, List<String>>,
+        val albumCoverName: String?
+    )
+
+    private val dirArtworkCache = LruCache<String, DirArtworkIndex>(64)
     private val negativeCache = LruCache<String, Boolean>(512)
     // Audio misses may be transient (MediaStore indexing, permissions, new sidecars).
     private const val AUDIO_MISS_TTL_MS = 60_000L
     private val audioMisses = LruCache<String, Long>(512)
     private val audioGeneration = AtomicLong(0)
+    private val _audioGenerationFlow = MutableStateFlow(0L)
+    val audioGenerationFlow: StateFlow<Long> = _audioGenerationFlow.asStateFlow()
+
+    private fun bumpAudioGeneration() {
+        _audioGenerationFlow.value = audioGeneration.incrementAndGet()
+    }
 
     private fun recentlyMissingAudio(key: String): Boolean =
         audioMisses.get(key)?.let { SystemClock.elapsedRealtime() - it < AUDIO_MISS_TTL_MS } == true
@@ -104,18 +124,21 @@ object MediaThumbnailLoader {
 
     fun trimToHalf() {
         cache.trimToSize((cache.maxSize() / 2).coerceAtLeast(1024))
+        dirArtworkCache.trimToSize(16)
     }
 
     fun clear() {
-        audioGeneration.incrementAndGet()
+        bumpAudioGeneration()
         cache.evictAll()
+        dirArtworkCache.evictAll()
         negativeCache.evictAll()
         audioMisses.evictAll()
     }
 
     /** Explicit audio refresh must re-check external tags, sibling encodings and sidecars. */
     fun refreshAudioArtwork() {
-        audioGeneration.incrementAndGet()
+        bumpAudioGeneration()
+        dirArtworkCache.evictAll()
         cache.snapshot().keys.filter { it.startsWith("art:") || it.startsWith("artbytes:") }
             .forEach { cache.remove(it) }
         audioMisses.evictAll()
@@ -128,12 +151,18 @@ object MediaThumbnailLoader {
         val negToEvict = negativeCache.snapshot().keys.filter { it.contains(":$normalized:") }
         negToEvict.forEach { negativeCache.remove(it) }
         audioMisses.snapshot().keys.filter { it.contains(":$normalized:") }.forEach { audioMisses.remove(it) }
+        File(normalized).parent?.let { dirArtworkCache.remove(it) }
+        bumpAudioGeneration()
     }
 
     fun invalidateAudioDirectory(parentPath: String) {
-        val prefix = parentPath.trimEnd('/') + "/"
+        val trimmed = parentPath.trimEnd('/')
+        val prefix = "$trimmed/"
+        dirArtworkCache.remove(parentPath)
+        dirArtworkCache.remove(trimmed)
         cache.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { cache.remove(it) }
         audioMisses.snapshot().keys.filter { it.startsWith("art:") && it.contains(prefix) }.forEach { audioMisses.remove(it) }
+        bumpAudioGeneration()
     }
 
     /**
@@ -546,7 +575,7 @@ object MediaThumbnailLoader {
                 val local = src.localFilePath?.let { File(it) }
 
                 // Read real embedded images directly from their container, including
-                // WAV ID3 chunks after the audio payload, FLAC PICTURE and Ogg/MP4 tags.
+                // WAV ID3 chunks after the audio payload, FLAC PICTURE and Ogg/MP4/APEv2 tags.
                 // A SAF provider may expose only a pipe; the platform fallback covers it.
                 val fromContainer = try {
                     val bytes = if (local != null) {
@@ -601,13 +630,18 @@ object MediaThumbnailLoader {
                 }
                 operationContext.ensureActive()
 
-                // Never invent an image: use the actual cover of this track, its
-                // exact image sidecar, or an unambiguous same-name alternate encoding.
+                // Never invent an image: use the actual cover of this track, its exact or
+                // stripped-qualifier sidecar, an unambiguous same-track audio/video sibling,
+                // MediaStore album metadata, or a verified dedicated album folder cover.
                 val resolved = fromContainer ?: fromRetriever
                     ?: local?.let { findLocalAudioSidecarArtwork(it.path, bucketPx, exactOnly = true) }
                     ?: local?.let { file ->
                         LocalAudioArtworkReader.readMatchingVariant(file, checkActive)
                             ?.let { decodeAudioPicture(it, bucketPx) }
+                            ?: findCanonicalAudioSiblingArtwork(file, bucketPx, checkActive)
+                    }
+                    ?: local?.let { file ->
+                        findLocalVideoSiblingArtwork(file, bucketPx, checkActive)
                     }
                     ?: context?.let {
                         loadAudioThumbnailViaResolver(
@@ -643,32 +677,101 @@ object MediaThumbnailLoader {
         bitmap?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
     }.getOrNull()
 
+    private fun getDirArtworkIndex(parent: File): DirArtworkIndex? {
+        val dirPath = parent.absolutePath
+        val dirMtime = parent.lastModified()
+        dirArtworkCache.get(dirPath)?.takeIf { it.dirModified == dirMtime }?.let { return it }
+
+        val names = runCatching { parent.list() }.getOrNull() ?: return null
+        if (names.size > MAX_DIR_SCAN_ENTRIES) return null
+
+        val imagesByStem = HashMap<String, String>()
+        val videosByStem = HashMap<String, String>()
+        val audiosByCanon = HashMap<String, MutableList<String>>()
+        var audioCount = 0
+        var imageCount = 0
+        var otherCount = 0
+        var coverCandidate: String? = null
+        val safeAlbumDir = AudioArtworkRules.isSafeAlbumFolderName(parent.name)
+
+        for (name in names) {
+            if (name.isEmpty() || name.startsWith(".")) continue
+            val dot = name.lastIndexOf('.')
+            val stem = if (dot > 0) name.substring(0, dot) else name
+            val extLow = if (dot > 0 && dot < name.length - 1) name.substring(dot + 1).lowercase(Locale.ROOT) else ""
+            val kind = FileTypeClassifier.classify(name, isDirectory = false)
+            when (kind) {
+                FileKind.AUDIO -> {
+                    audioCount++
+                    val canonical = LocalAudioArtworkReader.stripTrackVariantQualifiers(stem).lowercase(Locale.ROOT)
+                    if (AudioArtworkRules.isSafeCanonicalStem(canonical)) {
+                        val bucket = audiosByCanon.getOrPut(canonical) { ArrayList(2) }
+                        if (bucket.size < 6) bucket.add(name)
+                    }
+                }
+                FileKind.IMAGE -> {
+                    imageCount++
+                    if (extLow in AudioArtworkRules.SIDECAR_EXTENSIONS && stem.isNotBlank()) {
+                        val lowStem = stem.lowercase(Locale.ROOT)
+                        imagesByStem.putIfAbsent(lowStem, name)
+                        if (safeAlbumDir && coverCandidate == null && lowStem in AudioArtworkRules.ALBUM_COVER_BASENAMES) {
+                            coverCandidate = name
+                        }
+                    }
+                }
+                FileKind.VIDEO -> {
+                    otherCount++
+                    if (extLow in AudioArtworkRules.VIDEO_SIBLING_EXTENSIONS && stem.isNotBlank()) {
+                        videosByStem.putIfAbsent(stem.lowercase(Locale.ROOT), name)
+                    }
+                }
+                else -> {
+                    if (extLow.isNotEmpty()) otherCount++
+                }
+            }
+        }
+
+        val verifiedAlbumCover = if (
+            coverCandidate != null &&
+            AudioArtworkRules.hasAlbumFolderEvidence(parent.name, audioCount, imageCount, otherCount)
+        ) {
+            coverCandidate
+        } else null
+
+        return DirArtworkIndex(
+            dirModified = dirMtime,
+            imagesByLowerStem = imagesByStem,
+            videosByLowerStem = videosByStem,
+            audiosByCanonicalStem = audiosByCanon,
+            albumCoverName = verifiedAlbumCover
+        ).also { dirArtworkCache.put(dirPath, it) }
+    }
+
     private fun findLocalAudioSidecarArtwork(audioPath: String, bucketPx: Int, exactOnly: Boolean): Bitmap? {
         val audioFile = File(audioPath)
         val parent = audioFile.parentFile ?: return null
         if (!parent.exists() || !parent.isDirectory) return null
         val baseName = audioFile.nameWithoutExtension
 
-        // Exact track sidecar (safe in any folder), including common capitalized extensions.
         if (exactOnly) {
-            if (baseName.isBlank()) return null
-            for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
-                for (variant in listOf(ext, ext.uppercase())) {
-                    val exact = File(parent, "$baseName.$variant")
-                    if (exact.isFile && exact.length() in 64L..(10L * 1024L * 1024L)) {
-                        decodeSampledFile(exact, bucketPx)?.let { return it }
+            val candidateStems = AudioArtworkRules.candidateTrackStems(baseName)
+            if (candidateStems.isEmpty()) return null
+            for (stem in candidateStems) {
+                for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
+                    for (variant in listOf(ext, ext.uppercase(Locale.ROOT))) {
+                        val direct = File(parent, "$stem.$variant")
+                        if (direct.isFile && direct.length() in 64L..(12L * 1024L * 1024L)) {
+                            decodeSampledFile(direct, bucketPx)?.let { return it }
+                        }
                     }
                 }
             }
-            // Limit directory enumeration and only accept an exact, case-insensitive basename.
-            val entries = runCatching { parent.listFiles() }.getOrNull() ?: return null
-            if (entries.size > 160) return null
-            for (entry in entries) {
-                if (entry.isFile &&
-                    AudioArtworkRules.matchesExactTrackSidecar(baseName, entry.nameWithoutExtension, entry.extension) &&
-                    entry.length() in 64L..(10L * 1024L * 1024L)
-                ) {
-                    decodeSampledFile(entry, bucketPx)?.let { return it }
+            val dirIndex = getDirArtworkIndex(parent) ?: return null
+            for (stem in candidateStems) {
+                val matchedName = dirIndex.imagesByLowerStem[stem.lowercase(Locale.ROOT)] ?: continue
+                val matchedFile = File(parent, matchedName)
+                if (matchedFile.isFile && matchedFile.length() in 64L..(12L * 1024L * 1024L)) {
+                    decodeSampledFile(matchedFile, bucketPx)?.let { return it }
                 }
             }
             return null
@@ -676,47 +779,132 @@ object MediaThumbnailLoader {
 
         // Conservative album folder cover (rejected in Downloads, WhatsApp, DCIM, mixed folders).
         if (!AudioArtworkRules.isSafeAlbumFolderName(parent.name)) return null
-        val entries = runCatching { parent.listFiles() }.getOrNull() ?: return null
-        if (entries.size > 160) return null
-        var audioCount = 0
-        var imageCount = 0
-        var otherCount = 0
-        var coverCandidate: File? = null
-        for (entry in entries) {
-            if (!entry.isFile || entry.isHidden) continue
-            val kind = FileTypeClassifier.classify(entry.name, isDirectory = false)
-            when (kind) {
-                FileKind.AUDIO -> audioCount++
-                FileKind.IMAGE -> {
-                    imageCount++
-                    val lowBase = entry.nameWithoutExtension.lowercase()
-                    val lowExt = entry.extension.lowercase()
-                    if (coverCandidate == null &&
-                        lowBase in AudioArtworkRules.ALBUM_COVER_BASENAMES &&
-                        lowExt in AudioArtworkRules.SIDECAR_EXTENSIONS &&
-                        entry.length() in 64L..(10L * 1024L * 1024L)
-                    ) {
-                        coverCandidate = entry
-                    }
+        val dirIndex = getDirArtworkIndex(parent) ?: return null
+        val coverName = dirIndex.albumCoverName ?: return null
+        val candidate = File(parent, coverName)
+        if (!candidate.isFile || candidate.length() !in 64L..(12L * 1024L * 1024L)) return null
+        return decodeSampledFile(candidate, bucketPx)
+    }
+
+    private fun findCanonicalAudioSiblingArtwork(
+        audioFile: File,
+        bucketPx: Int,
+        checkActive: Runnable
+    ): Bitmap? {
+        val parent = audioFile.parentFile ?: return null
+        val canonical = LocalAudioArtworkReader.stripTrackVariantQualifiers(audioFile.nameWithoutExtension)
+            .lowercase(Locale.ROOT)
+        if (!AudioArtworkRules.isSafeCanonicalStem(canonical)) return null
+        val dirIndex = getDirArtworkIndex(parent) ?: return null
+        val siblings = dirIndex.audiosByCanonicalStem[canonical] ?: return null
+        if (siblings.size <= 1) return null
+
+        var bestBytes: ByteArray? = null
+        var bestFile: File? = null
+        var checked = 0
+        for (sibName in siblings) {
+            checkActive.run()
+            if (sibName.equals(audioFile.name, ignoreCase = true)) continue
+            val sibFile = File(parent, sibName)
+            if (!sibFile.isFile) continue
+            if (++checked > 4) break
+            val art = LocalAudioArtworkReader.read(sibFile, checkActive)
+            if (art != null) {
+                if (bestBytes != null && !bestBytes.contentEquals(art)) return null
+                bestBytes = art
+            } else {
+                val sibSidecarName = dirIndex.imagesByLowerStem[sibFile.nameWithoutExtension.lowercase(Locale.ROOT)]
+                val sibSidecar = sibSidecarName?.let { File(parent, it) }
+                    ?.takeIf { it.isFile && it.length() in 64L..(12L * 1024L * 1024L) }
+                if (sibSidecar != null) {
+                    if (bestFile != null && bestFile.absolutePath != sibSidecar.absolutePath) return null
+                    bestFile = sibSidecar
                 }
-                else -> otherCount++
             }
         }
-        val candidate = coverCandidate ?: return null
-        if (!AudioArtworkRules.hasAlbumFolderEvidence(parent.name, audioCount, imageCount, otherCount)) {
-            return null
+        bestBytes?.let { decodeAudioPicture(it, bucketPx) }?.let { return it }
+        return bestFile?.let { decodeSampledFile(it, bucketPx) }
+    }
+
+    /**
+     * Reuses the caller's already-acquired mediaRetrieverPermits slot to extract cover art
+     * or a representative sync frame from a same-stem sibling video in the same folder
+     * (e.g. an extracted .m4a/_Audio.wav clip next to its source .mp4).
+     */
+    private fun findLocalVideoSiblingArtwork(
+        audioFile: File,
+        bucketPx: Int,
+        checkActive: Runnable
+    ): Bitmap? {
+        val parent = audioFile.parentFile ?: return null
+        if (!parent.exists() || !parent.isDirectory) return null
+        val candidateStems = AudioArtworkRules.candidateTrackStems(audioFile.nameWithoutExtension)
+        if (candidateStems.isEmpty()) return null
+
+        var videoFile: File? = null
+        for (stem in candidateStems) {
+            for (ext in AudioArtworkRules.VIDEO_SIBLING_EXTENSIONS) {
+                for (variant in listOf(ext, ext.uppercase(Locale.ROOT))) {
+                    val f = File(parent, "$stem.$variant")
+                    if (f.isFile && f.length() > 256L) {
+                        videoFile = f
+                        break
+                    }
+                }
+                if (videoFile != null) break
+            }
+            if (videoFile != null) break
         }
-        return decodeSampledFile(candidate, bucketPx)
+        if (videoFile == null) {
+            val dirIndex = getDirArtworkIndex(parent)
+            if (dirIndex != null) {
+                for (stem in candidateStems) {
+                    val matched = dirIndex.videosByLowerStem[stem.lowercase(Locale.ROOT)] ?: continue
+                    val f = File(parent, matched)
+                    if (f.isFile && f.length() > 256L) {
+                        videoFile = f
+                        break
+                    }
+                }
+            }
+        }
+        val targetVideo = videoFile ?: return null
+        checkActive.run()
+        LocalAudioArtworkReader.read(targetVideo, checkActive)
+            ?.let { decodeAudioPicture(it, bucketPx) }
+            ?.let { return it }
+
+        val retriever = MediaMetadataRetriever()
+        return runCatching {
+            checkActive.run()
+            retriever.setDataSource(targetVideo.absolutePath)
+            retriever.embeddedPicture?.let { decodeAudioPicture(it, bucketPx) }
+                ?: retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+        }.also {
+            runCatching { retriever.release() }
+        }.getOrNull()
     }
 
     private fun decodeSampledFile(file: File, maxDim: Int): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim * 2)
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-            ?.let { scaleDown(it, maxDim, recyclePrivateSource = true) }
+        val bfBitmap = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            val sample = ImageFormatSniffer.computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim * 2)
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } else null
+        val decoded = bfBitmap ?: runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val w = info.size.width
+                val h = info.size.height
+                val ratio = minOf(1f, (maxDim * 2).toFloat() / maxOf(w, h).coerceAtLeast(1))
+                decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+            }
+        }.getOrNull()
+        decoded?.let { scaleDown(it, maxDim, recyclePrivateSource = true) }
     }.getOrNull()
 
     private fun loadAudioThumbnailViaResolver(

@@ -622,6 +622,7 @@ private fun ScreenRouter(
             onToggleFavoriteAudio = { path -> viewModel.toggleFavoriteAudio(path) },
             onPlayNext = { path -> viewModel.insertAudioPlayNext(path) },
             onAddToQueue = { path -> viewModel.appendAudioToQueue(path) },
+            onAudioTagsSaved = { path -> viewModel.invalidateAudioArtworkAndRefresh(path) },
             onNotify = { viewModel.showToast(it) }
         )
         is AppScreen.Apps -> AppsScreen(

@@ -675,6 +675,7 @@
     <!-- P7: Audio Metadata & ID3v2 Tags -->
     <string name="audio_tags_title">Audio tags</string>
     <string name="audio_tags_read_only_notice">Read-only metadata for this format. Safe tag editing is supported for MP3 (ID3v2).</string>
+    <string name="audio_tags_sidecar_cover_notice">Text tags are read-only for this format, but you can replace or remove its local cover art.</string>
     <string name="audio_tags_artwork">Cover art</string>
     <string name="audio_tags_replace_art">Replace cover</string>
     <string name="audio_tags_remove_art">Remove cover</string>

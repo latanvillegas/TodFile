@@ -68,11 +68,12 @@ object AudioPitchMath {
 }
 
 /**
- * Strict anti-pollution rules for conservative album folder cover matching.
+ * Strict anti-pollution rules for conservative album folder and sidecar cover matching.
  * Prevents assigning random images inside Downloads, WhatsApp, DCIM, or mixed folders as album art.
  */
 object AudioArtworkRules {
-    val SIDECAR_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp")
+    val SIDECAR_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp", "avif", "heic", "heif", "bmp")
+    val VIDEO_SIBLING_EXTENSIONS = listOf("mp4", "mkv", "webm", "mov", "m4v")
     val ALBUM_COVER_BASENAMES = listOf("cover", "folder", "album", "front", "artwork")
 
     private val BLOCKED_FOLDER_NAMES = setOf(
@@ -86,9 +87,38 @@ object AudioArtworkRules {
         "emulated", "0", "sdcard", "storage", "android", "data", "obb"
     )
 
+    private val GENERIC_STEM_NAMES = setOf(
+        "audio", "music", "musica", "música", "track", "pista", "song", "cancion", "canción",
+        "recording", "grabacion", "grabación", "voice", "voz", "untitled", "sin titulo", "sample"
+    )
+
     fun matchesExactTrackSidecar(trackBase: String, coverBase: String, extension: String): Boolean =
         trackBase.isNotBlank() && trackBase.equals(coverBase, ignoreCase = true) &&
             extension.lowercase() in SIDECAR_EXTENSIONS
+
+    /**
+     * Returns ordered stem candidates for a track: first its exact stem, followed (if different
+     * and non-generic) by its stem with explicit export/take qualifiers stripped (e.g. "_Audio",
+     * "(Version 2)", "(Take 2)", "(Instrumental)"). Plain numbered titles like "Song 2" are preserved.
+     */
+    fun candidateTrackStems(trackBase: String): List<String> {
+        val trimmed = trackBase.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val stripped = LocalAudioArtworkReader.stripTrackVariantQualifiers(trimmed)
+        return if (stripped.isNotEmpty() &&
+            !stripped.equals(trimmed, ignoreCase = true) &&
+            stripped.lowercase() !in GENERIC_STEM_NAMES
+        ) {
+            listOf(trimmed, stripped)
+        } else {
+            listOf(trimmed)
+        }
+    }
+
+    fun isSafeCanonicalStem(stem: String): Boolean {
+        val norm = stem.trim().lowercase()
+        return norm.length >= 4 && norm !in GENERIC_STEM_NAMES
+    }
 
     fun isSafeAlbumFolderName(folderName: String): Boolean {
         val norm = folderName.trim().lowercase()

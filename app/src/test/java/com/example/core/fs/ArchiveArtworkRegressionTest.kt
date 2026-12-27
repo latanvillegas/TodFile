@@ -95,10 +95,24 @@ class ArchiveArtworkRegressionTest {
     fun localSidecarMatchesOnlySameTrackAndSupportedImageExtension() {
         assertTrue(AudioArtworkRules.matchesExactTrackSidecar("Song", "SONG", "JpEg"))
         assertTrue(AudioArtworkRules.matchesExactTrackSidecar("Canción", "CANCIÓN", "PNG"))
+        assertTrue(AudioArtworkRules.matchesExactTrackSidecar("Portada", "portada", "AVIF"))
+        assertTrue(AudioArtworkRules.matchesExactTrackSidecar("Portada", "portada", "heic"))
         assertFalse(AudioArtworkRules.matchesExactTrackSidecar("Song", "Song 2", "jpg"))
         assertFalse(AudioArtworkRules.matchesExactTrackSidecar("Song", "Song", "apk"))
         assertFalse(AudioArtworkRules.matchesExactTrackSidecar("", "", "png"))
         assertFalse(AudioArtworkRules.hasAlbumFolderEvidence("Downloads", 3, 1, 0))
+        assertEquals(
+            listOf("Ahora Te Vas_Audio", "Ahora Te Vas"),
+            AudioArtworkRules.candidateTrackStems("Ahora Te Vas_Audio")
+        )
+        assertEquals(
+            listOf("A Un Milímetro (Version 2)", "A Un Milímetro"),
+            AudioArtworkRules.candidateTrackStems("A Un Milímetro (Version 2)")
+        )
+        assertEquals(
+            listOf("Song 2"),
+            AudioArtworkRules.candidateTrackStems("Song 2")
+        )
     }
 
     @Test
@@ -119,5 +133,33 @@ class ArchiveArtworkRegressionTest {
         assertEquals("image/png", tags.artworkMime)
         assertArrayEquals(before, mp3.readBytes())
         assertArrayEquals(audio, before.takeLast(audio.size).toByteArray())
+    }
+
+    @Test
+    fun sidecarArtworkRoundTripWritesReplacesAndRemovesWithoutTouchingAudio() = runBlocking {
+        val wav = temp.newFile("Ahora Te Vas_Audio.wav")
+        val rawWave = "RIFF\u0004\u0000\u0000\u0000WAVE".toByteArray(Charsets.ISO_8859_1)
+        wav.writeBytes(rawWave)
+        val pngBytes = ByteArray(128) { (it and 0xff).toByte() }.also {
+            it[0] = 0x89.toByte(); it[1] = 0x50; it[2] = 0x4e; it[3] = 0x47
+        }
+        val jpgBytes = ByteArray(96) { ((it * 7) and 0xff).toByte() }.also {
+            it[0] = 0xff.toByte(); it[1] = 0xd8.toByte(); it[2] = 0xff.toByte()
+        }
+
+        val savedPng = Id3TagWriter.writeSidecarArtwork(wav, pngBytes, "image/png").getOrThrow()
+        assertEquals("Ahora Te Vas_Audio.png", savedPng.name)
+        assertArrayEquals(pngBytes, Id3TagWriter.readSidecarArtwork(wav)?.second)
+        assertArrayEquals(rawWave, wav.readBytes())
+
+        val savedJpg = Id3TagWriter.writeSidecarArtwork(wav, jpgBytes, "image/jpeg").getOrThrow()
+        assertEquals("Ahora Te Vas_Audio.jpg", savedJpg.name)
+        assertFalse("Old .png sidecar must be cleaned up on replace", savedPng.exists())
+        assertArrayEquals(jpgBytes, Id3TagWriter.readSidecarArtwork(wav)?.second)
+
+        Id3TagWriter.removeSidecarArtwork(wav).getOrThrow()
+        assertFalse(savedJpg.exists())
+        assertEquals(null, Id3TagWriter.readSidecarArtwork(wav))
+        assertArrayEquals(rawWave, wav.readBytes())
     }
 }

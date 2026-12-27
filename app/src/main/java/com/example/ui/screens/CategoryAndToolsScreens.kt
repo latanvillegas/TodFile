@@ -137,7 +137,9 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.runtime.collectAsState
 import com.example.core.fs.AudioTrackMeta
 import com.example.core.fs.LocalPlaylist
 import com.example.core.fs.MusicLibraryTab
@@ -146,6 +148,7 @@ import com.example.core.fs.SmartPlaylistEngine
 import com.example.core.fs.SmartPlaylistId
 import com.example.data.AudioMetadataCache
 import com.example.data.SafTreeStatus
+import com.example.ui.components.AudioMetadataDialog
 import com.example.ui.components.AudioVinylPlaceholder
 import com.example.ui.components.PlaylistDialog
 import com.example.ui.components.pinchToZoomViewMode
@@ -170,8 +173,9 @@ import kotlinx.coroutines.yield
 @Composable
 private fun AudioAlbumArtwork(albumName: String, tracks: List<FileItem>) {
     val context = LocalContext.current
-    var artwork by remember(albumName, tracks) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(albumName, tracks) {
+    val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
+    var artwork by remember(albumName, tracks, audioGen) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(albumName, tracks, audioGen) {
         for (track in tracks) {
             currentCoroutineContext().ensureActive()
             val candidate = MediaThumbnailLoader.loadAudioArtwork(track.path, context, reqSizePx = 192)
@@ -253,6 +257,7 @@ fun CategoryScreen(
     onToggleFavoriteAudio: (String) -> Unit = {},
     onPlayNext: (String) -> Unit = {},
     onAddToQueue: (String) -> Unit = {},
+    onAudioTagsSaved: (String) -> Unit = {},
     onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
@@ -270,6 +275,7 @@ fun CategoryScreen(
     var selectedAudioGroup by remember(category, audioTab) { mutableStateOf<String?>(null) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var pendingPlaylistTrack by remember { mutableStateOf<String?>(null) }
+    var editingAudioMetadataPath by remember { mutableStateOf<String?>(null) }
     var audioMetaMap by remember(category) { mutableStateOf<Map<String, AudioTrackMeta>>(emptyMap()) }
     var audioMetaLoading by remember(category) { mutableStateOf(false) }
     var audioMetaIndexedCount by remember(category) { mutableIntStateOf(0) }
@@ -829,6 +835,14 @@ fun CategoryScreen(
                                                     showPlaylistDialog = true
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.audio_tags_title)) },
+                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                onClick = {
+                                                    rowMenu = false
+                                                    editingAudioMetadataPath = item.path
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -894,6 +908,17 @@ fun CategoryScreen(
                 showPlaylistDialog = false
                 pendingPlaylistTrack = null
             }
+        )
+    }
+
+    editingAudioMetadataPath?.let { targetPath ->
+        AudioMetadataDialog(
+            filePath = targetPath,
+            onSaved = { saved ->
+                onAudioTagsSaved(saved)
+            },
+            onNotify = onNotify,
+            onDismiss = { editingAudioMetadataPath = null }
         )
     }
 }

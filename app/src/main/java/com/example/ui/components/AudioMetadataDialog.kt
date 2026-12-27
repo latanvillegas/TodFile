@@ -1,7 +1,11 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,19 +53,23 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.fs.AudioTagData
 import com.example.core.fs.Id3TagWriter
+import com.example.core.fs.LocalAudioArtworkReader
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 
 /**
- * Extended offline audio metadata viewer and safe MP3 ID3v2.3/v2.4 tag editor.
+ * Extended offline audio metadata viewer, safe MP3 ID3v2.3/v2.4 tag editor, and
+ * non-destructive local sidecar cover art manager for WAV/M4A/FLAC/OGG/OPUS/AAC.
  * - Uses Id3TagWriter for atomic MP3 edits (preserving unknown frames and audio payload verbatim).
- * - Uses zero-permission Android Photo Picker to replace cover art.
- * - Keeps FLAC/M4A/OGG/WAV strictly read-only with MediaMetadataRetriever.
+ * - Automatically downscales/optimizes large gallery photos (>1.5 MB or AVIF/HEIC) via ImageDecoder.
+ * - Keeps non-MP3 container bytes untouched while writing/removing exact local sidecar covers.
  */
 @Composable
 fun AudioMetadataDialog(
@@ -76,10 +83,12 @@ fun AudioMetadataDialog(
     val ext = LocalTodFilesColors.current
     val scope = rememberCoroutineScope()
     val file = remember(filePath) { File(filePath) }
-    val writable = remember(file) { Id3TagWriter.isWritableFormat(file) }
+    val formatSupportsId3 = remember(file) { Id3TagWriter.isWritableFormat(file) }
+    val sidecarWritable = remember(file) { Id3TagWriter.canWriteSidecarArtwork(file) }
 
     var isLoading by remember(filePath) { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
+    var mp3HeaderWritable by remember(filePath) { mutableStateOf(formatSupportsId3) }
     var title by remember { mutableStateOf("") }
     var artist by remember { mutableStateOf("") }
     var album by remember { mutableStateOf("") }
@@ -91,6 +100,7 @@ fun AudioMetadataDialog(
     var composer by remember { mutableStateOf("") }
     var existingArtwork by remember { mutableStateOf<ByteArray?>(null) }
     var pendingArtworkBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingArtworkMime by remember { mutableStateOf("image/jpeg") }
     var artworkAction by remember { mutableStateOf(Id3TagWriter.ArtworkEditAction.KEEP) }
 
     val picker = rememberLauncherForActivityResult(
@@ -98,13 +108,12 @@ fun AudioMetadataDialog(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    }.getOrNull()?.takeIf { it.isNotEmpty() && it.size <= 4 * 1024 * 1024 }
+                val prepared = withContext(Dispatchers.IO) {
+                    preparePickedCoverArtwork(context, uri)
                 }
-                if (bytes != null) {
-                    pendingArtworkBytes = bytes
+                if (prepared != null) {
+                    pendingArtworkBytes = prepared.first
+                    pendingArtworkMime = prepared.second
                     artworkAction = Id3TagWriter.ArtworkEditAction.REPLACE
                 } else {
                     onNotify(resources.getString(R.string.audio_tag_cover_too_large))
@@ -115,11 +124,25 @@ fun AudioMetadataDialog(
 
     LaunchedEffect(filePath) {
         isLoading = true
-        val tags = if (writable) {
-            Id3TagWriter.readMp3Tags(file).getOrElse { readViaRetriever(file) }
-        } else {
-            withContext(Dispatchers.IO) { readViaRetriever(file) }
+        val loaded = withContext(Dispatchers.IO) {
+            var id3Safe = false
+            val baseTags = if (formatSupportsId3) {
+                Id3TagWriter.readMp3Tags(file)
+                    .onSuccess { id3Safe = true }
+                    .getOrElse {
+                        id3Safe = false
+                        readViaRetriever(file)
+                    }
+            } else {
+                readViaRetriever(file)
+            }
+            val resolvedArt = baseTags.artworkBytes
+                ?: LocalAudioArtworkReader.read(file, null)
+                ?: Id3TagWriter.readSidecarArtwork(file)?.second
+            Pair(baseTags.copy(artworkBytes = resolvedArt), id3Safe)
         }
+        val tags = loaded.first
+        mp3HeaderWritable = loaded.second
         title = tags.title
         artist = tags.artist
         album = tags.album
@@ -130,8 +153,14 @@ fun AudioMetadataDialog(
         disc = tags.disc
         composer = tags.composer
         existingArtwork = tags.artworkBytes
+        pendingArtworkBytes = null
+        artworkAction = Id3TagWriter.ArtworkEditAction.KEEP
         isLoading = false
     }
+
+    val canEditTextTags = mp3HeaderWritable
+    val canEditCover = mp3HeaderWritable || sidecarWritable
+    val hasPendingCoverChange = artworkAction != Id3TagWriter.ArtworkEditAction.KEEP
 
     val displayedArtBytes = when (artworkAction) {
         Id3TagWriter.ArtworkEditAction.KEEP -> existingArtwork
@@ -139,9 +168,7 @@ fun AudioMetadataDialog(
         Id3TagWriter.ArtworkEditAction.REMOVE -> null
     }
     val displayedBitmap = remember(displayedArtBytes) {
-        displayedArtBytes?.let {
-            runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull()
-        }
+        displayedArtBytes?.let { decodeDialogPreviewBitmap(it) }
     }
 
     AlertDialog(
@@ -171,11 +198,14 @@ fun AudioMetadataDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())
                 ) {
-                    if (!writable) {
+                    if (!canEditTextTags) {
                         Text(
-                            text = stringResource(R.string.audio_tags_read_only_notice),
+                            text = stringResource(
+                                if (canEditCover) R.string.audio_tags_sidecar_cover_notice
+                                else R.string.audio_tags_read_only_notice
+                            ),
                             style = MaterialTheme.typography.labelSmall,
-                            color = TodFilesColors.FolderAmber
+                            color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.FolderAmber
                         )
                     }
 
@@ -202,7 +232,7 @@ fun AudioMetadataDialog(
                                     .padding(18.dp)
                             )
                         }
-                        if (writable) {
+                        if (canEditCover) {
                             Spacer(Modifier.width(12.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
@@ -227,43 +257,66 @@ fun AudioMetadataDialog(
                         }
                     }
 
-                    TagField(stringResource(R.string.audio_tag_title), title, writable) { title = it }
-                    TagField(stringResource(R.string.audio_tag_artist), artist, writable) { artist = it }
-                    TagField(stringResource(R.string.audio_tag_album), album, writable) { album = it }
-                    TagField(stringResource(R.string.audio_tag_album_artist), albumArtist, writable) { albumArtist = it }
+                    TagField(stringResource(R.string.audio_tag_title), title, canEditTextTags) { title = it }
+                    TagField(stringResource(R.string.audio_tag_artist), artist, canEditTextTags) { artist = it }
+                    TagField(stringResource(R.string.audio_tag_album), album, canEditTextTags) { album = it }
+                    TagField(stringResource(R.string.audio_tag_album_artist), albumArtist, canEditTextTags) { albumArtist = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TagField(stringResource(R.string.audio_tag_genre), genre, writable, Modifier.weight(1f)) { genre = it }
-                        TagField(stringResource(R.string.audio_tag_year), year, writable, Modifier.width(88.dp)) { year = it }
+                        TagField(stringResource(R.string.audio_tag_genre), genre, canEditTextTags, Modifier.weight(1f)) { genre = it }
+                        TagField(stringResource(R.string.audio_tag_year), year, canEditTextTags, Modifier.width(88.dp)) { year = it }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TagField(stringResource(R.string.audio_tag_track), track, writable, Modifier.weight(1f)) { track = it }
-                        TagField(stringResource(R.string.audio_tag_disc), disc, writable, Modifier.weight(1f)) { disc = it }
+                        TagField(stringResource(R.string.audio_tag_track), track, canEditTextTags, Modifier.weight(1f)) { track = it }
+                        TagField(stringResource(R.string.audio_tag_disc), disc, canEditTextTags, Modifier.weight(1f)) { disc = it }
                     }
-                    TagField(stringResource(R.string.audio_tag_composer), composer, writable) { composer = it }
+                    TagField(stringResource(R.string.audio_tag_composer), composer, canEditTextTags) { composer = it }
                 }
             }
         },
         confirmButton = {
-            if (writable && !isLoading) {
+            if ((canEditTextTags || (canEditCover && hasPendingCoverChange)) && !isLoading) {
                 TextButton(
                     enabled = !isSaving,
                     onClick = {
                         isSaving = true
                         scope.launch {
-                            val updated = AudioTagData(
-                                title = title.trim(),
-                                artist = artist.trim(),
-                                album = album.trim(),
-                                albumArtist = albumArtist.trim(),
-                                genre = genre.trim(),
-                                year = year.trim(),
-                                track = track.trim(),
-                                disc = disc.trim(),
-                                composer = composer.trim(),
-                                artworkBytes = pendingArtworkBytes,
-                                artworkMime = "image/jpeg"
-                            )
-                            Id3TagWriter.writeMp3Tags(file, updated, artworkAction)
+                            val saveResult: Result<Unit> = if (canEditTextTags) {
+                                val updated = AudioTagData(
+                                    title = title.trim(),
+                                    artist = artist.trim(),
+                                    album = album.trim(),
+                                    albumArtist = albumArtist.trim(),
+                                    genre = genre.trim(),
+                                    year = year.trim(),
+                                    track = track.trim(),
+                                    disc = disc.trim(),
+                                    composer = composer.trim(),
+                                    artworkBytes = pendingArtworkBytes,
+                                    artworkMime = pendingArtworkMime
+                                )
+                                Id3TagWriter.writeMp3Tags(file, updated, artworkAction).also { res ->
+                                    if (res.isSuccess && artworkAction != Id3TagWriter.ArtworkEditAction.KEEP) {
+                                        Id3TagWriter.removeSidecarArtwork(file)
+                                    }
+                                }
+                            } else {
+                                when (artworkAction) {
+                                    Id3TagWriter.ArtworkEditAction.REPLACE -> {
+                                        val bytes = pendingArtworkBytes
+                                        if (bytes != null) {
+                                            Id3TagWriter.writeSidecarArtwork(file, bytes, pendingArtworkMime).map { Unit }
+                                        } else {
+                                            Result.failure(IllegalArgumentException("Empty cover"))
+                                        }
+                                    }
+                                    Id3TagWriter.ArtworkEditAction.REMOVE -> {
+                                        Id3TagWriter.removeSidecarArtwork(file).map { Unit }
+                                    }
+                                    Id3TagWriter.ArtworkEditAction.KEEP -> Result.success(Unit)
+                                }
+                            }
+
+                            saveResult
                                 .onSuccess {
                                     onSaved(filePath)
                                     onNotify(resources.getString(R.string.audio_tags_saved))
@@ -283,7 +336,7 @@ fun AudioMetadataDialog(
             }
         },
         dismissButton = {
-            if (writable && !isLoading) {
+            if ((canEditTextTags || canEditCover) && !isLoading) {
                 TextButton(enabled = !isSaving, onClick = onDismiss) {
                     Text(stringResource(R.string.action_cancel))
                 }
@@ -311,10 +364,83 @@ private fun TagField(
     )
 }
 
+private fun decodeDialogPreviewBitmap(bytes: ByteArray): Bitmap? = runCatching {
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: ImageDecoder.decodeBitmap(
+        ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+    ) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val ratio = minOf(1f, 384f / maxOf(info.size.width, info.size.height).coerceAtLeast(1))
+        decoder.setTargetSize(
+            (info.size.width * ratio).toInt().coerceAtLeast(1),
+            (info.size.height * ratio).toInt().coerceAtLeast(1)
+        )
+    }
+}.getOrNull()
+
+/**
+ * Accepts high-resolution gallery photos, AI PNGs, WebP, AVIF, and HEIC covers up to 32 MB,
+ * preserving compact JPEG/PNG/WebP originals verbatim and automatically downscaling larger
+ * or modern-codec images to an optimal 1024px JPEG cover.
+ */
+private fun preparePickedCoverArtwork(context: Context, uri: Uri): Pair<ByteArray, String>? = runCatching {
+    val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        var n: Int
+        while (input.read(buf).also { n = it } != -1) {
+            total += n
+            if (total > 2 * 1024 * 1024) return@use null
+            out.write(buf, 0, n)
+        }
+        if (total > 0) out.toByteArray() else null
+    }
+    if (rawBytes != null && rawBytes.size <= 1536 * 1024) {
+        val sniffed = Id3TagWriter.sniffImageMime(rawBytes)
+        if (sniffed == "image/jpeg" || sniffed == "image/png" || sniffed == "image/webp") {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth in 1..1400 && bounds.outHeight in 1..1400) {
+                return@runCatching rawBytes to sniffed
+            }
+        }
+    }
+
+    val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.isMutableRequired = false
+        val w = info.size.width
+        val h = info.size.height
+        val maxSide = maxOf(w, h).coerceAtLeast(1)
+        if (maxSide > 1080) {
+            val ratio = 1080f / maxSide.toFloat()
+            decoder.setTargetSize(
+                (w * ratio).toInt().coerceAtLeast(1),
+                (h * ratio).toInt().coerceAtLeast(1)
+            )
+        }
+    }
+    try {
+        for (quality in intArrayOf(90, 82, 72)) {
+            val out = ByteArrayOutputStream()
+            if (decoded.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                val compressed = out.toByteArray()
+                if (compressed.isNotEmpty() && compressed.size <= 4 * 1024 * 1024) {
+                    return@runCatching compressed to "image/jpeg"
+                }
+            }
+        }
+        null
+    } finally {
+        decoded.recycle()
+    }
+}.getOrNull()
+
 private fun readViaRetriever(file: File): AudioTagData {
     val retriever = MediaMetadataRetriever()
     return runCatching {
         retriever.setDataSource(file.absolutePath)
+        val pic = retriever.embeddedPicture
         AudioTagData(
             title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty(),
             artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty(),
@@ -325,8 +451,8 @@ private fun readViaRetriever(file: File): AudioTagData {
             track = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty(),
             disc = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER).orEmpty(),
             composer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER).orEmpty(),
-            artworkBytes = retriever.embeddedPicture,
-            artworkMime = "image/jpeg"
+            artworkBytes = pic,
+            artworkMime = if (pic != null) Id3TagWriter.sniffImageMime(pic) else "image/jpeg"
         )
     }.also {
         runCatching { retriever.release() }

@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Read-only, bounded extraction of real embedded album pictures from local audio.
@@ -27,7 +28,16 @@ public final class LocalAudioArtworkReader {
     private static final int MAX_STRUCTURES = 4096;
     private static final long MAX_READ_BYTES = 24L * 1024 * 1024;
     private static final String[] VARIANT_EXTENSIONS =
-        {"mp3", "flac", "m4a", "wav", "ogg", "opus", "aac", "wma"};
+        {"mp3", "flac", "m4a", "wav", "ogg", "opus", "aac", "wma", "aiff", "m4b"};
+    private static final Pattern AUDIO_EXPORT_SUFFIX = Pattern.compile(
+        "(?i)(?:[\\s_-]*audio)+$"
+    );
+    private static final Pattern TAKE_QUALIFIER_SUFFIX = Pattern.compile(
+        "(?iu)(?:\\s*[\\(\\[]" +
+        "(?:version\\s*\\d+|versi[oó]n\\s*\\d+|take\\s*\\d+|toma\\s*\\d+|" +
+        "instrumental|studio\\s*mix|remix|acoustic|ac[uú]stico|live|en\\s*vivo|master|demo)" +
+        "[\\)\\]]|\\s*_(?:studio\\s*mix|instrumental|remix)_?)+$"
+    );
 
     public static byte[] read(File file, Runnable checkActive) {
         if (file == null || !file.isFile()) return null;
@@ -39,8 +49,27 @@ public final class LocalAudioArtworkReader {
     }
 
     /**
-     * When an alternate encoding of the very same named track is stored in the
-     * same directory, use its real embedded picture only if unambiguous.
+     * Strips explicit audio-export or studio take qualifiers (e.g. "_Audio", "(Version 2)",
+     * "(Take 2)", "(Instrumental)") without stripping plain track numbers like "Song 2".
+     */
+    public static String stripTrackVariantQualifiers(String rawStem) {
+        if (rawStem == null) return "";
+        String cur = rawStem.trim();
+        for (int pass = 0; pass < 3; pass++) {
+            String next = AUDIO_EXPORT_SUFFIX.matcher(cur).replaceFirst("").trim();
+            next = TAKE_QUALIFIER_SUFFIX.matcher(next).replaceFirst("").trim();
+            while (next.endsWith("_") || next.endsWith("-")) {
+                next = next.substring(0, next.length() - 1).trim();
+            }
+            if (next.equals(cur) || next.length() < 3) break;
+            cur = next;
+        }
+        return cur;
+    }
+
+    /**
+     * When an alternate encoding or base master of the very same named track is stored
+     * in the same directory, use its real embedded picture only if unambiguous.
      * Never search unrelated tracks, directory trees or arbitrary images.
      */
     public static byte[] readMatchingVariant(File file, Runnable checkActive) {
@@ -52,29 +81,56 @@ public final class LocalAudioArtworkReader {
         try {
             File source = file.getCanonicalFile();
             File parent = file.getParentFile().getCanonicalFile();
-            Set<File> seen = new HashSet<>();
-            seen.add(source);
-            byte[] best = null;
-            int candidates = 0;
-            for (String ext : VARIANT_EXTENSIONS) {
-                for (String suffix : new String[]{ext, ext.toUpperCase(Locale.ROOT)}) {
-                    if (checkActive != null) checkActive.run();
-                    File next = new File(parent, stem + "." + suffix);
-                    if (!next.isFile()) continue;
-                    File canonical = next.getCanonicalFile();
-                    if (!parent.equals(canonical.getParentFile()) || !seen.add(canonical)) continue;
-                    // Bound actual file reads, even in folders with many encodings.
-                    if (++candidates > 4) return null;
-                    byte[] art = read(canonical, checkActive);
-                    if (art == null) continue;
-                    if (best != null && !Arrays.equals(best, art)) return null;
-                    best = art;
-                }
+            VariantResult exact = probeStemVariants(parent, source, stem, checkActive);
+            if (exact.conflicted || exact.artwork != null) {
+                return exact.artwork;
             }
-            return best;
+            String stripped = stripTrackVariantQualifiers(stem);
+            if (!stripped.isEmpty() && !stripped.equalsIgnoreCase(stem)) {
+                VariantResult base = probeStemVariants(parent, source, stripped, checkActive);
+                if (!base.conflicted) return base.artwork;
+            }
+            return null;
         } catch (IOException | SecurityException ignored) {
             return null;
         }
+    }
+
+    private static final class VariantResult {
+        final byte[] artwork;
+        final boolean conflicted;
+        VariantResult(byte[] artwork, boolean conflicted) {
+            this.artwork = artwork;
+            this.conflicted = conflicted;
+        }
+    }
+
+    private static VariantResult probeStemVariants(
+        File parent,
+        File source,
+        String stem,
+        Runnable checkActive
+    ) throws IOException {
+        Set<File> seen = new HashSet<>();
+        seen.add(source);
+        byte[] best = null;
+        int candidates = 0;
+        for (String ext : VARIANT_EXTENSIONS) {
+            for (String suffix : new String[]{ext, ext.toUpperCase(Locale.ROOT)}) {
+                if (checkActive != null) checkActive.run();
+                File next = new File(parent, stem + "." + suffix);
+                if (!next.isFile()) continue;
+                File canonical = next.getCanonicalFile();
+                if (!parent.equals(canonical.getParentFile()) || !seen.add(canonical)) continue;
+                // Bound actual file reads, even in folders with many encodings.
+                if (++candidates > 6) return new VariantResult(null, true);
+                byte[] art = read(canonical, checkActive);
+                if (art == null) continue;
+                if (best != null && !Arrays.equals(best, art)) return new VariantResult(null, true);
+                best = art;
+            }
+        }
+        return new VariantResult(best, false);
     }
 
     /** length -1 means the remainder of a seekable file, not an unbounded stream. */
@@ -144,32 +200,44 @@ public final class LocalAudioArtworkReader {
         if (s.length < 4) return null;
         byte[] header = s.bytes(0,(int)Math.min(12,s.length));
         long pos = 0;
-        // Some FLAC or AAC files also start with an ID3 tag.
-        if (at(header,0,"ID3")) {
-            Picture p = id3(s,0,s.length);
+        // Support stacked ID3v2 headers (e.g. re-tagged MP3s) and FLAC/AAC with leading ID3.
+        for (int id3Depth = 0; id3Depth < 4 && at(header,0,"ID3"); id3Depth++) {
+            Picture p = id3(s,pos,s.length);
             if (p != null) return p;
-            if (header.length >= 10) {
-                int tag = syncsafe(header,6);
-                if (tag >= 0 && tag <= MAX_TAG) {
-                    pos = 10L + tag + (u(header,3)==4 && (u(header,5)&16)!=0 ? 10 : 0);
-                }
+            if (header.length < 10) break;
+            int tag = syncsafe(header,6);
+            if (tag < 0 || tag > MAX_TAG) break;
+            long nextPos = pos + 10L + tag + (u(header,3)==4 && (u(header,5)&16)!=0 ? 10 : 0);
+            if (nextPos <= pos || nextPos > s.length - 4) {
+                pos = nextPos;
+                break;
             }
+            pos = nextPos;
+            header = s.bytes(pos,(int)Math.min(12,s.length-pos));
         }
-        if (pos > s.length - 4) return null;
-        header=s.bytes(pos,(int)Math.min(12,s.length-pos));
-        if (at(header,0,"fLaC")) return flac(s,pos+4);
-        if (at(header,0,"OggS")) return ogg(s,pos);
-        if (at(header,0,"RIFF") || at(header,0,"RIFX") || at(header,0,"RF64") || at(header,0,"FORM"))
-            return riff(s,pos,header);
-        if (header.length >= 8 && (at(header,4,"ftyp") || at(header,4,"moov")
-            || at(header,4,"free") || at(header,4,"mdat") || at(header,4,"wide")))
-            return mp4(s,pos,s.length,0,false,new int[]{0});
-        if (header.length >= 12 && at(header,0,"\u0030\u0026\u00b2\u0075\u008e\u0066\u00cf\u0011"))
-            return asf(s,pos);
-        return null;
+        Picture found = null;
+        if (pos <= s.length - 4) {
+            if (at(header,0,"fLaC")) found = flac(s,pos+4);
+            else if (at(header,0,"OggS")) found = ogg(s,pos);
+            else if (at(header,0,"RIFF") || at(header,0,"RIFX") || at(header,0,"RF64") || at(header,0,"FORM"))
+                found = riff(s,pos,header);
+            else if (header.length >= 8 && isMp4TopBox(header, 4))
+                found = mp4(s,pos,s.length,0,false,new int[]{0});
+            else if (header.length >= 12 && at(header,0,"\u0030\u0026\u00b2\u0075\u008e\u0066\u00cf\u0011"))
+                found = asf(s,pos);
+        }
+        if (found != null) return found;
+        return apeAtEnd(s);
     }
 
-    // ID3v2.2 PIC and v2.3/v2.4 APIC, including unsynchronisation.
+    private static boolean isMp4TopBox(byte[] h, int off) {
+        return at(h,off,"ftyp") || at(h,off,"styp") || at(h,off,"moov")
+            || at(h,off,"free") || at(h,off,"skip") || at(h,off,"mdat")
+            || at(h,off,"wide") || at(h,off,"pdin") || at(h,off,"uuid")
+            || at(h,off,"meta");
+    }
+
+    // ID3v2.2 PIC and v2.3/v2.4 APIC, including unsynchronisation and non-syncsafe v2.4 sizes.
     private static Picture id3(Source s,long pos,long end) throws IOException {
         if (end-pos < 10) return null;
         byte[] h=s.bytes(pos,10);
@@ -192,7 +260,7 @@ public final class LocalAudioArtworkReader {
             s.check.run();
             if (body[cursor]==0) break;
             int p=cursor+headerSize;
-            long len=version==2?be24(body,cursor+3):version==4?syncsafe(body,cursor+4):be32(body,cursor+4);
+            long len=version==2?be24(body,cursor+3):version==4?v24FrameLen(body,cursor,p,bodyEnd):be32(body,cursor+4);
             if (len<=0 || len>bodyEnd-p) break;
             int next=p+(int)len;
             boolean apic=version==2?at(body,cursor,"PIC"):at(body,cursor,"APIC");
@@ -216,6 +284,38 @@ public final class LocalAudioArtworkReader {
         }
         return best;
     }
+
+    /**
+     * Resolves ID3v2.4 frame payload size safely when encoders write 32-bit big-endian
+     * frame lengths instead of 28-bit syncsafe integers (e.g. APIC frames > 127 bytes).
+     */
+    private static long v24FrameLen(byte[] body, int cursor, int p, int bodyEnd) {
+        int sync = syncsafe(body, cursor + 4);
+        long raw = be32(body, cursor + 4);
+        int max = bodyEnd - p;
+        if (sync == raw) return (sync > 0 && sync <= max) ? sync : -1;
+        boolean syncOk = sync > 0 && sync <= max && validV24Boundary(body, p + sync, bodyEnd);
+        boolean rawOk = raw > 0 && raw <= max && validV24Boundary(body, p + (int) raw, bodyEnd);
+        if (syncOk && !rawOk) return sync;
+        if (rawOk && !syncOk) return raw;
+        if (sync > 0 && sync <= max) return sync;
+        if (raw > 0 && raw <= max) return raw;
+        return -1;
+    }
+
+    private static boolean validV24Boundary(byte[] body, int offset, int bodyEnd) {
+        if (offset == bodyEnd) return true;
+        if (offset < 0 || offset > bodyEnd) return false;
+        if (body[offset] == 0) return true;
+        if (offset > bodyEnd - 10) return false;
+        for (int i = 0; i < 4; i++) {
+            int c = u(body, offset + i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+        }
+        // Reserved bits in ID3v2.4 status/format flags must be clear on genuine headers.
+        return (u(body, offset + 8) & 0x8F) == 0 && (u(body, offset + 9) & 0xB0) == 0;
+    }
+
     private static int stripUnsync(byte[] b,int p,int end) {
         int out=p;
         while(p<end) {
@@ -308,7 +408,7 @@ public final class LocalAudioArtworkReader {
         return best;
     }
 
-    // ISO BMFF / iTunes: moov/udta/meta/ilst/covr/data. Do not traverse mdat.
+    // ISO BMFF / QuickTime / iTunes: moov/udta/meta/ilst/covr/data. Do not traverse mdat.
     private static Picture mp4(Source s,long pos,long end,int depth,boolean cover,int[] count) throws IOException {
         if(depth>8) return null;
         for(;pos<=end-8 && count[0]++<MAX_STRUCTURES;) {
@@ -325,15 +425,81 @@ public final class LocalAudioArtworkReader {
                 Picture p=picture(3,b,0,b.length);
                 if(p!=null) return p;
             } else if(!cover&&(at(h,4,"moov")||at(h,4,"udta")||at(h,4,"ilst")||at(h,4,"meta")||at(h,4,"covr"))) {
-                if(at(h,4,"meta")) body+=4;
+                boolean isCovr = at(h,4,"covr");
+                if(at(h,4,"meta") && boxEnd-body>=8) {
+                    byte[] peek=s.bytes(body,8);
+                    // QuickTime meta atoms start directly with a child atom (hdlr/ilst/keys/free),
+                    // whereas ISO FullBox meta atoms carry a 4-byte version/flags prefix.
+                    if(!(at(peek,4,"hdlr")||at(peek,4,"ilst")||at(peek,4,"keys")||at(peek,4,"free"))) {
+                        body+=4;
+                    }
+                } else if(isCovr && boxEnd-body>=8 && boxEnd-body<=MAX_IMAGE) {
+                    byte[] peek=s.bytes(body,(int)Math.min(12,boxEnd-body));
+                    if(!at(peek,4,"data") && image(peek,0,peek.length)) {
+                        byte[] rawImg=s.bytes(body,(int)(boxEnd-body));
+                        Picture direct=picture(3,rawImg,0,rawImg.length);
+                        if(direct!=null) return direct;
+                    }
+                }
                 if(body<=boxEnd) {
-                    Picture p=mp4(s,body,boxEnd,depth+1,at(h,4,"covr"),count);
+                    Picture p=mp4(s,body,boxEnd,depth+1,isCovr,count);
                     if(p!=null) return p;
                 }
             }
             pos=boxEnd;
         }
         return null;
+    }
+
+    // Positional APEv2 trailer check (supports optional 128-byte ID3v1 trailer after APETAGEX).
+    private static Picture apeAtEnd(Source s) throws IOException {
+        if (s.length < 32) return null;
+        long footerEnd = s.length;
+        byte[] tail = s.bytes(footerEnd - 32, 32);
+        if (!at(tail, 0, "APETAGEX") && s.length >= 160) {
+            byte[] id3v1Head = s.bytes(s.length - 128, 3);
+            if (at(id3v1Head, 0, "TAG")) {
+                footerEnd = s.length - 128;
+                tail = s.bytes(footerEnd - 32, 32);
+            }
+        }
+        if (!at(tail, 0, "APETAGEX")) return null;
+        long tagSize = le32(tail, 12);
+        long itemCount = le32(tail, 16);
+        if (tagSize < 32 || tagSize > MAX_TAG || tagSize > footerEnd || itemCount <= 0) return null;
+        int itemsLen = (int) (tagSize - 32);
+        if (itemsLen <= 0) return null;
+        byte[] items = s.bytes(footerEnd - tagSize, itemsLen);
+        int p = 0;
+        Picture best = null;
+        for (int i = 0; i < itemCount && i < MAX_STRUCTURES && p <= items.length - 9; i++) {
+            s.check.run();
+            long valLen = le32(items, p);
+            long flags = le32(items, p + 4);
+            p += 8;
+            int keyStart = p;
+            while (p < items.length && items[p] != 0 && p - keyStart < 64) p++;
+            if (p >= items.length || items[p] != 0) break;
+            String key = new String(items, keyStart, p - keyStart, StandardCharsets.US_ASCII);
+            p++;
+            if (valLen < 0 || valLen > items.length - p) break;
+            int valEnd = p + (int) valLen;
+            int itemType = (int) ((flags >> 1) & 3);
+            if (itemType == 1 && key.toLowerCase(Locale.ROOT).startsWith("cover art")) {
+                int picType = key.toLowerCase(Locale.ROOT).contains("front") ? 3 : 0;
+                int imgStart = p;
+                if (!image(items, imgStart, valEnd - imgStart)) {
+                    while (imgStart < valEnd && items[imgStart] != 0) imgStart++;
+                    if (imgStart < valEnd) imgStart++;
+                }
+                if (imgStart < valEnd) {
+                    best = choose(best, picture(picType, items, imgStart, valEnd));
+                    if (front(best)) return best;
+                }
+            }
+            p = valEnd;
+        }
+        return best;
     }
 
     // Ogg pages: follow a supported logical audio stream through its comment packet.

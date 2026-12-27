@@ -675,6 +675,7 @@
     <!-- P7: Metadatos de audio y etiquetas ID3v2 -->
     <string name="audio_tags_title">Etiquetas de audio</string>
     <string name="audio_tags_read_only_notice">Metadatos de solo lectura para este formato. La edición segura es compatible con MP3 (ID3v2).</string>
+    <string name="audio_tags_sidecar_cover_notice">En este formato el texto es de solo lectura, pero puedes cambiar o quitar su carátula local.</string>
     <string name="audio_tags_artwork">Carátula</string>
     <string name="audio_tags_replace_art">Cambiar carátula</string>
     <string name="audio_tags_remove_art">Quitar carátula</string>

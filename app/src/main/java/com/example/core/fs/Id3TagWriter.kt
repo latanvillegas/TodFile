@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.util.Locale
 
 data class AudioTagData(
     val title: String = "",
@@ -24,11 +25,12 @@ data class AudioTagData(
 )
 
 /**
- * Pure-JVM ID3v2.3 / ID3v2.4 safe reader and writer for MP3 files.
- * - Preserves ALL unknown frames verbatim.
+ * Pure-JVM ID3v2.3 / ID3v2.4 safe reader and writer for MP3 files, plus atomic
+ * local sidecar cover art management for read-only containers (WAV, M4A, FLAC, OGG, OPUS, AAC).
+ * - Preserves ALL unknown ID3 frames verbatim.
  * - Never touches MPEG audio payload bytes.
  * - Writes via AtomicFileOps temp file, verifies audio payload length matches original, then swaps.
- * - Non-MP3 formats (FLAC, M4A, OGG) remain strictly read-only to prevent header corruption.
+ * - Non-MP3 formats keep container headers strictly untouched while supporting exact sidecar covers.
  */
 object Id3TagWriter {
     private val KNOWN_TEXT_IDS = setOf("TIT2", "TPE1", "TALB", "TPE2", "TCON", "TYER", "TDRC", "TRCK", "TPOS", "TCOM")
@@ -37,11 +39,153 @@ object Id3TagWriter {
 
     fun isWritableFormat(file: File): Boolean = file.extension.equals("mp3", ignoreCase = true)
 
+    fun canWriteSidecarArtwork(file: File): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val parent = file.parentFile ?: return false
+        return parent.exists() && parent.isDirectory && parent.canWrite() && file.nameWithoutExtension.isNotBlank()
+    }
+
+    fun sniffImageMime(bytes: ByteArray): String {
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) return "image/png"
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return "image/webp"
+        if (bytes.size >= 4 &&
+            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte()
+        ) return "image/gif"
+        if (bytes.size >= 2 && bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) {
+            return "image/bmp"
+        }
+        if (bytes.size >= 12 &&
+            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()
+        ) {
+            val brand = String(bytes, 8, 4, Charsets.ISO_8859_1).lowercase(Locale.ROOT)
+            if (brand == "avif" || brand == "avis") return "image/avif"
+            if (brand == "heic" || brand == "heix" || brand == "mif1" || brand == "msf1") return "image/heic"
+        }
+        return "image/jpeg"
+    }
+
+    private fun extensionForMime(mime: String): String = when (mime.trim().lowercase(Locale.ROOT)) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/avif" -> "avif"
+        "image/heic", "image/heif" -> "heic"
+        "image/bmp" -> "bmp"
+        else -> "jpg"
+    }
+
+    private fun findExactSidecars(audioFile: File): List<File> {
+        val parent = audioFile.parentFile ?: return emptyList()
+        if (!parent.exists() || !parent.isDirectory) return emptyList()
+        val base = audioFile.nameWithoutExtension
+        if (base.isBlank()) return emptyList()
+        val found = LinkedHashSet<File>()
+        for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
+            for (variant in listOf(ext, ext.uppercase(Locale.ROOT))) {
+                val candidate = File(parent, "$base.$variant")
+                if (candidate.isFile) {
+                    found.add(runCatching { candidate.canonicalFile }.getOrDefault(candidate))
+                }
+            }
+        }
+        val names = runCatching { parent.list() }.getOrNull()
+        if (names != null && names.size <= 4096) {
+            for (name in names) {
+                val dot = name.lastIndexOf('.')
+                if (dot <= 0 || dot >= name.length - 1) continue
+                val stem = name.substring(0, dot)
+                val ext = name.substring(dot + 1)
+                if (AudioArtworkRules.matchesExactTrackSidecar(base, stem, ext)) {
+                    val candidate = File(parent, name)
+                    if (candidate.isFile) {
+                        found.add(runCatching { candidate.canonicalFile }.getOrDefault(candidate))
+                    }
+                }
+            }
+        }
+        return found.toList()
+    }
+
+    fun readSidecarArtwork(audioFile: File): Pair<String, ByteArray>? = runCatching {
+        val match = findExactSidecars(audioFile)
+            .firstOrNull { it.length() in 16L..MAX_ARTWORK_BYTES.toLong() }
+            ?: return null
+        val bytes = match.readBytes()
+        if (bytes.isEmpty()) null else sniffImageMime(bytes) to bytes
+    }.getOrNull()
+
+    suspend fun writeSidecarArtwork(
+        audioFile: File,
+        artworkBytes: ByteArray,
+        mime: String = sniffImageMime(artworkBytes)
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!audioFile.exists() || !audioFile.isFile) throw FileOperationException(FileOpError.NotFound)
+            val parent = audioFile.parentFile ?: throw FileOperationException(FileOpError.DirectoryNotAccessible)
+            if (!parent.exists() || !parent.isDirectory || !parent.canWrite()) {
+                throw FileOperationException(FileOpError.PermissionDenied)
+            }
+            val base = audioFile.nameWithoutExtension
+            if (base.isBlank()) throw FileOperationException(FileOpError.InvalidName)
+            if (artworkBytes.isEmpty() || artworkBytes.size > MAX_ARTWORK_BYTES) {
+                throw FileOperationException(FileOpError.FileTooLarge)
+            }
+            val ext = extensionForMime(mime)
+            val target = File(parent, "$base.$ext")
+            val priorSidecars = findExactSidecars(audioFile)
+            val tmp = AtomicFileOps.tempFileFor(target)
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(artworkBytes)
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                AtomicFileOps.replaceAtomically(tmp, target)
+            } catch (t: Throwable) {
+                AtomicFileOps.deleteQuietly(tmp)
+                throw t
+            }
+            val targetCanonical = runCatching { target.canonicalFile }.getOrDefault(target)
+            for (old in priorSidecars) {
+                val oldCanonical = runCatching { old.canonicalFile }.getOrDefault(old)
+                if (oldCanonical != targetCanonical) {
+                    runCatching { old.delete() }
+                }
+            }
+            target
+        }
+    }
+
+    suspend fun removeSidecarArtwork(audioFile: File): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!audioFile.exists() || !audioFile.isFile) throw FileOperationException(FileOpError.NotFound)
+            val targets = findExactSidecars(audioFile)
+            var removed = 0
+            for (f in targets) {
+                if (runCatching { f.delete() }.getOrDefault(false)) removed++
+            }
+            removed
+        }
+    }
+
     suspend fun readMp3Tags(file: File): Result<AudioTagData> = withContext(Dispatchers.IO) {
         runCatching {
             if (!file.exists() || !file.isFile) throw FileOperationException(FileOpError.NotFound)
-            val parsed = parseId3Header(file)
-            if (parsed == null) return@runCatching AudioTagData(canWrite = isWritableFormat(file))
+            val inspected = inspectId3HeaderForWrite(file)
+            val parsed = when (inspected) {
+                is HeaderInspection.None -> return@runCatching AudioTagData(canWrite = isWritableFormat(file))
+                is HeaderInspection.Safe -> inspected.header
+                is HeaderInspection.Unsafe -> throw FileOperationException(FileOpError.ArchiveCorrupted)
+            }
             var title = ""; var artist = ""; var album = ""; var albumArtist = ""
             var genre = ""; var year = ""; var track = ""; var disc = ""; var composer = ""
             var artBytes: ByteArray? = null
@@ -168,7 +312,8 @@ object Id3TagWriter {
             addText("TCOM", updated.composer)
 
             if (keepArtworkAction == ArtworkEditAction.REPLACE && updated.artworkBytes != null) {
-                newFrames.add(Id3Frame("APIC", 0, 0, encodeApic(updated.artworkMime, updated.artworkBytes)))
+                val effectiveMime = updated.artworkMime.ifBlank { sniffImageMime(updated.artworkBytes) }
+                newFrames.add(Id3Frame("APIC", 0, 0, encodeApic(effectiveMime, updated.artworkBytes)))
             }
 
             val framesBytes = ByteArrayOutputStream().apply {
@@ -266,7 +411,7 @@ object Id3TagWriter {
             // so we never duplicate a header or corrupt audio payload offsets.
             if (ver != 3 && ver != 4) return HeaderInspection.Unsafe
             if ((headerFlags and 0xD0) != 0) return HeaderInspection.Unsafe
-            val size = decodeSyncSafe(h, 6)
+            val size = decodeSyncSafeStrict(h, 6)
             if (size <= 0 || size > MAX_HEADER_BYTES || 10L + size > file.length()) {
                 return HeaderInspection.Unsafe
             }
@@ -283,7 +428,7 @@ object Id3TagWriter {
                 if (body[pos] == 0.toByte()) break // padding starts
                 val id = String(body, pos, 4, Charsets.ISO_8859_1)
                 if (!id.all { it in 'A'..'Z' || it in '0'..'9' }) return HeaderInspection.Unsafe
-                val frameLen = if (ver == 4) decodeSyncSafe(body, pos + 4) else decodeInt32BE(body, pos + 4)
+                val frameLen = if (ver == 4) resolveV24FrameLen(body, pos, readTotal) else decodeInt32BE(body, pos + 4)
                 val f1 = body[pos + 8]
                 val f2 = body[pos + 9]
                 pos += 10
@@ -293,6 +438,33 @@ object Id3TagWriter {
             }
             return HeaderInspection.Safe(ParsedHeader(ver, 10L + size, frames))
         }
+    }
+
+    private fun resolveV24FrameLen(body: ByteArray, headerPos: Int, bodyEnd: Int): Int {
+        val payloadPos = headerPos + 10
+        val max = bodyEnd - payloadPos
+        val sync = decodeSyncSafeStrict(body, headerPos + 4)
+        val raw = decodeInt32BE(body, headerPos + 4)
+        if (sync == raw) return if (sync in 0..max) sync else -1
+        val syncOk = sync in 0..max && isValidFrameBoundary(body, payloadPos + sync, bodyEnd)
+        val rawOk = raw in 0..max && isValidFrameBoundary(body, payloadPos + raw, bodyEnd)
+        if (syncOk && !rawOk) return sync
+        if (rawOk && !syncOk) return raw
+        if (sync in 0..max) return sync
+        if (raw in 0..max) return raw
+        return -1
+    }
+
+    private fun isValidFrameBoundary(body: ByteArray, offset: Int, bodyEnd: Int): Boolean {
+        if (offset == bodyEnd) return true
+        if (offset < 0 || offset > bodyEnd) return false
+        if (body[offset] == 0.toByte()) return true
+        if (offset + 10 > bodyEnd) return false
+        for (i in 0..3) {
+            val c = body[offset + i].toInt() and 0xFF
+            if (!((c in 'A'.code..'Z'.code) || (c in '0'.code..'9'.code))) return false
+        }
+        return true
     }
 
     private fun decodeTextFrame(payload: ByteArray): String {
@@ -336,7 +508,8 @@ object Id3TagWriter {
             idx += 1
         }
         if (idx >= payload.size) return null
-        return mime to payload.copyOfRange(idx, payload.size)
+        val img = payload.copyOfRange(idx, payload.size)
+        return mime.ifBlank { sniffImageMime(img) } to img
     }
 
     private fun encodeApic(mime: String, imageBytes: ByteArray): ByteArray {
@@ -357,11 +530,15 @@ object Id3TagWriter {
         (value and 0x7F).toByte()
     )
 
-    private fun decodeSyncSafe(b: ByteArray, off: Int): Int =
-        ((b[off].toInt() and 0x7F) shl 21) or
-            ((b[off + 1].toInt() and 0x7F) shl 14) or
-            ((b[off + 2].toInt() and 0x7F) shl 7) or
-            (b[off + 3].toInt() and 0x7F)
+    private fun decodeSyncSafeStrict(b: ByteArray, off: Int): Int {
+        var v = 0
+        for (i in 0..3) {
+            val n = b[off + i].toInt() and 0xFF
+            if (n > 0x7F) return -1
+            v = (v shl 7) or n
+        }
+        return v
+    }
 
     private fun encodeInt32BE(v: Int): ByteArray = byteArrayOf(
         ((v ushr 24) and 0xFF).toByte(),
