@@ -3,8 +3,6 @@ package com.example.ui.theme
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -467,30 +465,16 @@ fun TodFilesTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        // Do not reconfigure the decor and system bars on every unrelated recomposition.
+        // Update only theme appearance and visibility; do not reinstall edge-to-edge protection.
         DisposableEffect(view, colorScheme.background, useDark, hideStatusBar) {
             val activity = view.context as? Activity
             val window = activity?.window
             if (window != null) {
                 val bgArgb = colorScheme.background.toArgb()
-                if (activity is ComponentActivity) {
-                    val barStyle = if (useDark) {
-                        SystemBarStyle.dark(bgArgb)
-                    } else {
-                        SystemBarStyle.light(bgArgb, bgArgb)
-                    }
-                    activity.enableEdgeToEdge(
-                        statusBarStyle = barStyle,
-                        navigationBarStyle = barStyle
-                    )
-                }
+                // Edge-to-edge is initialized once in each activity with WindowCompat.
+                // Keep system bars transparent; an opaque Activity protection/scrim can
+                // cover Compose on tablets that report a persistent captionBar inset.
                 window.setBackgroundDrawable(ColorDrawable(bgArgb))
-                @Suppress("DEPRECATION")
-                window.statusBarColor = bgArgb
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = bgArgb
-                window.isNavigationBarContrastEnforced = false
-                window.isStatusBarContrastEnforced = false
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.isAppearanceLightStatusBars = !useDark
                 controller.isAppearanceLightNavigationBars = !useDark
