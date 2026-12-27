@@ -23,12 +23,9 @@ class TodFilesApplication : Application() {
         MediaThumbnailLoader.configureForMemory(isLowRam)
         PaperTextureCache.configureForMemory(isLowRam)
         val appCtx = applicationContext
-        appScope.launch {
-            runCatching {
-                val mode = com.example.data.AppPreferences(appCtx).state.value.externalAccessMode
-                com.example.data.ExternalIntegrationManager.applyMode(appCtx, mode)
-            }
-        }
+        // Reconcile before an externally launched picker/provider can handle a request.
+        val mode = com.example.data.AppPreferences.readExternalAccessMode(appCtx)
+        com.example.data.ExternalIntegrationManager.applyMode(appCtx, mode)
     }
 
     @Suppress("DEPRECATION")

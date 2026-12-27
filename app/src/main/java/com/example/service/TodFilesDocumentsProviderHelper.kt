@@ -28,6 +28,7 @@ import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.SafeMoveEngine
 import com.example.core.fs.SafePathGuard
 import com.example.data.MediaThumbnailLoader
+import com.example.data.AppPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -101,6 +102,7 @@ object TodFilesDocumentsProviderHelper {
     }
 
     private fun resolveActiveRoots(context: Context): List<MountedSafRoot> {
+        if (!AppPreferences.readExternalAccessMode(context).allowsPicker) return emptyList()
         val appName = context.getString(R.string.app_name)
         val roots = ArrayList<MountedSafRoot>(4)
         val seenCanonical = HashSet<String>()
@@ -157,10 +159,14 @@ object TodFilesDocumentsProviderHelper {
     }
 
     fun buildDocumentIdForLocalFile(context: Context, target: File): String? {
-        if (SafePathGuard.isRestrictedAndroidPath(target.path) || isPrivateAppPath(context, target)) {
+        if (SafePathGuard.isRestrictedAndroidPath(target.path) || isPrivateAppPath(context, target) ||
+            SafePathGuard.isSymlink(target)) {
             return null
         }
         val canonTarget = runCatching { target.canonicalFile }.getOrNull() ?: return null
+        if (SafePathGuard.isRestrictedAndroidPath(canonTarget.path) || isPrivateAppPath(context, canonTarget)) {
+            return null
+        }
         val allRoots = resolveActiveRoots(context)
         val orderedRoots = allRoots.filter { it.rootId != "downloads" } + allRoots.filter { it.rootId == "downloads" }
         for (root in orderedRoots) {
@@ -171,7 +177,13 @@ object TodFilesDocumentsProviderHelper {
                 } else {
                     canonTarget.path.removePrefix("$basePath/").replace(File.separatorChar, '/')
                 }
-                return "${root.rootId}:$rel"
+                val documentId = "${root.rootId}:$rel"
+                // Do not grant a URI if its decoded path would resolve to another file.
+                // In particular, the provider normalizes backslashes in document IDs.
+                return documentId.takeIf {
+                    runCatching { resolveDocFile(context, it).second.canonicalFile == canonTarget }
+                        .getOrDefault(false)
+                }
             }
         }
         return null
@@ -183,6 +195,9 @@ object TodFilesDocumentsProviderHelper {
 
     @Throws(FileNotFoundException::class)
     private fun resolveDocFile(context: Context, documentId: String?): Pair<MountedSafRoot, File> {
+        if (!AppPreferences.readExternalAccessMode(context).allowsPicker) {
+            throw FileNotFoundException("External document access disabled")
+        }
         if (documentId.isNullOrBlank() || documentId.indexOf('\u0000') >= 0) {
             throw FileNotFoundException("Invalid documentId")
         }
@@ -229,6 +244,9 @@ object TodFilesDocumentsProviderHelper {
     fun queryRoots(context: Context, projection: Array<out String>?): Cursor {
         val cols = projection?.let { Array(it.size) { i -> it[i] } } ?: DEFAULT_ROOT_PROJECTION
         val cursor = MatrixCursor(cols)
+        if (!AppPreferences.readExternalAccessMode(context).showsDocumentRoots) {
+            return cursor
+        }
         val roots = resolveActiveRoots(context)
         val permitted = hasStorageAccess(context)
 
@@ -462,8 +480,9 @@ object TodFilesDocumentsProviderHelper {
             throw FileNotFoundException("File not found")
         }
         val accessMode = ParcelFileDescriptor.parseMode(mode ?: "r")
-        val isWrite = (accessMode and ParcelFileDescriptor.MODE_WRITE_ONLY) != 0 ||
-            (accessMode and ParcelFileDescriptor.MODE_READ_WRITE) != 0
+        // MODE_READ_WRITE includes the write bit; MODE_READ_ONLY must not trigger
+        // a thumbnail invalidation or change notification when an upload closes.
+        val isWrite = (accessMode and ParcelFileDescriptor.MODE_WRITE_ONLY) != 0
 
         return try {
             if (isWrite) {

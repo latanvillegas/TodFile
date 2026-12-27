@@ -3,6 +3,8 @@ package com.example.data
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.DocumentsContract
+import android.util.Log
 import com.example.ExternalPickerActivity
 import com.example.core.fs.ExternalAccessMode
 import com.example.service.TodFilesDocumentsProvider
@@ -13,9 +15,9 @@ import com.example.service.TodFilesDocumentsProvider
  *
  * - [ExternalAccessMode.ISOLATED]: Disables both [TodFilesDocumentsProvider] and [ExternalPickerActivity]
  *   for strict local-only privacy.
- * - [ExternalAccessMode.TODFILES_PICKER]: Enables [ExternalPickerActivity] while disabling
- *   [TodFilesDocumentsProvider] so Android's DocumentsUI does not deduplicate/suppress TodFiles
- *   from "Browse files in other apps" — tapping TodFiles opens TodFiles's full-screen visual picker.
+ * - [ExternalAccessMode.TODFILES_PICKER]: Enables the visual picker and the document URI
+ *   backend, but the provider publishes no browsable roots. Selected documents can still
+ *   be opened by callers holding a scoped grant, including OPEN_DOCUMENT clients.
  * - [ExternalAccessMode.SAF_AND_PICKER]: Enables both Android SAF sidebar roots and the direct picker.
  */
 object ExternalIntegrationManager {
@@ -26,17 +28,27 @@ object ExternalIntegrationManager {
         val pickerComponent = ComponentName(appCtx, ExternalPickerActivity::class.java)
         val safProviderComponent = ComponentName(appCtx, TodFilesDocumentsProvider::class.java)
 
-        val (pickerState, safState) = when (mode) {
-            ExternalAccessMode.ISOLATED ->
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED to PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            ExternalAccessMode.TODFILES_PICKER ->
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED to PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            ExternalAccessMode.SAF_AND_PICKER ->
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED to PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        val componentState = if (mode.allowsPicker) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         }
 
-        setComponentStateSafely(pm, pickerComponent, pickerState)
-        setComponentStateSafely(pm, safProviderComponent, safState)
+        // Enable the URI backend before the activity can return a document grant.
+        // When isolating, stop new picker launches before disabling the backend.
+        if (!mode.allowsPicker) {
+            setComponentStateSafely(pm, pickerComponent, componentState)
+            setComponentStateSafely(pm, safProviderComponent, componentState)
+        } else {
+            setComponentStateSafely(pm, safProviderComponent, componentState)
+            setComponentStateSafely(pm, pickerComponent, componentState)
+        }
+        // Mode 2 <-> mode 3 changes root visibility even when both components remain enabled.
+        runCatching {
+            appCtx.contentResolver.notifyChange(
+                DocumentsContract.buildRootsUri("${appCtx.packageName}.documents"), null
+            )
+        }.onFailure { Log.w("ExternalIntegration", "Could not refresh document roots", it) }
     }
 
     private fun setComponentStateSafely(pm: PackageManager, component: ComponentName, desiredState: Int) {
@@ -49,6 +61,6 @@ object ExternalIntegrationManager {
                     PackageManager.DONT_KILL_APP
                 )
             }
-        }
+        }.onFailure { Log.w("ExternalIntegration", "Could not configure ${component.className}", it) }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -93,7 +94,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.fs.DisplaySettings
 import com.example.core.fs.FileConflictResolver
@@ -144,12 +144,12 @@ private enum class ExternalPickerSort {
 
 /**
  * Full-featured TodFiles system picker & Save-As sheet for external apps (such as Gemini file uploads,
- * browsers, messengers, and email clients) invoking `ACTION_GET_CONTENT`, `ACTION_PICK`,
+ * browsers, messengers, and email clients) invoking `ACTION_GET_CONTENT`, `ACTION_OPEN_DOCUMENT`, `ACTION_PICK`,
  * `org.openintents.action.PICK_FILE`, `org.openintents.action.PICK_DIRECTORY`, or `ACTION_CREATE_DOCUMENT`.
  *
  * - Provides a full-screen tablet-ready visual explorer with Category chips, real Moon+ Reader covers,
  *   high-res Grid/List toggle, Folder browser, Search, and multi-select dock.
- * - Delivers properly typed `ClipData` MIME descriptions and scoped `FileProvider` / SAF URI grants.
+ * - Delivers properly typed `ClipData` MIME descriptions and scoped SAF document URI grants.
  */
 class ExternalPickerActivity : ComponentActivity() {
 
@@ -167,6 +167,13 @@ class ExternalPickerActivity : ComponentActivity() {
         val mediaRepo = MediaCategoryRepository(applicationContext)
 
         val action = intent?.action.orEmpty()
+        if (!prefsRepo.state.value.externalAccessMode.allowsPicker ||
+            action !in setOf(Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_PICK,
+                ACTION_OI_PICK_FILE, ACTION_OI_PICK_DIRECTORY, Intent.ACTION_CREATE_DOCUMENT)
+        ) {
+            cancelAndFinish()
+            return
+        }
         val isPickDirectory = action == ACTION_OI_PICK_DIRECTORY
         val isCreateDocument = action == Intent.ACTION_CREATE_DOCUMENT
         val allowMultiple = !isPickDirectory && !isCreateDocument &&
@@ -226,6 +233,7 @@ class ExternalPickerActivity : ComponentActivity() {
                         .paperSurface()
                         .then(if (!hideStatusBar) Modifier.statusBarsPadding() else Modifier)
                         .navigationBarsPadding()
+                        .displayCutoutPadding()
                 ) {
                     if (!hasPerm) {
                         Column(
@@ -351,24 +359,31 @@ class ExternalPickerActivity : ComponentActivity() {
         return if (downloads.isDirectory) downloads.absolutePath else Environment.getExternalStorageDirectory().absolutePath
     }
 
+    private fun canDeliverExternalResult(): Boolean =
+        AppPreferences.readExternalAccessMode(this).allowsPicker &&
+            checkStorageAccess()
+
+    private fun documentUriFor(file: File): Uri? =
+        TodFilesDocumentsProviderHelper.buildDocumentIdForLocalFile(this, file)?.let { docId ->
+            DocumentsContract.buildDocumentUri(TodFilesDocumentsProviderHelper.authorityFor(this), docId)
+        }
+
     private fun deliverPickedFiles(paths: List<String>) {
-        val validFiles = paths.map { File(it) }
-            .filter { it.exists() && it.isFile && !SafePathGuard.isRestrictedAndroidPath(it.path) && !SafePathGuard.isSymlink(it) }
-        if (validFiles.isEmpty()) {
+        if (!canDeliverExternalResult() || paths.isEmpty()) {
             cancelAndFinish()
             return
         }
-
-        val authority = "$packageName.fileprovider"
-        val pairs = validFiles.mapNotNull { f ->
-            runCatching { FileProvider.getUriForFile(this, authority, f) }.getOrNull()?.let { uri ->
-                val resolvedMime = FileTypeClassifier.mimeTypeFor(f.name).let {
-                    if (it == "*/*") "application/octet-stream" else it
-                }
-                Triple(f, uri, resolvedMime)
+        val pairs = paths.distinct().mapNotNull { path ->
+            val file = File(path)
+            if (!file.isFile || !file.canRead()) return@mapNotNull null
+            val uri = documentUriFor(file) ?: return@mapNotNull null
+            val mime = FileTypeClassifier.mimeTypeFor(file.name).let {
+                if (it == "*/*") "application/octet-stream" else it
             }
+            Triple(file, uri, mime)
         }
-        if (pairs.isEmpty()) {
+        // Never silently return only a subset of a requested multi-selection.
+        if (pairs.isEmpty() || pairs.size != paths.distinct().size) {
             cancelAndFinish()
             return
         }
@@ -386,6 +401,14 @@ class ExternalPickerActivity : ComponentActivity() {
 
         val resultIntent = Intent().apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (this@ExternalPickerActivity.intent?.action == Intent.ACTION_OPEN_DOCUMENT) {
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                if (((this@ExternalPickerActivity.intent?.flags ?: 0) and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0 &&
+                    pairs.all { it.first.canWrite() }
+                ) {
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+            }
             if (pairs.size == 1) {
                 setDataAndType(pairs.first().second, primaryMime)
             } else {
@@ -406,7 +429,7 @@ class ExternalPickerActivity : ComponentActivity() {
 
     private fun deliverPickedDirectory(dirPath: String) {
         val dir = File(dirPath)
-        if (!dir.exists() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
+        if (!canDeliverExternalResult() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
             cancelAndFinish()
             return
         }
@@ -439,7 +462,8 @@ class ExternalPickerActivity : ComponentActivity() {
 
     private fun deliverCreatedDocument(folderPath: String, rawFileName: String) {
         val folder = File(folderPath)
-        if (!folder.exists() || !folder.isDirectory || SafePathGuard.isRestrictedAndroidPath(folder.path)) {
+        if (!canDeliverExternalResult() || !folder.isDirectory || !folder.canWrite() ||
+            documentUriFor(folder) == null) {
             cancelAndFinish()
             return
         }
@@ -450,15 +474,15 @@ class ExternalPickerActivity : ComponentActivity() {
             return
         }
         val target = FileConflictResolver.uniqueSibling(intended)
-        val created = runCatching { target.createNewFile() || target.exists() }.getOrDefault(false)
+        // Never reuse/overwrite a file created concurrently by another process.
+        val created = runCatching { target.createNewFile() }.getOrDefault(false)
         if (!created) {
             cancelAndFinish()
             return
         }
-        val uri = runCatching {
-            FileProvider.getUriForFile(this, "$packageName.fileprovider", target)
-        }.getOrNull()
+        val uri = documentUriFor(target)
         if (uri == null) {
+            target.delete()
             cancelAndFinish()
             return
         }
@@ -466,7 +490,10 @@ class ExternalPickerActivity : ComponentActivity() {
         val resultIntent = Intent().apply {
             setDataAndType(uri, mime)
             clipData = ClipData(target.name, arrayOf(mime), ClipData.Item(uri))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
         }
         completedWithResult = true
         setResult(Activity.RESULT_OK, resultIntent)
@@ -587,7 +614,7 @@ private fun ExternalFileExplorerPickerScreen(
                 }
                 ExternalPickerTab.FOLDERS -> {
                     val dir = File(currentFolder)
-                    if (!dir.exists() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
+                    if (!canDeliverExternalResult() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
                         emptyList()
                     } else {
                         dir.listFiles().orEmpty().mapNotNull { child ->

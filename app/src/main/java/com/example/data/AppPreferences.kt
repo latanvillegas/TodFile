@@ -178,7 +178,7 @@ data class UserPrefs(
 class AppPreferences(context: Context) {
 
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("todfiles_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(load())
     val state: StateFlow<UserPrefs> = _state.asStateFlow()
@@ -202,9 +202,7 @@ class AppPreferences(context: Context) {
             statusBarMode = runCatching {
                 StatusBarMode.valueOf(prefs.getString(KEY_STATUS_BAR_MODE, StatusBarMode.SHOW_ALWAYS.name)!!)
             }.getOrDefault(StatusBarMode.SHOW_ALWAYS),
-            externalAccessMode = runCatching {
-                ExternalAccessMode.valueOf(prefs.getString(KEY_EXTERNAL_ACCESS_MODE, ExternalAccessMode.TODFILES_PICKER.name)!!)
-            }.getOrDefault(ExternalAccessMode.TODFILES_PICKER),
+            externalAccessMode = parseExternalAccessMode(prefs),
             viewMode = globalDisplay.viewMode,
             displaySettings = globalDisplay,
             folderDisplayOverrides = overrides,
@@ -1259,6 +1257,18 @@ class AppPreferences(context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "todfiles_prefs"
+
+        internal fun readExternalAccessMode(context: Context): ExternalAccessMode =
+            parseExternalAccessMode(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+
+        private fun parseExternalAccessMode(prefs: SharedPreferences): ExternalAccessMode =
+            runCatching {
+                ExternalAccessMode.valueOf(
+                    prefs.getString(KEY_EXTERNAL_ACCESS_MODE, ExternalAccessMode.TODFILES_PICKER.name)!!
+                )
+            }.getOrDefault(ExternalAccessMode.TODFILES_PICKER)
+
         private const val MAX_DOC_STATES = 64
         private const val MAX_BOOKMARKS_PER_DOC = 50
         private const val MAX_SAF_TREES = 16

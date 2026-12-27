@@ -24,9 +24,11 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -268,11 +270,15 @@ class MainActivity : ComponentActivity() {
                         containerColor = MaterialTheme.colorScheme.background,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         snackbarHost = { SnackbarHost(snackbarHostState) },
+                        // The outer modifier owns system-bar padding; never let Scaffold
+                        // reserve the hidden status bar or a second set of insets.
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         modifier = Modifier
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background)
                             .then(if (!hideStatusBar) Modifier.statusBarsPadding() else Modifier)
                             .navigationBarsPadding()
+                            .displayCutoutPadding()
                     ) { innerPadding ->
                         Box(
                             modifier = Modifier

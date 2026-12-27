@@ -16,7 +16,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -414,7 +414,8 @@ fun TodFilesTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        // Do not reconfigure the decor and system bars on every unrelated recomposition.
+        DisposableEffect(view, colorScheme.background, useDark, hideStatusBar) {
             val activity = view.context as? Activity
             val window = activity?.window
             if (window != null) {
@@ -442,6 +443,7 @@ fun TodFilesTheme(
                 controller.isAppearanceLightNavigationBars = !useDark
                 applyWindowStatusBarVisibility(window, view, hideStatusBar)
             }
+            onDispose { }
         }
     }
 
