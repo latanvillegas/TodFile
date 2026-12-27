@@ -310,6 +310,7 @@ class ExternalPickerActivity : ComponentActivity() {
                             volumes = volumes,
                             userPrefs = userPrefs,
                             mediaRepo = mediaRepo,
+                            canAccessExternalStorage = { canDeliverExternalResult() },
                             onCancel = { cancelAndFinish() },
                             onConfirmFiles = { selectedPaths -> deliverPickedFiles(selectedPaths) }
                         )
@@ -520,6 +521,7 @@ private fun ExternalFileExplorerPickerScreen(
     volumes: List<StorageVolumeInfo>,
     userPrefs: UserPrefs,
     mediaRepo: MediaCategoryRepository,
+    canAccessExternalStorage: () -> Boolean,
     onCancel: () -> Unit,
     onConfirmFiles: (List<String>) -> Unit
 ) {
@@ -614,7 +616,7 @@ private fun ExternalFileExplorerPickerScreen(
                 }
                 ExternalPickerTab.FOLDERS -> {
                     val dir = File(currentFolder)
-                    if (!canDeliverExternalResult() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
+                    if (!canAccessExternalStorage() || !dir.isDirectory || SafePathGuard.isRestrictedAndroidPath(dir.path)) {
                         emptyList()
                     } else {
                         dir.listFiles().orEmpty().mapNotNull { child ->
