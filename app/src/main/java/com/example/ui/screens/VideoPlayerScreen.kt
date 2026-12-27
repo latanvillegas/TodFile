@@ -748,6 +748,20 @@ fun VideoPlayerScreen(
     val latestSeekStepMs by rememberUpdatedState(videoBehaviorPrefs.seekStepSeconds * 1000L)
     val latestDurationMs by rememberUpdatedState(durationMs)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestQueue by rememberUpdatedState(effectiveQueue)
+    val latestQueueIdx by rememberUpdatedState(currentQueueIdx)
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestPreservePitch by rememberUpdatedState(preservePitch)
+    var isHoldSpeedBoost by remember(activePath) { mutableStateOf(false) }
+
+    fun shortQueueTitle(rawPath: String): String {
+        val raw = if (rawPath.startsWith("content://", ignoreCase = true)) {
+            Uri.parse(rawPath).lastPathSegment?.substringAfterLast('/') ?: rawPath
+        } else {
+            File(rawPath).nameWithoutExtension.ifBlank { File(rawPath).name }
+        }
+        return if (raw.length > 28) raw.take(26) + "…" else raw
+    }
 
     Box(
         modifier = modifier
@@ -771,6 +785,18 @@ fun VideoPlayerScreen(
                         seekRelative(latestSeekStepMs)
                         true
                     }
+                    Key.PageDown, Key.MediaNext -> {
+                        if (latestQueue.size > 1 && latestQueueIdx < latestQueue.lastIndex) {
+                            navigateQueue(1)
+                            true
+                        } else false
+                    }
+                    Key.PageUp, Key.MediaPrevious -> {
+                        if (latestQueue.size > 1 && latestQueueIdx > 0) {
+                            navigateQueue(-1)
+                            true
+                        } else false
+                    }
                     Key.Escape -> {
                         if (controlsLocked) {
                             controlsLocked = false
@@ -783,7 +809,7 @@ fun VideoPlayerScreen(
                     else -> false
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(activePath) {
                 detectTapGestures(
                     onTap = {
                         controlsVisible = !controlsVisible
@@ -801,17 +827,42 @@ fun VideoPlayerScreen(
                             }
                         }
                         interactionNonce++
+                    },
+                    onLongPress = {
+                        if (!latestLocked && latestGesturesEnabled && exoPlayer.isPlaying && latestPlaybackSpeed < 1.95f) {
+                            isHoldSpeedBoost = true
+                            val pitch = if (latestPreservePitch) 1.0f else 2.0f
+                            exoPlayer.playbackParameters = PlaybackParameters(2.0f, pitch)
+                            showHud("⏩ 2.0×")
+                        }
+                    },
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isHoldSpeedBoost) {
+                                isHoldSpeedBoost = false
+                                val normalPitch = if (latestPreservePitch) 1.0f else latestPlaybackSpeed
+                                exoPlayer.playbackParameters = PlaybackParameters(latestPlaybackSpeed, normalPitch)
+                                showHud("${latestPlaybackSpeed}×")
+                            }
+                        }
                     }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(activePath) {
+                val queueSwipeThresholdPx = 68.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val w = size.width.toFloat().coerceAtLeast(1f)
                     val h = size.height.toFloat().coerceAtLeast(1f)
-                    var gestureKind = 0 // 0=none, 1=horizontalSeek, 2=brightness, 3=volume, 4=pinch
+                    // 0=none, 1=horizontalSeek, 2=brightness, 3=volume, 4=pinchOrTwoFinger, 5=centerQueueSwipe
+                    var gestureKind = 0
                     var totalDx = 0f
                     var totalDy = 0f
+                    var twoFingerDx = 0f
+                    var didPinchZoom = false
+                    var pendingQueueDelta = 0
                     val startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     var previewTargetMs = startPosMs
                     val startBrightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
@@ -829,21 +880,36 @@ fun VideoPlayerScreen(
                             gestureKind = 4
                             val z = event.calculateZoom()
                             val pan = event.calculatePan()
-                            val nextScale = (zoomScale * z).coerceIn(1f, 4f)
-                            zoomScale = nextScale
-                            zoomOffset = if (nextScale <= 1.01f) {
-                                Offset.Zero
-                            } else {
-                                Offset(
-                                    x = (zoomOffset.x + pan.x).coerceIn(-w * 0.6f, w * 0.6f),
-                                    y = (zoomOffset.y + pan.y).coerceIn(-h * 0.6f, h * 0.6f)
-                                )
+                            if (abs(z - 1f) > 0.03f || zoomScale > 1.05f || didPinchZoom) {
+                                didPinchZoom = true
+                                val nextScale = (zoomScale * z).coerceIn(1f, 4f)
+                                zoomScale = nextScale
+                                zoomOffset = if (nextScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        x = (zoomOffset.x + pan.x).coerceIn(-w * 0.6f, w * 0.6f),
+                                        y = (zoomOffset.y + pan.y).coerceIn(-h * 0.6f, h * 0.6f)
+                                    )
+                                }
+                            } else if (latestQueue.size > 1 && abs(pan.x) >= abs(pan.y)) {
+                                twoFingerDx += pan.x
+                                pendingQueueDelta = when {
+                                    twoFingerDx <= -queueSwipeThresholdPx && latestQueueIdx < latestQueue.lastIndex -> 1
+                                    twoFingerDx >= queueSwipeThresholdPx && latestQueueIdx > 0 -> -1
+                                    else -> 0
+                                }
+                                if (pendingQueueDelta != 0) {
+                                    val targetIdx = latestQueueIdx + pendingQueueDelta
+                                    val arrow = if (pendingQueueDelta > 0) "⏭" else "⏮"
+                                    showHud("$arrow ${shortQueueTitle(latestQueue[targetIdx])}")
+                                }
                             }
                             event.changes.forEach { it.consume() }
                             continue
                         }
 
-                        if (gestureKind == 4 || zoomScale > 1.05f) continue
+                        if (gestureKind == 4 || zoomScale > 1.05f || isHoldSpeedBoost) continue
 
                         val change = event.changes.firstOrNull() ?: continue
                         val delta = change.positionChange()
@@ -853,6 +919,7 @@ fun VideoPlayerScreen(
                         if (gestureKind == 0 && (abs(totalDx) > 28f || abs(totalDy) > 28f)) {
                             gestureKind = when {
                                 abs(totalDx) > abs(totalDy) * 1.3f -> 1
+                                latestQueue.size > 1 && down.position.x in (w * 0.33f)..(w * 0.67f) -> 5
                                 down.position.x < w * 0.5f -> 2
                                 else -> 3
                             }
@@ -889,11 +956,28 @@ fun VideoPlayerScreen(
                                     change.consume()
                                 }
                             }
+                            5 -> {
+                                pendingQueueDelta = when {
+                                    totalDy <= -queueSwipeThresholdPx && latestQueueIdx < latestQueue.lastIndex -> 1
+                                    totalDy >= queueSwipeThresholdPx && latestQueueIdx > 0 -> -1
+                                    else -> 0
+                                }
+                                if (pendingQueueDelta != 0) {
+                                    val targetIdx = latestQueueIdx + pendingQueueDelta
+                                    val arrow = if (pendingQueueDelta > 0) "⏭" else "⏮"
+                                    showHud("$arrow ${shortQueueTitle(latestQueue[targetIdx])}")
+                                }
+                                change.consume()
+                            }
                         }
                     }
 
                     if (gestureKind == 1 && latestDurationMs > 0L) {
                         exoPlayer.seekTo(previewTargetMs)
+                    } else if ((gestureKind == 5 || (gestureKind == 4 && !didPinchZoom)) && pendingQueueDelta != 0) {
+                        val targetIdx = (latestQueueIdx + pendingQueueDelta).coerceIn(0, latestQueue.lastIndex)
+                        navigateQueue(pendingQueueDelta)
+                        showHud("${if (pendingQueueDelta > 0) "⏭" else "⏮"} ${shortQueueTitle(latestQueue[targetIdx])}")
                     }
                 }
             }
@@ -1057,14 +1141,22 @@ fun VideoPlayerScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
                 }
-                Text(
-                    text = displayName,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (effectiveQueue.size > 1) {
+                        Text(
+                            text = "${currentQueueIdx + 1} / ${effectiveQueue.size}",
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { showDspDialog = true },
                     modifier = Modifier.testTag("video_dsp_button")

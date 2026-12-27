@@ -17,8 +17,11 @@ import android.util.LruCache
 import android.widget.ImageView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +56,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import kotlin.math.abs
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -139,7 +144,9 @@ fun HighResImagePage(
     isCurrentPage: Boolean,
     onZoomStateChanged: (Boolean) -> Unit,
     onOpenExternal: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSingleTap: () -> Unit = {},
+    onSwipeDismiss: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -406,43 +413,133 @@ fun HighResImagePage(
         fitH = 0f
     }
 
+    var dismissOffsetY by remember(path) { mutableFloatStateOf(0f) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewSize = it }
             .pointerInput(path, maxZoom, fitW, fitH, viewSize) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        if (scale > 1.2f) {
+                    onTap = { onSingleTap() },
+                    onDoubleTap = { tapOffset ->
+                        if (scale > 1.15f) {
                             scale = 1f
                             offsetX = 0f
                             offsetY = 0f
                         } else {
-                            scale = 2.5f.coerceAtMost(maxZoom)
+                            val nextScale = 2.5f.coerceAtMost(maxZoom)
+                            val vw = viewSize.width.toFloat().coerceAtLeast(1f)
+                            val vh = viewSize.height.toFloat().coerceAtLeast(1f)
+                            val rawPanX = (vw / 2f - tapOffset.x) * (nextScale - 1f)
+                            val rawPanY = (vh / 2f - tapOffset.y) * (nextScale - 1f)
+                            val (cx, cy) = ImageTilingMath.clampPanOffset(
+                                panX = rawPanX,
+                                panY = rawPanY,
+                                scale = nextScale,
+                                fitContentW = fitW,
+                                fitContentH = fitH,
+                                viewW = vw,
+                                viewH = vh
+                            )
+                            scale = nextScale
+                            offsetX = cx
+                            offsetY = cy
                         }
                     }
                 )
             }
             .pointerInput(path, maxZoom, fitW, fitH, viewSize) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, maxZoom)
-                    if (nextScale <= 1.01f) {
-                        scale = 1f
-                        offsetX = 0f
-                        offsetY = 0f
-                    } else {
-                        val (cx, cy) = ImageTilingMath.clampPanOffset(
-                            panX = offsetX + pan.x,
-                            panY = offsetY + pan.y,
-                            scale = nextScale,
-                            fitContentW = fitW,
-                            fitContentH = fitH,
-                            viewW = viewSize.width.toFloat(),
-                            viewH = viewSize.height.toFloat()
-                        )
-                        scale = nextScale
-                        offsetX = cx
-                        offsetY = cy
+                val dismissThresholdPx = 92.dp.toPx()
+                val touchSlopPx = 18.dp.toPx()
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var hadMultiTouch = false
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var verticalDismissActive = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+
+                        if (pressed.size >= 2) {
+                            hadMultiTouch = true
+                            verticalDismissActive = false
+                            dismissOffsetY = 0f
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val nextScale = (scale * zoom).coerceIn(1f, maxZoom)
+                            if (nextScale <= 1.01f) {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                val (cx, cy) = ImageTilingMath.clampPanOffset(
+                                    panX = offsetX + pan.x,
+                                    panY = offsetY + pan.y,
+                                    scale = nextScale,
+                                    fitContentW = fitW,
+                                    fitContentH = fitH,
+                                    viewW = viewSize.width.toFloat(),
+                                    viewH = viewSize.height.toFloat()
+                                )
+                                scale = nextScale
+                                offsetX = cx
+                                offsetY = cy
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+
+                        if (hadMultiTouch) continue
+
+                        val change = pressed.first()
+                        val delta = change.positionChange()
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (scale > 1.02f) {
+                            val (cx, cy) = ImageTilingMath.clampPanOffset(
+                                panX = offsetX + delta.x,
+                                panY = offsetY + delta.y,
+                                scale = scale,
+                                fitContentW = fitW,
+                                fitContentH = fitH,
+                                viewW = viewSize.width.toFloat(),
+                                viewH = viewSize.height.toFloat()
+                            )
+                            val movedX = abs(cx - offsetX) > 0.4f
+                            val mostlyVertical = abs(delta.y) > abs(delta.x) * 0.9f
+                            offsetX = cx
+                            offsetY = cy
+                            if (movedX || mostlyVertical) {
+                                change.consume()
+                            }
+                        } else {
+                            // Unzoomed: never consume horizontal drags so HorizontalPager swipes smoothly!
+                            if (!verticalDismissActive &&
+                                abs(totalDy) > touchSlopPx &&
+                                totalDy > 0f &&
+                                abs(totalDy) > abs(totalDx) * 1.65f
+                            ) {
+                                verticalDismissActive = true
+                            }
+                            if (verticalDismissActive) {
+                                dismissOffsetY = (dismissOffsetY + delta.y).coerceAtLeast(0f)
+                                change.consume()
+                            }
+                        }
+                    }
+
+                    if (verticalDismissActive) {
+                        if (dismissOffsetY >= dismissThresholdPx) {
+                            dismissOffsetY = 0f
+                            onSwipeDismiss()
+                        } else {
+                            dismissOffsetY = 0f
+                        }
                     }
                 }
             }
@@ -500,7 +597,7 @@ fun HighResImagePage(
                             scaleX = scale,
                             scaleY = scale,
                             translationX = offsetX,
-                            translationY = offsetY
+                            translationY = offsetY + dismissOffsetY
                         )
                 )
             }
@@ -519,7 +616,7 @@ fun HighResImagePage(
                                     scaleX = scale,
                                     scaleY = scale,
                                     translationX = offsetX,
-                                    translationY = offsetY
+                                    translationY = offsetY + dismissOffsetY
                                 )
                         )
                     } else {

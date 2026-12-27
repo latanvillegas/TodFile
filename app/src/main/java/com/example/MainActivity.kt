@@ -315,7 +315,11 @@ class MainActivity : ComponentActivity() {
                                 }
 
                                 // Spotify Encore Floating Pill Mini Audio Player Bar
-                                if (!isInPipModeState.value && audioState.hasTrack && uiState.screen !is AppScreen.AudioPlayer) {
+                                if (!isInPipModeState.value &&
+                                    audioState.hasTrack &&
+                                    uiState.screen !is AppScreen.AudioPlayer &&
+                                    uiState.screen !is AppScreen.VideoPlayer
+                                ) {
                                     MiniAudioPlayerBar(
                                         audio = audioState,
                                         onOpenFull = {
@@ -773,7 +777,7 @@ private fun ScreenRouter(
             onHandoffToBackgroundAudio = { p, pos, spd, keepPitch ->
                 viewModel.handoffVideoToBackgroundAudio(p, pos, spd, keepPitch)
             },
-            onPauseBackgroundAudio = { viewModel.pauseAudioIfActive() },
+            onPauseBackgroundAudio = { viewModel.stopAudio() },
             onOpenExternal = { viewModel.openExternally(it) },
             onNotify = { viewModel.showToast(it) },
             modifier = modifier

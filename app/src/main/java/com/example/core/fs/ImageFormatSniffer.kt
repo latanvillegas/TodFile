@@ -359,8 +359,8 @@ object ImageFormatSniffer {
         if (strategy == DecodeStrategy.IMAGE_DECODER_SW) ExifTransform.NORMAL else exif
 
     /**
-     * Buckets requested thumbnail pixel size into bounded steps so scaling icons from 50% to 250%
-     * stays sharp without fragmenting the bounded LruCache into dozens of duplicate keys.
+     * Buckets requested thumbnail pixel size into bounded steps so scaling icons from 50% to 400%
+     * stays razor-sharp on tablets without fragmenting the bounded LruCache into dozens of keys.
      */
     fun bucketThumbnailPx(rawPx: Int): Int = when {
         rawPx <= 128 -> 128
@@ -368,7 +368,8 @@ object ImageFormatSniffer {
         rawPx <= 256 -> 256
         rawPx <= 384 -> 384
         rawPx <= 512 -> 512
-        else -> 640
+        rawPx <= 768 -> 768
+        else -> 1024
     }
 
     private fun uByte(bytes: ByteArray, index: Int): Int = bytes[index].toInt() and 0xFF

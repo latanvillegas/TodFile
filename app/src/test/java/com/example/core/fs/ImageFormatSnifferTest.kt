@@ -184,6 +184,7 @@ class ImageFormatSnifferTest {
         assertEquals(128, ImageFormatSniffer.bucketThumbnailPx(80))
         assertEquals(192, ImageFormatSniffer.bucketThumbnailPx(160))
         assertEquals(384, ImageFormatSniffer.bucketThumbnailPx(300))
-        assertEquals(640, ImageFormatSniffer.bucketThumbnailPx(900))
+        assertEquals(768, ImageFormatSniffer.bucketThumbnailPx(700))
+        assertEquals(1024, ImageFormatSniffer.bucketThumbnailPx(950))
     }
 }

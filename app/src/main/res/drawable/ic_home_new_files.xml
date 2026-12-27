@@ -4,18 +4,22 @@
     android:height="64dp"
     android:viewportWidth="64"
     android:viewportHeight="64">
-    <!-- Vivid golden-yellow clock ring -->
+    <!-- Subtle clock face fill for solid visual weight across themes -->
+    <path
+        android:fillColor="#29E6B64B"
+        android:pathData="M32,12 A20,20 0 1,0 32,52 A20,20 0 1,0 32,12 Z" />
+    <!-- Crisp clock ring -->
     <path
         android:fillColor="#00000000"
-        android:strokeWidth="5.2"
+        android:strokeWidth="5.6"
         android:strokeColor="#E6B64B"
         android:pathData="M32,12 A20,20 0 1,0 32,52 A20,20 0 1,0 32,12 Z" />
     <!-- Clock hands pointing ~12:00 and ~4:30 -->
     <path
         android:fillColor="#00000000"
-        android:strokeWidth="4.6"
+        android:strokeWidth="5.0"
         android:strokeColor="#E6B64B"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M32,20 V32 L40.5,39.5" />
+        android:pathData="M32,19.5 V32 L40.8,39.5" />
 </vector>

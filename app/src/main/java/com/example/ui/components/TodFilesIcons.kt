@@ -379,7 +379,11 @@ fun BadgedFolderIcon(
     }
 
     Box(modifier = modifier.size(size)) {
-        // Classic amber folder silhouette (matching screenshot style cleanly)
+        // Classic amber folder silhouette with crisp outline on warm paper themes so it never blends into Kraft/Sepia
+        val backFill = if (ext.isPaperTheme && !ext.isAmoledDark) Color(0xFFA86B16) else TodFilesColors.FolderAmberDark
+        val frontFill = if (ext.isPaperTheme && !ext.isAmoledDark) Color(0xFFDC9C36) else TodFilesColors.FolderAmber
+        val contourColor = if (!ext.isAmoledDark) Color(0xFF78470E).copy(alpha = if (ext.isPaperTheme) 0.62f else 0.28f) else Color.Transparent
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = this.size.width
             val h = this.size.height
@@ -395,11 +399,14 @@ fun BadgedFolderIcon(
                 lineTo(w * 0.10f, h * 0.16f)
                 close()
             }
-            drawPath(backPath, color = TodFilesColors.FolderAmberDark)
+            drawPath(backPath, color = backFill)
+            if (contourColor != Color.Transparent) {
+                drawPath(backPath, color = contourColor, style = Stroke(width = (w * 0.024f).coerceAtLeast(1.2f)))
+            }
 
             // Subtle white inner sheet edge
             drawRoundRect(
-                color = if (ext.isAmoledDark) Color(0xFFCBD5E1) else Color(0xFFFDFDFD),
+                color = if (ext.isAmoledDark) Color(0xFFCBD5E1) else Color(0xFFFFFDF9),
                 topLeft = Offset(w * 0.12f, h * 0.28f),
                 size = Size(w * 0.76f, h * 0.09f),
                 cornerRadius = CornerRadius(w * 0.02f, w * 0.02f)
@@ -407,16 +414,26 @@ fun BadgedFolderIcon(
 
             // Front flap
             drawRoundRect(
-                color = TodFilesColors.FolderAmber,
+                color = frontFill,
                 topLeft = Offset(w * 0.06f, h * 0.32f),
                 size = Size(w * 0.88f, h * 0.56f),
                 cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
             )
+            if (contourColor != Color.Transparent) {
+                drawRoundRect(
+                    color = contourColor,
+                    topLeft = Offset(w * 0.06f, h * 0.32f),
+                    size = Size(w * 0.88f, h * 0.56f),
+                    cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+                    style = Stroke(width = (w * 0.024f).coerceAtLeast(1.2f))
+                )
+            }
         }
 
         if (badge != null) {
             val badgeSize = size * 0.50f
             val badgeShape = RoundedCornerShape(badgeSize * 0.24f)
+            val resolvedBadgeTint = resolveReadableGlyphColor(badge.tint, ext.isAmoledDark)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -427,7 +444,7 @@ fun BadgedFolderIcon(
                     .background(if (ext.isAmoledDark) TodFilesColors.PureBlack else TodFilesColors.PureWhite)
                     .border(
                         width = 1.dp,
-                        color = if (ext.isAmoledDark) Color(0xFF3F454D) else Color(0x28000000),
+                        color = if (ext.isAmoledDark) Color(0xFF3F454D) else Color(0x38000000),
                         shape = badgeShape
                     )
             ) {
@@ -437,12 +454,12 @@ fun BadgedFolderIcon(
                         modifier = Modifier
                             .size(badgeSize * 0.72f)
                             .clip(RoundedCornerShape(50))
-                            .border(1.5.dp, badge.tint, RoundedCornerShape(50))
+                            .border(1.5.dp, resolvedBadgeTint, RoundedCornerShape(50))
                     ) {
                         Icon(
                             imageVector = badge.icon,
                             contentDescription = null,
-                            tint = badge.tint,
+                            tint = resolvedBadgeTint,
                             modifier = Modifier.size(badgeSize * 0.46f)
                         )
                     }
@@ -450,7 +467,7 @@ fun BadgedFolderIcon(
                     Icon(
                         imageVector = badge.icon,
                         contentDescription = null,
-                        tint = badge.tint,
+                        tint = resolvedBadgeTint,
                         modifier = Modifier.size(badgeSize * 0.68f)
                     )
                 }

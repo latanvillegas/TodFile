@@ -122,9 +122,14 @@ fun HomeScreen(
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showCustomizeHomeDialog by remember { mutableStateOf(false) }
-    val scaleFactor = userPrefs.homeItemScalePct.coerceIn(80, 130) / 100f
+    val scaleFactor = userPrefs.homeItemScalePct.coerceIn(80, 220) / 100f
     val iconSize = (54f * scaleFactor).dp
     val cardMinHeight = (132f * scaleFactor).dp
+    val useDeepInkTints = !ext.isAmoledDark
+
+    fun categoryColorFilter(lightInkHex: Long): androidx.compose.ui.graphics.ColorFilter? =
+        if (useDeepInkTints) androidx.compose.ui.graphics.ColorFilter.tint(androidx.compose.ui.graphics.Color(lightInkHex))
+        else null
 
     val appsSubtitle = remember(uiState.appsLoaded, uiState.apps, binary) {
         if (uiState.appsLoaded) {
@@ -174,6 +179,7 @@ fun HomeScreen(
         analysisSubtitle,
         binary,
         iconSize,
+        useDeepInkTints,
         showPrimaryCard,
         labelDownloads,
         labelImages,
@@ -216,6 +222,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_images),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFF7E129D),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -233,6 +240,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_audio),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFF006B5E),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -250,6 +258,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_videos),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFFB91C1C),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -267,6 +276,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_documents),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFF1557B0),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -284,6 +294,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_apps),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFF2B6E00),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -301,6 +312,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_new_files),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFF9A4B00),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -318,6 +330,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_archives),
                             contentDescription = null,
+                            colorFilter = categoryColorFilter(0xFFB34400),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -364,7 +377,7 @@ fun HomeScreen(
         }
     }
 
-    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, labelFavorites) {
+    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, useDeepInkTints, labelFavorites) {
         userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
             val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
             HomeTileItem(
@@ -377,7 +390,7 @@ fun HomeScreen(
                     Icon(
                         imageVector = Icons.Filled.Bookmark,
                         contentDescription = null,
-                        tint = TodFilesColors.ElectricBlue,
+                        tint = if (useDeepInkTints) androidx.compose.ui.graphics.Color(0xFF1557B0) else TodFilesColors.ElectricBlue,
                         modifier = Modifier.size(iconSize * 0.78f)
                     )
                 }
@@ -538,12 +551,16 @@ fun HomeScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            val cols = if (userPrefs.homeColumns in 2..5) {
+            val cols = if (userPrefs.homeColumns in 2..6) {
                 userPrefs.homeColumns
             } else when {
-                maxWidth >= 900.dp -> 5
-                maxWidth >= 600.dp -> 4
-                else -> 3
+                maxWidth >= 900.dp -> when {
+                    scaleFactor >= 1.55f -> 3
+                    scaleFactor >= 1.25f -> 4
+                    else -> 5
+                }
+                maxWidth >= 600.dp -> if (scaleFactor >= 1.40f) 3 else 4
+                else -> if (scaleFactor >= 1.45f) 2 else 3
             }
 
             LazyVerticalGrid(

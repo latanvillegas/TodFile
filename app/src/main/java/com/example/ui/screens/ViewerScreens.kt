@@ -599,11 +599,13 @@ fun ImageViewerScreen(
         }
     }
 
+    var chromeVisible by remember { mutableStateOf(true) }
+
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
             state = pagerState,
             key = { idx -> "${idx}:${paths[idx]}" },
-            userScrollEnabled = !isCurrentPageZoomed && paths.size > 1,
+            userScrollEnabled = paths.size > 1,
             beyondViewportPageCount = if (isLowRam) 0 else 1,
             modifier = Modifier.fillMaxSize()
         ) { pageIdx ->
@@ -627,6 +629,8 @@ fun ImageViewerScreen(
                     }
                 },
                 onOpenExternal = onOpenExternal,
+                onSingleTap = { chromeVisible = !chromeVisible },
+                onSwipeDismiss = onBack,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -637,95 +641,97 @@ fun ImageViewerScreen(
             )
         }
 
-        // Spotify Encore style floating pill top bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .clip(TodFilesRadius.Pill)
-                .background(Color.Black.copy(alpha = 0.72f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .align(Alignment.TopCenter)
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (paths.size > 1) {
-                    Text("${currentIndex + 1} / ${paths.size}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
-                }
-            }
-            IconButton(onClick = { visualRotationDeg = (visualRotationDeg + 90) % 360 }) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.RotateRight,
-                    contentDescription = stringResource(R.string.image_rotate_visual),
-                    tint = if (visualRotationDeg != 0) TodFilesColors.SettingsTeal else Color.White
-                )
-            }
-            IconButton(onClick = {
-                showInfoDialog = true
-                scope.launch {
-                    infoDimensions = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            if (currentSource.isContentUri) {
-                                context.contentResolver.openInputStream(Uri.parse(currentSource.normalizedSource))?.use {
-                                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
-                                }
-                            } else {
-                                android.graphics.BitmapFactory.decodeFile(currentSource.localFilePath ?: currentPath, opts)
-                            }
-                            if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
-                        }.getOrNull()
-                    }
-                }
-            }) {
-                Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.action_properties), tint = Color.White)
-            }
-            IconButton(onClick = { onOpenExternal(currentPath) }) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
-            }
-            if (!isContentUri) {
-                IconButton(onClick = { onShare(currentPath) }) {
-                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
-                }
-            }
-        }
-
-        if (paths.size > 1) {
+        if (chromeVisible) {
+            // Spotify Encore style floating pill top bar
             Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 22.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .clip(TodFilesRadius.Pill)
                     .background(Color.Black.copy(alpha = 0.72f))
                     .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .align(Alignment.TopCenter)
             ) {
-                IconButton(
-                    enabled = currentIndex > 0,
-                    onClick = { scope.launch { pagerState.animateScrollToPage((currentIndex - 1).coerceAtLeast(0)) } }
-                ) {
-                    Icon(Icons.Filled.ChevronLeft, contentDescription = stringResource(R.string.cd_previous), tint = if (currentIndex > 0) Color.White else Color.Gray, modifier = Modifier.size(30.dp))
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = Color.White)
                 }
-                IconButton(onClick = { isSlideshowPlaying = !isSlideshowPlaying }) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(displayName, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (paths.size > 1) {
+                        Text("${currentIndex + 1} / ${paths.size}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                IconButton(onClick = { visualRotationDeg = (visualRotationDeg + 90) % 360 }) {
                     Icon(
-                        imageVector = if (isSlideshowPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(R.string.slideshow_toggle),
-                        tint = if (isSlideshowPlaying) TodFilesColors.SettingsTeal else Color.White,
-                        modifier = Modifier.size(28.dp)
+                        imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                        contentDescription = stringResource(R.string.image_rotate_visual),
+                        tint = if (visualRotationDeg != 0) TodFilesColors.SettingsTeal else Color.White
                     )
                 }
-                IconButton(
-                    enabled = currentIndex < paths.lastIndex,
-                    onClick = { scope.launch { pagerState.animateScrollToPage((currentIndex + 1).coerceAtMost(paths.lastIndex)) } }
+                IconButton(onClick = {
+                    showInfoDialog = true
+                    scope.launch {
+                        infoDimensions = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                if (currentSource.isContentUri) {
+                                    context.contentResolver.openInputStream(Uri.parse(currentSource.normalizedSource))?.use {
+                                        android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                                    }
+                                } else {
+                                    android.graphics.BitmapFactory.decodeFile(currentSource.localFilePath ?: currentPath, opts)
+                                }
+                                if (opts.outWidth > 0 && opts.outHeight > 0) "${opts.outWidth} × ${opts.outHeight} px" else null
+                            }.getOrNull()
+                        }
+                    }
+                }) {
+                    Icon(Icons.Filled.Info, contentDescription = stringResource(R.string.action_properties), tint = Color.White)
+                }
+                IconButton(onClick = { onOpenExternal(currentPath) }) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = Color.White)
+                }
+                if (!isContentUri) {
+                    IconButton(onClick = { onShare(currentPath) }) {
+                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                    }
+                }
+            }
+
+            if (paths.size > 1) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                        .clip(TodFilesRadius.Pill)
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), TodFilesRadius.Pill)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Filled.ChevronRight, contentDescription = stringResource(R.string.cd_next), tint = if (currentIndex < paths.lastIndex) Color.White else Color.Gray, modifier = Modifier.size(30.dp))
+                    IconButton(
+                        enabled = currentIndex > 0,
+                        onClick = { scope.launch { pagerState.animateScrollToPage((currentIndex - 1).coerceAtLeast(0)) } }
+                    ) {
+                        Icon(Icons.Filled.ChevronLeft, contentDescription = stringResource(R.string.cd_previous), tint = if (currentIndex > 0) Color.White else Color.Gray, modifier = Modifier.size(30.dp))
+                    }
+                    IconButton(onClick = { isSlideshowPlaying = !isSlideshowPlaying }) {
+                        Icon(
+                            imageVector = if (isSlideshowPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(R.string.slideshow_toggle),
+                            tint = if (isSlideshowPlaying) TodFilesColors.SettingsTeal else Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    IconButton(
+                        enabled = currentIndex < paths.lastIndex,
+                        onClick = { scope.launch { pagerState.animateScrollToPage((currentIndex + 1).coerceAtMost(paths.lastIndex)) } }
+                    ) {
+                        Icon(Icons.Filled.ChevronRight, contentDescription = stringResource(R.string.cd_next), tint = if (currentIndex < paths.lastIndex) Color.White else Color.Gray, modifier = Modifier.size(30.dp))
+                    }
                 }
             }
         }

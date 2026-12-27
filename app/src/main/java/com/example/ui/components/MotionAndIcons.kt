@@ -55,8 +55,33 @@ fun Modifier.hyperOsPressScale(
 }
 
 /**
+ * Resolves a vivid, high-contrast glyph color when drawn on light or warm paper surfaces,
+ * while preserving the original luminous AMOLED neon token untouched on dark themes.
+ */
+fun resolveReadableGlyphColor(raw: Color, isDarkSurface: Boolean): Color {
+    if (isDarkSurface) return raw
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(
+        android.graphics.Color.argb(
+            255,
+            (raw.red * 255f).toInt().coerceIn(0, 255),
+            (raw.green * 255f).toInt().coerceIn(0, 255),
+            (raw.blue * 255f).toInt().coerceIn(0, 255)
+        ),
+        hsv
+    )
+    if (hsv[1] < 0.15f) {
+        hsv[2] = hsv[2].coerceAtMost(0.32f)
+    } else {
+        hsv[1] = hsv[1].coerceAtLeast(0.76f)
+        hsv[2] = hsv[2].coerceAtMost(0.56f)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+/**
  * HyperOS continuous squircle icon badge with vivid saturated diagonal gradient
- * tint and crisp hairline rim — zero blur, razor-sharp on pure AMOLED black.
+ * tint and crisp hairline rim — zero blur, razor-sharp on AMOLED, Light, and Paper themes.
  */
 @Composable
 fun HyperOsSquircleBadge(
@@ -68,15 +93,27 @@ fun HyperOsSquircleBadge(
     iconFraction: Float = 0.54f,
     solidFill: Boolean = false
 ) {
+    val ext = com.example.ui.theme.LocalTodFilesColors.current
+    val glyphColor = resolveReadableGlyphColor(color, ext.isAmoledDark)
     val shape = RoundedCornerShape(size * 0.30f)
-    val brush = if (solidFill) {
-        Brush.linearGradient(
-            colors = listOf(color, color.copy(alpha = 0.80f))
+    val brush = when {
+        solidFill -> Brush.linearGradient(
+            colors = listOf(glyphColor, glyphColor.copy(alpha = 0.84f))
         )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(color.copy(alpha = 0.22f), color.copy(alpha = 0.10f))
+        ext.isPaperTheme && !ext.isAmoledDark -> Brush.linearGradient(
+            colors = listOf(
+                Color(0xFFFFFCF6).copy(alpha = 0.82f),
+                Color(0xFFFBF5E8).copy(alpha = 0.72f)
+            )
         )
+        else -> Brush.linearGradient(
+            colors = listOf(glyphColor.copy(alpha = 0.20f), glyphColor.copy(alpha = 0.10f))
+        )
+    }
+    val borderColor = when {
+        solidFill -> Color.White.copy(alpha = 0.22f)
+        ext.isPaperTheme && !ext.isAmoledDark -> glyphColor.copy(alpha = 0.44f)
+        else -> glyphColor.copy(alpha = 0.30f)
     }
     Box(
         contentAlignment = Alignment.Center,
@@ -86,14 +123,14 @@ fun HyperOsSquircleBadge(
             .background(brush)
             .border(
                 width = 1.dp,
-                color = if (solidFill) Color.White.copy(alpha = 0.18f) else color.copy(alpha = 0.28f),
+                color = borderColor,
                 shape = shape
             )
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (solidFill) Color.White else color,
+            tint = if (solidFill) Color.White else glyphColor,
             modifier = Modifier.size(size * iconFraction)
         )
     }

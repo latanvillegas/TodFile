@@ -52,17 +52,17 @@ class DisplayLayoutModelsTest {
             itemSpacingDp = 80,
             manualColumns = 20
         ).normalized()
-        assertEquals(250, clampedHigh.iconScalePercent)
-        assertEquals(160, clampedHigh.textScalePercent)
-        assertEquals(144, clampedHigh.rowHeightDp)
-        assertEquals(24, clampedHigh.itemSpacingDp)
+        assertEquals(400, clampedHigh.iconScalePercent)
+        assertEquals(220, clampedHigh.textScalePercent)
+        assertEquals(280, clampedHigh.rowHeightDp)
+        assertEquals(32, clampedHigh.itemSpacingDp)
         assertEquals(8, clampedHigh.manualColumns)
 
         val autoRow = DisplaySettings(rowHeightDp = 0).normalized()
         assertEquals(0, autoRow.rowHeightDp)
 
-        val independent = DisplaySettings(iconScalePercent = 250, textScalePercent = 80).normalized()
-        assertEquals(250, independent.iconScalePercent)
+        val independent = DisplaySettings(iconScalePercent = 380, textScalePercent = 80).normalized()
+        assertEquals(380, independent.iconScalePercent)
         assertEquals(80, independent.textScalePercent)
         assertEquals(0.8f, DisplayLayoutMath.effectiveTextScale(independent), 0.001f)
     }
@@ -80,10 +80,11 @@ class DisplayLayoutModelsTest {
         assertTrue(phoneGridCols in 2..4)
         assertTrue(tabletGridCols > phoneGridCols)
 
-        // Larger icon scale reduces columns
-        val smallIconCols = DisplayLayoutMath.resolveGridColumns(ViewMode.MOSAIC, 840f, 50, 4, 0)
-        val hugeIconCols = DisplayLayoutMath.resolveGridColumns(ViewMode.MOSAIC, 840f, 250, 8, 0)
+        // Larger icon scale reduces columns all the way down to 1..2 jumbo showcase columns on tablet
+        val smallIconCols = DisplayLayoutMath.resolveGridColumns(ViewMode.MOSAIC, 1067f, 50, 4, 0)
+        val hugeIconCols = DisplayLayoutMath.resolveGridColumns(ViewMode.MOSAIC, 1067f, 400, 8, 0)
         assertTrue(smallIconCols > hugeIconCols)
+        assertTrue(hugeIconCols in 1..2)
 
         // List modes always return 1 column
         assertEquals(1, DisplayLayoutMath.resolveGridColumns(ViewMode.DETAILED, 1280f, 100, 8, 0))

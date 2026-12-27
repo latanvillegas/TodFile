@@ -449,10 +449,10 @@ private fun DisplayLivePreview(
 ) {
     val ext = LocalTodFilesColors.current
     val shape = RoundedCornerShape(16.dp)
-    val iconDp = DisplayLayoutMath.effectiveIconSizeDp(settings).coerceIn(18f, 96f).dp
+    val iconDp = DisplayLayoutMath.effectiveIconSizeDp(settings).coerceIn(18f, 132f).dp
     val textScale = DisplayLayoutMath.effectiveTextScale(settings)
-    val gapDp = DisplayLayoutMath.effectiveSpacingDp(settings).coerceAtMost(14f).dp
-    val previewRowHeight = DisplayLayoutMath.effectiveRowHeightDp(settings).coerceIn(32f, 108f).dp
+    val gapDp = DisplayLayoutMath.effectiveSpacingDp(settings).coerceAtMost(18f).dp
+    val previewRowHeight = DisplayLayoutMath.effectiveRowHeightDp(settings).coerceIn(32f, 156f).dp
 
     BoxWithConstraints(
         modifier = Modifier

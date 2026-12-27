@@ -125,24 +125,30 @@ fun FileIconOrThumbnail(
     item: FileItem,
     modifier: Modifier = Modifier,
     size: Dp = 46.dp,
-    reqThumbnailPx: Int = 192
+    reqThumbnailPx: Int = 192,
+    fillPortraitCover: Boolean = false
 ) {
     val context = LocalContext.current
+    val ext = LocalTodFilesColors.current
     val density = LocalDensity.current.density
     val safeReqPx = remember(reqThumbnailPx, size, density) {
-        DisplayLayoutMath.effectiveThumbnailPx(size.value, density).coerceAtLeast(reqThumbnailPx.coerceIn(128, 640))
+        DisplayLayoutMath.effectiveThumbnailPx(size.value, density).coerceAtLeast(reqThumbnailPx.coerceIn(128, 1024))
+    }
+    val isDocCover = remember(item.kind, item.name) {
+        !item.isDirectory && com.example.core.fs.DocumentCoverExtractor.supportsDocumentCover(item.name)
     }
     val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
     val effectiveAudioGen = if (item.kind == FileKind.AUDIO) audioGen else 0L
     var bitmap by remember(item.path, item.lastModified, item.size, effectiveAudioGen) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, safeReqPx, effectiveAudioGen) {
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, safeReqPx, effectiveAudioGen, isDocCover) {
         val targetPath = item.path
-        val loaded = when (item.kind) {
-            FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, safeReqPx, context)
-            FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
-            FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, safeReqPx)
-            FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, safeReqPx)
+        val loaded = when {
+            item.kind == FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, safeReqPx, context)
+            item.kind == FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
+            item.kind == FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, safeReqPx)
+            item.kind == FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, safeReqPx)
+            isDocCover -> MediaThumbnailLoader.loadDocumentCover(targetPath, safeReqPx, context)
             else -> null
         }
         if (item.path == targetPath) {
@@ -152,6 +158,7 @@ fun FileIconOrThumbnail(
 
     val (icon, tint) = kindVisual(item.kind)
     val squircle = RoundedCornerShape((size * 0.30f).coerceIn(6.dp, 28.dp))
+    val docShape = RoundedCornerShape((size * 0.11f).coerceIn(4.dp, 14.dp))
     val activeBitmap = bitmap?.takeIf { !it.isRecycled }
 
     if (item.isDirectory) {
@@ -160,6 +167,34 @@ fun FileIconOrThumbnail(
             size = size,
             modifier = modifier
         )
+    } else if (activeBitmap != null && isDocCover) {
+        if (fillPortraitCover) {
+            Image(
+                bitmap = activeBitmap.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = modifier
+                    .clip(docShape)
+                    .border(1.dp, ext.border, docShape)
+            )
+        } else {
+            val isPortraitBmp = activeBitmap.height >= activeBitmap.width
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = modifier.size(size)
+            ) {
+                Image(
+                    bitmap = activeBitmap.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = (if (isPortraitBmp) Modifier.size(width = size * 0.76f, height = size) else Modifier.size(size))
+                        .clip(docShape)
+                        .border(1.dp, ext.border, docShape)
+                )
+            }
+        }
     } else if (activeBitmap != null) {
         Image(
             bitmap = activeBitmap.asImageBitmap(),
@@ -168,7 +203,7 @@ fun FileIconOrThumbnail(
             modifier = modifier
                 .size(size)
                 .clip(squircle)
-                .border(1.dp, LocalTodFilesColors.current.border, squircle)
+                .border(1.dp, ext.border, squircle)
         )
     } else if (item.kind == FileKind.AUDIO) {
         AudioVinylPlaceholder(
@@ -192,20 +227,26 @@ private fun FilePreviewSurface(
     item: FileItem,
     reqThumbnailPx: Int,
     iconSize: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fitDocumentPage: Boolean = false
 ) {
     val context = LocalContext.current
+    val ext = LocalTodFilesColors.current
+    val isDocCover = remember(item.kind, item.name) {
+        !item.isDirectory && com.example.core.fs.DocumentCoverExtractor.supportsDocumentCover(item.name)
+    }
     val audioGen by MediaThumbnailLoader.audioGenerationFlow.collectAsState()
     val effectiveAudioGen = if (item.kind == FileKind.AUDIO) audioGen else 0L
     var bitmap by remember(item.path, item.lastModified, item.size, effectiveAudioGen) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, reqThumbnailPx, effectiveAudioGen) {
+    LaunchedEffect(item.path, item.kind, item.lastModified, item.size, reqThumbnailPx, effectiveAudioGen, isDocCover) {
         val targetPath = item.path
-        val loaded = when (item.kind) {
-            FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, reqThumbnailPx, context)
-            FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
-            FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqThumbnailPx)
-            FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, reqThumbnailPx)
+        val loaded = when {
+            item.kind == FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, reqThumbnailPx, context)
+            item.kind == FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
+            item.kind == FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqThumbnailPx)
+            item.kind == FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, reqThumbnailPx)
+            isDocCover -> MediaThumbnailLoader.loadDocumentCover(targetPath, reqThumbnailPx, context)
             else -> null
         }
         if (item.path == targetPath) {
@@ -215,21 +256,34 @@ private fun FilePreviewSurface(
 
     val (icon, tint) = kindVisual(item.kind)
     val activeBitmap = bitmap?.takeIf { !it.isRecycled }
+    val backdrop = when {
+        activeBitmap != null && isDocCover && fitDocumentPage ->
+            if (ext.isAmoledDark) Color(0xFF141416) else ext.pressed.copy(alpha = 0.65f)
+        activeBitmap != null -> Color.Black
+        else -> tint.copy(alpha = if (ext.isAmoledDark) 0.14f else 0.10f)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.background(
-            if (activeBitmap != null) Color.Black
-            else tint.copy(alpha = 0.12f)
-        )
+        modifier = modifier.background(backdrop)
     ) {
         if (item.isDirectory) {
             BadgedFolderIcon(folderName = item.name, size = iconSize)
+        } else if (activeBitmap != null && isDocCover && fitDocumentPage && activeBitmap.height > activeBitmap.width) {
+            Image(
+                bitmap = activeBitmap.asImageBitmap(),
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 4.dp)
+            )
         } else if (activeBitmap != null) {
             Image(
                 bitmap = activeBitmap.asImageBitmap(),
                 contentDescription = item.name,
                 contentScale = ContentScale.Crop,
+                alignment = if (isDocCover) Alignment.TopCenter else Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             )
         } else if (item.kind == FileKind.AUDIO) {
@@ -311,7 +365,7 @@ fun FileListRow(
     val isDetailed = mode == ViewMode.DETAILED || showDetailedMeta
     val effectiveSettings = displaySettings ?: DisplaySettings(viewMode = mode)
     val iconSizeDp = if (displaySettings != null) {
-        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(20f, 120f).dp
+        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(20f, 240f).dp
     } else if (isDetailed) {
         38.dp
     } else {
@@ -461,12 +515,18 @@ fun FileGridTile(
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
     val effectiveSettings = displaySettings ?: DisplaySettings(viewMode = ViewMode.GRID)
     val iconSizeDp = if (displaySettings != null) {
-        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(30f, 160f).dp
+        DisplayLayoutMath.effectiveIconSizeDp(effectiveSettings).coerceIn(30f, 380f).dp
     } else {
-        58.dp
+        64.dp
+    }
+    val isDocCover = remember(item.kind, item.name) {
+        !item.isDirectory && com.example.core.fs.DocumentCoverExtractor.supportsDocumentCover(item.name)
     }
     val textScale = DisplayLayoutMath.effectiveTextScale(effectiveSettings)
-    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(iconSizeDp.value, density)
+    val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(
+        maxOf(iconSizeDp.value, if (isDocCover) iconSizeDp.value * 1.45f else iconSizeDp.value),
+        density
+    )
     val minHeight = if (effectiveSettings.rowHeightDp > 0) effectiveSettings.rowHeightDp.dp else 0.dp
 
     Column(
@@ -490,11 +550,23 @@ fun FileGridTile(
             .padding(10.dp)
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            FileIconOrThumbnail(
-                item = item,
-                size = iconSizeDp,
-                reqThumbnailPx = reqThumbPx
-            )
+            if (isDocCover) {
+                FileIconOrThumbnail(
+                    item = item,
+                    size = iconSizeDp,
+                    reqThumbnailPx = reqThumbPx,
+                    fillPortraitCover = true,
+                    modifier = Modifier
+                        .width((iconSizeDp * 1.15f).coerceIn(48.dp, 320.dp))
+                        .aspectRatio(0.74f)
+                )
+            } else {
+                FileIconOrThumbnail(
+                    item = item,
+                    size = iconSizeDp,
+                    reqThumbnailPx = reqThumbPx
+                )
+            }
             if (isSelected) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
@@ -548,7 +620,7 @@ fun FileGalleryCard(
     val shape = RoundedCornerShape(18.dp)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
     val textScale = DisplayLayoutMath.effectiveTextScale(displaySettings)
-    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(36f, 96f).dp
+    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(36f, 180f).dp
     val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(
         (DisplayLayoutMath.baseIconSizeDp(ViewMode.GALLERY) * displaySettings.iconScalePercent / 100f),
         density
@@ -582,6 +654,7 @@ fun FileGalleryCard(
                 item = item,
                 reqThumbnailPx = reqThumbPx,
                 iconSize = iconSize,
+                fitDocumentPage = true,
                 modifier = Modifier.fillMaxSize()
             )
             if (isSelected) {
@@ -641,7 +714,7 @@ fun FileMosaicTile(
     val shape = RoundedCornerShape(10.dp)
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else ext.border
     val textScale = DisplayLayoutMath.effectiveTextScale(displaySettings)
-    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(28f, 76f).dp
+    val iconSize = DisplayLayoutMath.effectiveIconSizeDp(displaySettings).coerceIn(28f, 140f).dp
     val reqThumbPx = DisplayLayoutMath.effectiveThumbnailPx(
         (DisplayLayoutMath.baseIconSizeDp(ViewMode.MOSAIC) * displaySettings.iconScalePercent / 100f),
         density
@@ -741,7 +814,8 @@ fun MiniAudioPlayerBar(
             artwork = resolved
         }
     }
-    val accent = remember(artwork) { extractVibrantAccent(artwork, TodFilesColors.EncoreTeal) }
+    val defaultMiniAccent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.EncoreTeal
+    val accent = remember(artwork, defaultMiniAccent) { extractVibrantAccent(artwork, defaultMiniAccent) }
     val animatedAccent by animateColorAsState(
         targetValue = accent,
         animationSpec = TodFilesMotion.expressiveSpring(),

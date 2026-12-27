@@ -78,6 +78,9 @@ object MediaThumbnailLoader {
     @Volatile
     private var mediaRetrieverPermits = Semaphore(2)
 
+    @Volatile
+    private var documentPermits = Semaphore(2)
+
     private val cache = object : LruCache<String, Bitmap>(defaultCacheSizeKb) {
         override fun sizeOf(key: String, bitmap: Bitmap): Int =
             if (bitmap.isRecycled) 0 else bitmap.byteCount / 1024
@@ -118,6 +121,7 @@ object MediaThumbnailLoader {
         cache.resize(targetKb)
         imagePermits = Semaphore(if (isLowRamDevice) 2 else 4)
         mediaRetrieverPermits = Semaphore(if (isLowRamDevice) 1 else 2)
+        documentPermits = Semaphore(if (isLowRamDevice) 1 else 2)
     }
 
     fun cacheSizeBytes(): Long = cache.size().toLong() * 1024L
@@ -1058,6 +1062,42 @@ object MediaThumbnailLoader {
                 }
             }
         }
+
+    /**
+     * Renders or extracts a Moon+ Reader Pro style cover/first-page thumbnail for documents
+     * (PDF, EPUB, CBZ, DOCX, PPTX, XLSX, ODT/ODS/ODP, DOC, RTF, TXT, MD, CSV, HTML) into the
+     * shared bounded LruCache with single-flight deduplication and bounded concurrency.
+     */
+    suspend fun loadDocumentCover(
+        path: String,
+        reqSizePx: Int = 256,
+        context: Context? = null
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val src = ImageFormatSniffer.classifySource(path)
+        if (!src.isAllowed) return@withContext null
+        val bucketPx = ImageFormatSniffer.bucketThumbnailPx(reqSizePx)
+        val key = fingerprintKey("doccover", path, bucketPx.toString(), context)
+        cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+        if (negativeCache.get(key) == true) return@withContext null
+        singleFlight.awaitOrLaunch(key) {
+            cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
+            documentPermits.withPermit {
+                val activeCtx = currentCoroutineContext()
+                val checkActive = Runnable { activeCtx.ensureActive() }
+                val rendered = runCatching {
+                    DocumentCoverRenderer.renderCover(src, bucketPx, context, checkActive)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                }.getOrNull()
+                if (rendered != null && !rendered.isRecycled) {
+                    cache.put(key, rendered)
+                } else {
+                    negativeCache.put(key, true)
+                }
+                rendered
+            }
+        }
+    }
 
     private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

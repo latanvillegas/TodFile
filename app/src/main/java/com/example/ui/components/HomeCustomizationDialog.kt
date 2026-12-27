@@ -148,7 +148,7 @@ fun HomeCustomizationDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
-                    listOf(0, 2, 3, 4, 5).forEach { col ->
+                    listOf(0, 2, 3, 4, 5, 6).forEach { col ->
                         FilterChip(
                             selected = columns == col,
                             onClick = { columns = col },
@@ -163,9 +163,9 @@ fun HomeCustomizationDialog(
                     style = MaterialTheme.typography.labelMedium
                 )
                 Slider(
-                    value = scalePct.toFloat(),
-                    onValueChange = { scalePct = it.toInt() },
-                    valueRange = 80f..130f
+                    value = scalePct.toFloat().coerceIn(80f, 220f),
+                    onValueChange = { scalePct = it.toInt().coerceIn(80, 220) },
+                    valueRange = 80f..220f
                 )
 
                 HorizontalDivider(thickness = 1.dp, color = ext.border)

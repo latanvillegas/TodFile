@@ -309,6 +309,8 @@ fun HomeCategoryCard(
     }
     val interaction = remember { MutableInteractionSource() }
     val a11yText = if (!subtitle.isNullOrBlank()) "$title, $subtitle" else title
+    val textScale = (iconSize.value / 54f).coerceIn(0.9f, 1.45f)
+    val medallionShape = RoundedCornerShape((iconSize * 0.30f).coerceIn(12.dp, 26.dp))
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -331,7 +333,20 @@ fun HomeCategoryCard(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(iconSize).paperMatteIconLayer(ext.themeMode)
+            modifier = Modifier
+                .size(if (ext.isPaperTheme && !ext.isAmoledDark) iconSize * 1.22f else iconSize)
+                .then(
+                    if (ext.isPaperTheme && !ext.isAmoledDark) {
+                        Modifier
+                            .clip(medallionShape)
+                            .background(androidx.compose.ui.graphics.Color(0xFFFFFCF6).copy(alpha = 0.70f))
+                            .border(1.dp, cardBorder.copy(alpha = 0.65f), medallionShape)
+                            .padding(iconSize * 0.11f)
+                    } else {
+                        Modifier
+                    }
+                )
+                .paperMatteIconLayer(ext.themeMode)
         ) {
             iconContent()
         }
@@ -340,8 +355,8 @@ fun HomeCategoryCard(
             text = title,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Medium,
-                fontSize = 14.5.sp,
-                lineHeight = 18.sp
+                fontSize = (14.5f * textScale).sp,
+                lineHeight = (18f * textScale).sp
             ),
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
@@ -353,8 +368,8 @@ fun HomeCategoryCard(
         Text(
             text = subtitle ?: " ",
             style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 12.sp,
-                lineHeight = 15.sp
+                fontSize = (12f * textScale).sp,
+                lineHeight = (15f * textScale).sp
             ),
             color = mutedText,
             textAlign = TextAlign.Center,

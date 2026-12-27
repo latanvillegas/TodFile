@@ -35,9 +35,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
@@ -235,11 +233,8 @@ fun Modifier.paperCardSurface(cornerRadius: Dp, stableKey: String): Modifier {
     return then(surface)
 }
 
-/** Preserve vivid category icon hues; only modulate coverage, without an offscreen filter. */
-fun Modifier.paperMatteIconLayer(mode: ThemeMode): Modifier = if (!mode.isPaperTheme) this else graphicsLayer {
-    alpha = .94f
-    compositingStrategy = CompositingStrategy.ModulateAlpha
-}
+/** Keep full icon opacity and contrast across all paper themes without alpha washout. */
+fun Modifier.paperMatteIconLayer(mode: ThemeMode): Modifier = this
 
 @Composable
 fun PaperThemeSwatchOptionRow(mode: ThemeMode, label: String, selected: Boolean, onSelect: () -> Unit) {

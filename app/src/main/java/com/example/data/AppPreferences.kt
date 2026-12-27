@@ -243,8 +243,8 @@ class AppPreferences(context: Context) {
             fileAssociations = decodeAssociations(prefs.getString(KEY_FILE_ASSOCIATIONS, null)),
             homeHiddenTileKeys = decodeList(prefs.getString(KEY_HOME_HIDDEN_KEYS, null)).toSet(),
             homeTileOrder = decodeList(prefs.getString(KEY_HOME_TILE_ORDER, null)),
-            homeColumns = prefs.getInt(KEY_HOME_COLUMNS, 0).let { if (it in 2..5) it else 0 },
-            homeItemScalePct = prefs.getInt(KEY_HOME_SCALE_PCT, 100).coerceIn(80, 130),
+            homeColumns = prefs.getInt(KEY_HOME_COLUMNS, 0).let { if (it in 2..6) it else 0 },
+            homeItemScalePct = prefs.getInt(KEY_HOME_SCALE_PCT, 100).coerceIn(80, 220),
             homePinnedPaths = decodeList(prefs.getString(KEY_HOME_PINNED_PATHS, null)),
             startLocation = runCatching {
                 StartLocation.valueOf(prefs.getString(KEY_START_LOCATION, StartLocation.HOME.name)!!)
@@ -613,8 +613,8 @@ class AppPreferences(context: Context) {
         startLocation: StartLocation,
         startFavoritePath: String?
     ) {
-        val safeCols = if (columns in 2..5) columns else 0
-        val safeScale = itemScalePct.coerceIn(80, 130)
+        val safeCols = if (columns in 2..6) columns else 0
+        val safeScale = itemScalePct.coerceIn(80, 220)
         val safePinned = pinnedPaths.distinct().take(MAX_HOME_PINNED)
         val safeOrder = tileOrder.distinct().take(32)
         val safeFav = startFavoritePath?.trim()?.takeIf { it.isNotEmpty() }

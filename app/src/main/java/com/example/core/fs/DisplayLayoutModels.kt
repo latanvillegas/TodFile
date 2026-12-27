@@ -41,13 +41,13 @@ data class DisplaySettings(
 
 object DisplayLayoutMath {
     const val MIN_ICON_SCALE = 50
-    const val MAX_ICON_SCALE = 250
+    const val MAX_ICON_SCALE = 400
     const val MIN_TEXT_SCALE = 75
-    const val MAX_TEXT_SCALE = 160
+    const val MAX_TEXT_SCALE = 220
     const val MIN_ROW_HEIGHT_DP = 36
-    const val MAX_ROW_HEIGHT_DP = 144
+    const val MAX_ROW_HEIGHT_DP = 280
     const val MIN_SPACING_DP = 0
-    const val MAX_SPACING_DP = 24
+    const val MAX_SPACING_DP = 32
     const val MIN_MANUAL_COLUMNS = 1
     const val MAX_MANUAL_COLUMNS = 8
     const val MAX_FOLDER_OVERRIDES = 200
@@ -59,23 +59,23 @@ object DisplayLayoutMath {
         ViewMode.DETAILED -> 38f
         ViewMode.COMPACT_LIST -> 28f
         ViewMode.EXTENDED_LIST -> 46f
-        ViewMode.GRID -> 58f
-        ViewMode.GALLERY -> 128f
-        ViewMode.MOSAIC -> 112f
+        ViewMode.GRID -> 64f
+        ViewMode.GALLERY -> 144f
+        ViewMode.MOSAIC -> 120f
     }
 
     fun defaultRowHeightDp(mode: ViewMode): Float = when (mode) {
         ViewMode.COMPACT_LIST -> 44f
         ViewMode.DETAILED -> 54f
         ViewMode.EXTENDED_LIST -> 68f
-        ViewMode.GRID -> 132f
-        ViewMode.GALLERY -> 184f
-        ViewMode.MOSAIC -> 120f
+        ViewMode.GRID -> 140f
+        ViewMode.GALLERY -> 196f
+        ViewMode.MOSAIC -> 128f
     }
 
     fun effectiveIconSizeDp(settings: DisplaySettings): Float {
         val safe = settings.normalized()
-        return (baseIconSizeDp(safe.viewMode) * safe.iconScalePercent / 100f).coerceIn(20f, 240f)
+        return (baseIconSizeDp(safe.viewMode) * safe.iconScalePercent / 100f).coerceIn(20f, 440f)
     }
 
     fun effectiveRowHeightDp(settings: DisplaySettings): Float {
@@ -84,9 +84,9 @@ object DisplayLayoutMath {
         val base = defaultRowHeightDp(safe.viewMode)
         val icon = effectiveIconSizeDp(safe)
         return when (safe.viewMode) {
-            ViewMode.COMPACT_LIST -> maxOf(base, icon + 10f).coerceAtMost(144f)
-            ViewMode.DETAILED -> maxOf(base, icon + 12f).coerceAtMost(160f)
-            ViewMode.EXTENDED_LIST -> maxOf(base, icon + 18f).coerceAtMost(180f)
+            ViewMode.COMPACT_LIST -> maxOf(base, icon + 10f).coerceAtMost(240f)
+            ViewMode.DETAILED -> maxOf(base, icon + 14f).coerceAtMost(260f)
+            ViewMode.EXTENDED_LIST -> maxOf(base, icon + 20f).coerceAtMost(300f)
             else -> maxOf(base, icon + 36f)
         }
     }
@@ -105,7 +105,7 @@ object DisplayLayoutMath {
     /**
      * Resolves column count for Grid, Gallery, and Mosaic modes.
      * Supports manual override (1..8) or adaptive sizing based on available width,
-     * icon/thumbnail scale (50%..250%), and item spacing — phone and tablet safe.
+     * icon/thumbnail scale (50%..400%), and item spacing — phone and tablet safe.
      */
     fun resolveGridColumns(
         mode: ViewMode,
@@ -121,15 +121,15 @@ object DisplayLayoutMath {
         val scale = iconScalePercent.coerceIn(MIN_ICON_SCALE, MAX_ICON_SCALE) / 100f
         val gap = spacingDp.coerceIn(MIN_SPACING_DP, MAX_SPACING_DP).toFloat()
         val baseCellDp = when (mode) {
-            ViewMode.GRID -> 116f
-            ViewMode.GALLERY -> 176f
-            ViewMode.MOSAIC -> 108f
+            ViewMode.GRID -> 124f
+            ViewMode.GALLERY -> 188f
+            ViewMode.MOSAIC -> 114f
             else -> return 1
         }
-        val targetCellDp = (baseCellDp * scale).coerceIn(58f, 340f)
+        val targetCellDp = (baseCellDp * scale).coerceIn(58f, 680f)
         val usable = (width - gap).coerceAtLeast(targetCellDp)
         val computed = floor((usable + gap) / (targetCellDp + gap)).toInt()
-        val minCols = if (mode == ViewMode.GALLERY) 1 else if (scale >= 2.0f) 1 else 2
+        val minCols = if (mode == ViewMode.GALLERY || scale >= 1.75f) 1 else 2
         return computed.coerceIn(minCols, MAX_MANUAL_COLUMNS)
     }
 

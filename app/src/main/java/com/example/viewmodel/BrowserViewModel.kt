@@ -1725,6 +1725,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun resolveLocalSiblingsOfKind(targetPath: String, kind: FileKind): List<String> {
+        if (targetPath.startsWith("content://", ignoreCase = true)) return listOf(targetPath)
+        val file = File(targetPath)
+        val parent = file.parentFile ?: return listOf(targetPath)
+        if (!parent.isDirectory) return listOf(targetPath)
+        val showHidden = userPrefs.value.showHidden
+        val list = parent.listFiles()?.asSequence()
+            ?.take(2048)
+            ?.filter { it.isFile && (showHidden || !it.name.startsWith(".")) && FileTypeClassifier.classify(it) == kind }
+            ?.sortedBy { it.name.lowercase() }
+            ?.map { it.absolutePath }
+            ?.toList()
+            .orEmpty()
+        return if (list.isNotEmpty() && targetPath in list) list else listOf(targetPath)
+    }
+
     fun openItem(item: FileItem, siblingList: List<FileItem> = emptyList(), bypassAssociation: Boolean = false) {
         if (item.isDirectory) {
             openFolderInBrowser(item.path)
@@ -1755,20 +1771,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         when (item.kind) {
             FileKind.IMAGE -> {
-                val images = siblingList.filter { it.kind == FileKind.IMAGE }.map { it.path }
-                    .ifEmpty { listOf(item.path) }
+                val fromList = siblingList.filter { it.kind == FileKind.IMAGE }.map { it.path }
+                val images = if (fromList.size > 1) fromList else resolveLocalSiblingsOfKind(item.path, FileKind.IMAGE)
                 val idx = images.indexOf(item.path).coerceAtLeast(0)
                 navigateTo(AppScreen.ImageViewer(images, idx))
             }
             FileKind.VIDEO -> {
-                val videos = siblingList.filter { it.kind == FileKind.VIDEO }.map { it.path }
-                    .ifEmpty { listOf(item.path) }
+                stopAudio()
+                val fromList = siblingList.filter { it.kind == FileKind.VIDEO }.map { it.path }
+                val videos = if (fromList.size > 1) fromList else resolveLocalSiblingsOfKind(item.path, FileKind.VIDEO)
                 val idx = videos.indexOf(item.path).coerceAtLeast(0)
                 navigateTo(AppScreen.VideoPlayer(item.path, queuePaths = videos, initialIndex = idx))
             }
             FileKind.AUDIO -> {
                 val queue = siblingList.filter { it.kind == FileKind.AUDIO }.map { it.path }
-                    .ifEmpty { listOf(item.path) }
+                    .ifEmpty { resolveLocalSiblingsOfKind(item.path, FileKind.AUDIO) }
                 val idx = queue.indexOf(item.path).coerceAtLeast(0)
                 playAudioQueue(queue, idx)
                 navigateTo(AppScreen.AudioPlayer(queue, idx))
@@ -2016,6 +2033,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     navigateTo(AppScreen.ImageViewer(listOf(classified.normalizedSource), 0))
                 }
                 mime.startsWith("video/") || kind == FileKind.VIDEO -> {
+                    stopAudio()
                     navigateTo(AppScreen.VideoPlayer(uri.toString()))
                 }
                 mime.startsWith("audio/") || kind == FileKind.AUDIO -> {
