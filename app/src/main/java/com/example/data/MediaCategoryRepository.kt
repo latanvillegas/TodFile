@@ -39,20 +39,20 @@ class MediaCategoryRepository(private val context: Context) {
         map
     }
 
-    suspend fun loadCategoryItems(category: MediaCategory, showHidden: Boolean = false): List<FileItem> = withContext(Dispatchers.IO) {
+    suspend fun loadCategoryItems(category: MediaCategory, showHidden: Boolean = false, limit: Int? = null): List<FileItem> = withContext(Dispatchers.IO) {
         when (category) {
             MediaCategory.IMAGES -> queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, showHidden)
             MediaCategory.AUDIO -> queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, showHidden)
             MediaCategory.VIDEOS -> queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, showHidden)
             MediaCategory.DOWNLOADS -> {
                 val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                collectDownloadsItemsBounded(dir, showHidden, maxItems = 600, maxDepth = 3)
+                collectDownloadsItemsBounded(dir, showHidden, maxItems = limit ?: 600, maxDepth = 3)
             }
             MediaCategory.DOCUMENTS -> queryFilesByExtensions(DOC_EXTENSIONS, showHidden)
             MediaCategory.ARCHIVES -> queryFilesByExtensions(ARCHIVE_EXTENSIONS, showHidden)
             MediaCategory.NEW_FILES -> {
                 val thirtyDaysAgoSeconds = (System.currentTimeMillis() / 1000L) - (30L * 24L * 3600L)
-                queryRecentFiles(limit = 400, sinceSeconds = thirtyDaysAgoSeconds, showHidden = showHidden)
+                queryRecentFiles(limit = limit ?: 400, sinceSeconds = thirtyDaysAgoSeconds, showHidden = showHidden)
             }
         }
     }
@@ -91,7 +91,7 @@ class MediaCategoryRepository(private val context: Context) {
             )?.use { cursor ->
                 val dataIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
                 val sizeIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
-                while (cursor.moveToNext() && count < limit) {
+                while (cursor.moveToNext() && count <= limit) {
                     coroutineContext.ensureActive()
                     val path = if (dataIdx >= 0) cursor.getString(dataIdx) else null
                     if (path.isNullOrBlank() || !seen.add(path)) continue
@@ -101,11 +101,11 @@ class MediaCategoryRepository(private val context: Context) {
                     if (!showHidden && file.isHidden) continue
                     val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).takeIf { it > 0L } ?: file.length() else file.length()
                     count++
-                    total += size.coerceAtLeast(0L)
+                    if (count <= limit) total += size.coerceAtLeast(0L)
                 }
             }
         }
-        return CategorySummary(count = count, totalBytes = total)
+        return CategorySummary(count = count.coerceAtMost(limit), totalBytes = total, partial = count > limit)
     }
 
     private suspend fun queryRecentFiles(limit: Int, sinceSeconds: Long, showHidden: Boolean): List<FileItem> {
@@ -166,12 +166,13 @@ class MediaCategoryRepository(private val context: Context) {
         if (!dir.exists() || !dir.isDirectory) return CategorySummary()
         var total = 0L
         var count = 0
+        var partial = false
         var scanned = 0
         fun walk(current: File, depth: Int) {
-            if (scanned >= 1200 || depth > 3) return
+            if (scanned >= 1200 || depth > 3) { partial = true; return }
             val children = current.listFiles() ?: return
             for (child in children) {
-                if (scanned >= 1200) break
+                if (scanned >= 1200) { partial = true; break }
                 if (!showHidden && (child.isHidden || child.name.startsWith("."))) continue
                 if (com.example.core.fs.SafePathGuard.isRestrictedAndroidPath(child.path)) continue
                 scanned++
@@ -185,7 +186,7 @@ class MediaCategoryRepository(private val context: Context) {
             }
         }
         walk(dir, 0)
-        return CategorySummary(count = count, totalBytes = total)
+        return CategorySummary(count = count, totalBytes = total, partial = partial)
     }
 
     private suspend fun collectDownloadsItemsBounded(

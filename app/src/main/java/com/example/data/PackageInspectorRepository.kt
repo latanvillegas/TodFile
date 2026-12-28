@@ -300,6 +300,8 @@ class PackageInspectorRepository(private val context: Context) {
      */
     suspend fun discoverPackageFiles(
         maxResults: Int = 250,
+        previous: List<PackageInspectionSummary> = emptyList(),
+        onMore: (Boolean) -> Unit = {},
         onProgress: suspend (List<PackageInspectionSummary>) -> Unit = {}
     ): List<PackageInspectionSummary> = withContext(Dispatchers.IO) {
         val foundPaths = LinkedHashSet<String>()
@@ -320,7 +322,7 @@ class PackageInspectorRepository(private val context: Context) {
         runCatching {
             context.contentResolver.query(uri, projection, selection, args, sortOrder)?.use { cursor ->
                 val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
-                while (cursor.moveToNext() && foundPaths.size < maxResults) {
+                while (cursor.moveToNext() && foundPaths.size <= maxResults) {
                     coroutineContext.ensureActive()
                     val rawPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                     if (!rawPath.isNullOrBlank() && !SafePathGuard.isRestrictedAndroidPath(rawPath)) {
@@ -338,16 +340,18 @@ class PackageInspectorRepository(private val context: Context) {
         // Scan Download and its subdirectories (e.g. Telegram, Backups, Received, browser folders)
         // so freshly downloaded .apk/.xapk/.apks/.apkm/.aab packages appear before MediaStore indexes them.
         val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        // Include newly downloaded files even if MediaStore already filled the page.
+        val downloadLimit = foundPaths.size + maxResults
         var scannedCount = 0
         val scanContext = coroutineContext
         fun scanPkgDir(dir: File, depth: Int) {
-            if (depth > 3 || scannedCount >= 1500 || foundPaths.size >= maxResults) return
+            if (depth > 3 || scannedCount >= 1500 || foundPaths.size > downloadLimit) return
             if (!dir.exists() || !dir.isDirectory || SafePathGuard.isSymlink(dir)) return
             if (SafePathGuard.isRestrictedAndroidPath(dir.path)) return
             val children = dir.listFiles() ?: return
             for (f in children) {
                 scanContext.ensureActive()
-                if (scannedCount >= 1500 || foundPaths.size >= maxResults) break
+                if (scannedCount >= 1500 || foundPaths.size > downloadLimit) break
                 scannedCount++
                 if (f.name.startsWith(".") || SafePathGuard.isSymlink(f)) continue
                 if (f.isFile && FileTypeClassifier.isPackageFile(f.name)) {
@@ -359,10 +363,18 @@ class PackageInspectorRepository(private val context: Context) {
         }
         scanPkgDir(downloadsRoot, 0)
 
-        val rows = foundPaths.sortedByDescending { File(it).lastModified() }
+        onMore(foundPaths.size > maxResults)
+        val reusable = previous.filterNot { it.inspectionPending }.associateBy { it.sourcePath }
+        val modified = foundPaths.associateWith { File(it).lastModified() }
+        val rows = foundPaths.sortedByDescending { modified[it] }
             .take(maxResults)
             .map { path ->
                 val file = File(path)
+                val stamp = modified.getValue(path)
+                val cached = reusable[path]
+                if (cached != null && stamp > 0 && stamp == cached.inspectedModifiedMs && file.length() == cached.fileSizeBytes) {
+                    return@map cached
+                }
                 PackageInspectionSummary(
                     sourcePath = path,
                     displayName = file.name,
@@ -376,7 +388,10 @@ class PackageInspectorRepository(private val context: Context) {
         onProgress(rows.toList())
         for (index in rows.indices) {
             coroutineContext.ensureActive()
-            rows[index] = inspectPackageFile(rows[index].sourcePath, includeStorageStats = false)
+            if (!rows[index].inspectionPending) continue
+            val path = rows[index].sourcePath
+            rows[index] = inspectPackageFile(path, includeStorageStats = false)
+                .copy(inspectedModifiedMs = modified.getValue(path))
             if (index == 0 || (index + 1) % 8 == 0 || index == rows.lastIndex) {
                 onProgress(rows.toList())
             }

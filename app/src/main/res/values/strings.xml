@@ -1048,14 +1048,22 @@
     <string name="pkg_scan_progress">Inspecting packages: %1$d/%2$d</string>
     <string name="pkg_scan_pending">Inspection pending</string>
     <string name="pkg_scan_failed">Package scan could not finish</string>
+    <string name="days_newest">Newest first</string>
+    <string name="days_oldest">Oldest first</string>
+    <string name="days_unknown">Unknown date</string>
+    <string name="cache_manager">Manage app cache</string>
+    <string name="cache_analyze">Analyze app cache</string>
+    <string name="cache_stopped">Analysis stopped. Results may be incomplete.</string>
+    <string name="cache_counts">%1$d of %2$d checked · %3$d unavailable</string>
+    <string name="cache_history">Recent cleanup requests in this session</string>
     <string name="apps_cache_known">Measured cache: %1$s (%2$d/%3$d apps)</string>
-    <string name="apps_cache_access_explanation">Enable optional usage access to read each app’s cache size.</string>
+    <string name="apps_cache_access_explanation">Usage access lets you measure cache. Only Analyze starts a scan.</string>
     <string name="apps_cache_usage_access">Usage access</string>
     <string name="apps_cache_clear_external">Clear external caches</string>
-    <string name="apps_cache_clear_explanation">Android 11+: requires all-files access. Android confirms external-cache cleanup; use App info for individual internal caches.</string>
+    <string name="apps_cache_clear_explanation">The total includes internal cache. Tap an app to manage it in Settings. Bulk cleanup covers external caches only, regardless of search. Android 11+ requires all-files access and confirmation.</string>
     <string name="apps_cache_row">Cache: %1$s</string>
     <string name="apps_cache_unknown">Unavailable</string>
-    <string name="apps_cache_system_completed">System cleanup completed. Measuring again.</string>
+    <string name="apps_cache_system_completed">Android confirmed external cache cleanup.</string>
     <string name="apps_cache_system_cancelled">Cleanup canceled.</string>
     <string name="apps_cache_system_failed">System did not confirm cleanup.</string>
     <string name="apps_cache_action_unavailable">System action unavailable on this device.</string>
@@ -1129,4 +1137,9 @@
         <item quantity="one">Moved %1$d item to Recycle bin</item>
         <item quantity="other">Moved %1$d items to Recycle bin</item>
     </plurals>
+    <string name="batch_partial">Completed: %1$d · Failed: %2$d</string>
+    <string name="cache_snapshot">Last measurement. Analyze again after making changes in Settings.</string>
+    <string name="cache_check_result">Check the updated sizes. Some files could not be removed.</string>
+    <string name="load_more_files">Load more · %1$d loaded</string>
+    <string name="backup_scope_note">Folder-specific views and sorting, reading and playback positions, favorite tracks and the audio queue are excluded. History covers folders and searches.</string>
 </resources>

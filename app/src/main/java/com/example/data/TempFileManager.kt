@@ -1,5 +1,8 @@
 package com.example.data
 
+import com.example.core.fs.TemporaryFileKind
+import com.example.core.fs.temporaryFileKind
+
 import android.content.Context
 import com.example.core.fs.ActiveFileTracker
 import com.example.core.fs.AtomicFileOps
@@ -94,13 +97,12 @@ object TempFileManager {
             dir.listFiles().orEmpty().forEach { f ->
                 if (!f.isFile) return@forEach
                 val len = f.length().coerceAtLeast(0L)
-                val isAtomicOrphan = f.name.endsWith(".tmp") || f.name.endsWith(".bak")
-                when {
-                    ActiveFileTracker.isActive(f) -> active += len
-                    isAtomicOrphan -> orphan += len
-                    name == DIR_SHARED && (now - f.lastModified() < maxAgeMs) -> shared += len
-                    now - f.lastModified() >= maxAgeMs -> orphan += len
-                    else -> recoverable += len
+                when (temporaryFileKind(ActiveFileTracker.isActive(f), name == DIR_SHARED,
+                    f.name, now - f.lastModified(), maxAgeMs)) {
+                    TemporaryFileKind.ACTIVE -> active += len
+                    TemporaryFileKind.ORPHAN -> orphan += len
+                    TemporaryFileKind.SHARED -> shared += len
+                    TemporaryFileKind.RECOVERABLE -> recoverable += len
                 }
             }
         }
@@ -108,39 +110,30 @@ object TempFileManager {
     }
 
     /**
-     * Returns total disk usage of managed private temporary directories.
-     */
-    fun totalTempBytes(context: Context): Long = inspectBreakdown(context).totalBytes
-
-    /**
      * Bounded on-demand cleanup of stale/orphaned files across managed private temp dirs.
      * Respects ActiveFileTracker and trims oldest inactive files if total exceeds adaptive budget.
      */
-    fun cleanupOrphans(context: Context, maxAgeMs: Long = MAX_AGE_MS, forceAll: Boolean = false) {
+    fun cleanupOrphans(context: Context, maxAgeMs: Long = MAX_AGE_MS) {
         val now = System.currentTimeMillis()
         val budget = computeAdaptiveBudgetBytes(context)
         val remaining = mutableListOf<File>()
         managedSubdirs.forEach { name ->
             val dir = File(context.cacheDir, name)
             if (!dir.exists() || !dir.isDirectory) return@forEach
-            runCatching { AtomicFileOps.recoverOrphanedArtifacts(dir) }
+            if (name != DIR_SHARED) runCatching { AtomicFileOps.recoverOrphanedArtifacts(dir) }
             dir.listFiles().orEmpty().forEach { f ->
                 if (!f.isFile || ActiveFileTracker.isActive(f)) return@forEach
-                val isAtomicOrphan = f.name.endsWith(".tmp")
-                if (forceAll || isAtomicOrphan || (maxAgeMs > 0L && now - f.lastModified() >= maxAgeMs)) {
-                    AtomicFileOps.deleteQuietly(f)
-                } else {
-                    remaining.add(f)
+                when (temporaryFileKind(false, name == DIR_SHARED, f.name, now - f.lastModified(), maxAgeMs)) {
+                    TemporaryFileKind.ORPHAN -> AtomicFileOps.deleteQuietly(f)
+                    TemporaryFileKind.RECOVERABLE -> remaining.add(f)
+                    else -> Unit
                 }
             }
         }
-        if (!forceAll) {
+        if (remaining.isNotEmpty()) {
             var total = remaining.sumOf { it.length().coerceAtLeast(0L) }
             if (total > budget) {
-                remaining.sortedWith(
-                    compareBy<File> { it.parentFile?.name == DIR_SHARED }
-                        .thenBy { it.lastModified() }
-                ).forEach { f ->
+                remaining.sortedBy { it.lastModified() }.forEach { f ->
                     if (total <= budget) return@forEach
                     val len = f.length().coerceAtLeast(0L)
                     if (!ActiveFileTracker.isActive(f)) {
@@ -152,47 +145,36 @@ object TempFileManager {
         }
     }
 
-    fun clearAllManagedTemp(context: Context) {
-        cleanupOrphans(context, maxAgeMs = 0L, forceAll = true)
-    }
+    fun clearOrphansOnly(context: Context, maxAgeMs: Long = MAX_AGE_MS) =
+        clearMatching(context, maxAgeMs, TemporaryFileKind.ORPHAN)
 
-    /**
-     * Deletes only stale/orphaned temp files and leftover .tmp/.bak artifacts,
-     * preserving active files and recent shared exports.
-     */
-    fun clearOrphansOnly(context: Context, maxAgeMs: Long = MAX_AGE_MS) {
+    fun clearRecoverableOnly(context: Context, maxAgeMs: Long = MAX_AGE_MS) =
+        clearMatching(context, maxAgeMs, TemporaryFileKind.RECOVERABLE)
+
+    private fun clearMatching(context: Context, maxAgeMs: Long, target: TemporaryFileKind) {
         val now = System.currentTimeMillis()
-        managedSubdirs.forEach { name ->
+        var failed = false
+        for (name in managedSubdirs) {
             val dir = File(context.cacheDir, name)
-            if (!dir.exists() || !dir.isDirectory) return@forEach
-            runCatching { AtomicFileOps.recoverOrphanedArtifacts(dir) }
-            dir.listFiles().orEmpty().forEach { f ->
-                if (!f.isFile || ActiveFileTracker.isActive(f)) return@forEach
-                val isAtomicOrphan = f.name.endsWith(".tmp") || f.name.endsWith(".bak")
-                if (isAtomicOrphan || (maxAgeMs > 0L && now - f.lastModified() >= maxAgeMs)) {
-                    AtomicFileOps.deleteQuietly(f)
-                }
+            if (!dir.isDirectory) continue
+            if (name != DIR_SHARED && target == TemporaryFileKind.ORPHAN) {
+                runCatching { AtomicFileOps.recoverOrphanedArtifacts(dir) }.onFailure { failed = true }
+            }
+            val files = dir.listFiles()
+            if (files == null) {
+                failed = true
+                continue
+            }
+            for (file in files) {
+                if (!file.isFile) continue
+                val kind = temporaryFileKind(ActiveFileTracker.isActive(file), name == DIR_SHARED,
+                    file.name, now - file.lastModified(), maxAgeMs)
+                if (kind != target || ActiveFileTracker.isActive(file)) continue
+                AtomicFileOps.deleteQuietly(file)
+                if (file.exists()) failed = true
             }
         }
-    }
-
-    /**
-     * Deletes inactive recoverable temporary preview/staging files while preserving
-     * active files (ActiveFileTracker) and recent shared exports.
-     */
-    fun clearRecoverableOnly(context: Context, maxAgeMs: Long = MAX_AGE_MS) {
-        val now = System.currentTimeMillis()
-        managedSubdirs.forEach { name ->
-            if (name == DIR_SHARED) return@forEach
-            val dir = File(context.cacheDir, name)
-            if (!dir.exists() || !dir.isDirectory) return@forEach
-            dir.listFiles().orEmpty().forEach { f ->
-                if (!f.isFile || ActiveFileTracker.isActive(f)) return@forEach
-                if (now - f.lastModified() < maxAgeMs) {
-                    AtomicFileOps.deleteQuietly(f)
-                }
-            }
-        }
+        if (failed) throw java.io.IOException("Temporary cleanup incomplete")
     }
 
     fun isInsideArchivePreview(context: Context, path: String): Boolean {

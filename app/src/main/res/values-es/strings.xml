@@ -1048,14 +1048,22 @@
     <string name="pkg_scan_progress">Inspeccionando paquetes: %1$d/%2$d</string>
     <string name="pkg_scan_pending">Inspección pendiente</string>
     <string name="pkg_scan_failed">No se pudo completar la inspección de paquetes</string>
+    <string name="days_newest">Más recientes primero</string>
+    <string name="days_oldest">Más antiguos primero</string>
+    <string name="days_unknown">Sin fecha</string>
+    <string name="cache_manager">Gestionar caché de apps</string>
+    <string name="cache_analyze">Analizar caché de apps</string>
+    <string name="cache_stopped">Análisis detenido. Los resultados pueden estar incompletos.</string>
+    <string name="cache_counts">%1$d de %2$d revisadas · %3$d sin datos</string>
+    <string name="cache_history">Últimas solicitudes de limpieza de esta sesión</string>
     <string name="apps_cache_known">Caché medida: %1$s (%2$d/%3$d apps)</string>
-    <string name="apps_cache_access_explanation">Activa el acceso de uso opcional para consultar el tamaño de caché de cada aplicación.</string>
+    <string name="apps_cache_access_explanation">El acceso de uso permite medir la caché. El análisis solo empieza al pulsar Analizar.</string>
     <string name="apps_cache_usage_access">Acceso de uso</string>
     <string name="apps_cache_clear_external">Limpiar cachés externas</string>
-    <string name="apps_cache_clear_explanation">Android 11+: requiere acceso a todos los archivos. Android confirma la limpieza de caché externa; usa Información de la aplicación para cachés internas individuales.</string>
+    <string name="apps_cache_clear_explanation">El total incluye caché interna. Toca una app para gestionarla en Ajustes. La limpieza en bloque solo abarca cachés externas, incluso si filtras la lista. Requiere Android 11 o superior, acceso a todos los archivos y confirmación.</string>
     <string name="apps_cache_row">Caché: %1$s</string>
     <string name="apps_cache_unknown">No disponible</string>
-    <string name="apps_cache_system_completed">Limpieza del sistema completada. Midiendo de nuevo.</string>
+    <string name="apps_cache_system_completed">Android confirmó la limpieza de cachés externas.</string>
     <string name="apps_cache_system_cancelled">Limpieza cancelada.</string>
     <string name="apps_cache_system_failed">El sistema no confirmó la limpieza.</string>
     <string name="apps_cache_action_unavailable">Acción del sistema no disponible en este dispositivo.</string>
@@ -1129,4 +1137,9 @@
         <item quantity="one">%1$d elemento movido a la Papelera</item>
         <item quantity="other">%1$d elementos movidos a la Papelera</item>
     </plurals>
+    <string name="batch_partial">Completados: %1$d · Fallidos: %2$d</string>
+    <string name="cache_snapshot">Última medición. Si cambiaste algo en Ajustes, vuelve a analizar.</string>
+    <string name="cache_check_result">Revisa los tamaños actualizados. Algunos archivos no se pudieron eliminar.</string>
+    <string name="load_more_files">Cargar más · %1$d cargados</string>
+    <string name="backup_scope_note">No incluye vistas ni orden por carpeta, posiciones de lectura y reproducción, canciones favoritas ni la cola de audio. El historial abarca carpetas y búsquedas.</string>
 </resources>

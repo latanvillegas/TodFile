@@ -6,7 +6,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -93,7 +92,6 @@ import com.example.ui.theme.themePreviewSwatches
 @Composable
 fun SettingsScreen(
     userPrefs: UserPrefs,
-    cacheBytes: Long,
     onBack: () -> Unit,
     onThemeChange: (ThemeMode) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
@@ -109,7 +107,6 @@ fun SettingsScreen(
     onDateFormatChange: (DateFormatStyle) -> Unit,
     onShowBookmarkMenuChange: (Boolean) -> Unit,
     onShowQuickBarChange: (Boolean) -> Unit,
-    onClearCache: () -> Unit,
     modifier: Modifier = Modifier,
     thumbnailCacheBytes: Long = 0L,
     cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
@@ -348,9 +345,9 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = ext.mutedText
                     )
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp)
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                     ) {
                         FilterChip(
                             selected = false,
@@ -369,13 +366,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
-            item {
-                SettingsValueRow(
-                    title = stringResource(R.string.settings_clear_cache),
-                    subtitle = FileTypeClassifier.formatBytes(cacheBytes, userPrefs.sizeUnitBinary),
-                    onClick = onClearCache
-                )
             }
             item { HorizontalDivider(thickness = 1.dp, color = ext.border) }
 

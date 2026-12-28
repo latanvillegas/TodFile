@@ -1,19 +1,18 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.app.Activity
-import android.content.Intent
-import android.os.Build
-import android.os.Environment
-import android.os.storage.StorageManager
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import com.example.core.fs.groupByLocalDay
+import java.time.ZoneId
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.example.data.AppCacheStats
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -234,7 +233,7 @@ private fun AudioAlbumArtwork(albumName: String, tracks: List<FileItem>) {
 }
 
 @Composable
-private fun SimpleTopBar(
+internal fun SimpleTopBar(
     title: String,
     onBack: () -> Unit,
     actions: @Composable () -> Unit = {}
@@ -279,6 +278,7 @@ fun CategoryScreen(
     onUpdateDisplaySettings: (DisplaySettings, String?) -> Unit,
     onResetDisplaySettings: (String?) -> Unit,
     onRefresh: () -> Unit,
+    onMoreFiles: () -> Unit,
     modifier: Modifier = Modifier,
     favoriteAudioPaths: Set<String> = emptySet(),
     audioPlayHistory: List<String> = emptyList(),
@@ -295,6 +295,7 @@ fun CategoryScreen(
     onNotify: (String) -> Unit = {},
     onShareItems: (List<String>) -> Unit = {},
     onRenameItem: (String, String) -> Unit = { _, _ -> },
+    onToggleBookmark: (String) -> Unit,
     onDeleteItems: (List<String>, Boolean) -> Unit = { _, _ -> },
     onCopyMoveTo: ((List<String>, File, Boolean) -> Unit)? = null,
     onShowInFolder: (String) -> Unit = {},
@@ -540,7 +541,19 @@ fun CategoryScreen(
             .map { it.key to it.value }
     }
 
-    val filtered = if (category == MediaCategory.AUDIO) audioFilteredSongs else baseItems
+    var newestFirst by rememberSaveable(category) { mutableStateOf(true) }
+    var dateMenu by remember { mutableStateOf(false) }
+    val days = if (category == MediaCategory.NEW_FILES) {
+        val zone = ZoneId.systemDefault()
+        remember(baseItems, newestFirst, zone) {
+            groupByLocalDay(baseItems, zone, newestFirst) { it.lastModified }
+        }
+    } else null
+    val filtered = when {
+        days != null -> remember(days) { days.values.flatten() }
+        category == MediaCategory.AUDIO -> audioFilteredSongs
+        else -> baseItems
+    }
     val showAudioGroupList = category == MediaCategory.AUDIO &&
         selectedAudioGroup == null &&
         audioTab in setOf(MusicLibraryTab.ALBUMS, MusicLibraryTab.ARTISTS, MusicLibraryTab.GENRES, MusicLibraryTab.FOLDERS)
@@ -642,14 +655,36 @@ fun CategoryScreen(
                                 contentDescription = stringResource(viewModeLabelRes(display.viewMode))
                             )
                         }
-                        IconButton(onClick = { showCustomizeDialog = true }) {
-                            Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
-                        }
-                        IconButton(onClick = {
-                            if (category == MediaCategory.AUDIO) MediaThumbnailLoader.refreshAudioArtwork()
-                            onRefresh()
-                        }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                        if (category == MediaCategory.NEW_FILES) {
+                            Box {
+                                IconButton(onClick = { dateMenu = true }) {
+                                    Icon(Icons.Filled.MoreVert, stringResource(R.string.cd_more))
+                                }
+                                DropdownMenu(expanded = dateMenu, onDismissRequest = { dateMenu = false }) {
+                                    listOf(true to R.string.days_newest, false to R.string.days_oldest).forEach { (desc, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(label)) },
+                                            leadingIcon = { RadioButton(selected = newestFirst == desc, onClick = null) },
+                                            onClick = { newestFirst = desc; dateMenu = false }
+                                        )
+                                    }
+                                    HorizontalDivider()
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.action_customize_view)) },
+                                        onClick = { dateMenu = false; showCustomizeDialog = true })
+                                    DropdownMenuItem(text = { Text(stringResource(R.string.action_refresh)) },
+                                        onClick = { dateMenu = false; onRefresh() })
+                                }
+                            }
+                        } else {
+                            IconButton(onClick = { showCustomizeDialog = true }) {
+                                Icon(Icons.Filled.Tune, contentDescription = stringResource(R.string.action_customize_view))
+                            }
+                            IconButton(onClick = {
+                                if (category == MediaCategory.AUDIO) MediaThumbnailLoader.refreshAudioArtwork()
+                                onRefresh()
+                            }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                            }
                         }
                     }
                 )
@@ -765,6 +800,11 @@ fun CategoryScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
+            if (uiState.categoryHasMore && !selectionMode) {
+                TextButton(onClick = onMoreFiles, enabled = !uiState.isLoading, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.load_more_files, uiState.categoryItems.size))
+                }
+            }
             if (!showAudioGroupList && display.viewMode == ViewMode.DETAILED && filtered.isNotEmpty() && !uiState.isLoading) {
                 FluentDetailedTableHeader()
                 HorizontalDivider(thickness = 1.dp, color = ext.border)
@@ -862,13 +902,15 @@ fun CategoryScreen(
                                 spacingDp = display.itemSpacingDp,
                                 manualColumns = display.manualColumns
                             )
+                            val gridState = key(newestFirst) { rememberLazyGridState() }
                             LazyVerticalGrid(
+                                state = gridState,
                                 columns = GridCells.Fixed(cols),
                                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (selectionMode) 96.dp else 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(spacingDp),
                                 verticalArrangement = Arrangement.spacedBy(spacingDp)
                             ) {
-                                items(filtered, key = { it.path }) { item ->
+                                val renderFile: @Composable (FileItem) -> Unit = { item ->
                                     val isSel = item.path in selectedCategoryPaths
                                     val onCardClick = {
                                         if (selectionMode) toggleCategorySelect(item.path)
@@ -903,17 +945,29 @@ fun CategoryScreen(
                                         )
                                     }
                                 }
+                                if (days == null) {
+                                    items(filtered, key = { it.path }) { renderFile(it) }
+                                } else {
+                                    days.forEach { (day, entries) ->
+                                        item(key = "day:$day", span = { GridItemSpan(maxLineSpan) }) {
+                                            DayHeading(entries.first().lastModified, userPrefs.dateFormatStyle)
+                                        }
+                                        items(entries, key = { it.path }) { renderFile(it) }
+                                    }
+                                }
                             }
                         }
                     }
                     else -> {
+                        val listState = key(newestFirst) { rememberLazyListState() }
                         LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(bottom = if (selectionMode) 96.dp else 16.dp),
                             verticalArrangement = Arrangement.spacedBy(
                                 if (display.viewMode == ViewMode.COMPACT_LIST) (spacingDp * 0.25f) else (spacingDp * 0.5f)
                             )
                         ) {
-                            items(filtered, key = { it.path }) { item ->
+                            val renderFile: @Composable (FileItem) -> Unit = { item ->
                                 val isSel = item.path in selectedCategoryPaths
                                 if (category == MediaCategory.AUDIO) {
                                     val isFav = item.path in favoriteAudioPaths
@@ -1007,6 +1061,16 @@ fun CategoryScreen(
                                     )
                                 }
                                 HorizontalDivider(thickness = 1.dp, color = ext.border)
+                            }
+                            if (days == null) {
+                                items(filtered, key = { it.path }) { renderFile(it) }
+                            } else {
+                                days.forEach { (day, entries) ->
+                                    item(key = "day:$day") {
+                                        DayHeading(entries.first().lastModified, userPrefs.dateFormatStyle)
+                                    }
+                                    items(entries, key = { it.path }) { renderFile(it) }
+                                }
                             }
                         }
                     }
@@ -1181,7 +1245,7 @@ fun CategoryScreen(
             useBinaryUnits = userPrefs.sizeUnitBinary,
             dateFormatStyle = userPrefs.dateFormatStyle,
             isBookmarked = item.path in userPrefs.bookmarks,
-            onToggleBookmark = {},
+            onToggleBookmark = { onToggleBookmark(item.path) },
             metadataEntries = propertiesMeta,
             onCopied = { onNotify(copiedLabel) }
         )
@@ -1247,11 +1311,24 @@ private fun CategoryDockAction(
 }
 
 @Composable
+private fun DayHeading(timestamp: Long, style: DateFormatStyle) {
+    Text(
+        text = if (timestamp > 0) FileTypeClassifier.formatDateSample(timestamp, style)
+            else stringResource(R.string.days_unknown),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(horizontal = 12.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
 fun AppsScreen(
     uiState: BrowserUiState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onLoadPackageFiles: (Boolean) -> Unit,
+    onMorePackages: () -> Unit,
     onCancelPackageFiles: () -> Unit,
     onInspectInstalledApp: (AppEntry) -> Unit,
     onInspectPackageFile: (String) -> Unit,
@@ -1264,12 +1341,18 @@ fun AppsScreen(
     onShareApp: ((AppEntry) -> Unit)? = null
 ) {
     val ext = LocalTodFilesColors.current
-    var tabIndex by remember { mutableIntStateOf(0) }
-    var query by remember { mutableStateOf("") }
-    var showSearch by remember { mutableStateOf(false) }
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
 
-    val isPackageTab = tabIndex == 3
+    var showCleaner by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    if (showCleaner) {
+        AppCacheScreen(uiState.apps, useBinaryUnits, onInfo, { showCleaner = false }, modifier)
+        return
+    }
+    val isPackageTab = tabIndex == 3
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(isPackageTab, owner) {
         if (isPackageTab) {
@@ -1283,53 +1366,6 @@ fun AppsScreen(
             }
         }
     }
-    val cacheReader = remember(context) { AppCacheStats(context.applicationContext) }
-    val cacheSizes = remember { mutableStateMapOf<String, Long>() }
-    var hasUsageAccess by remember { mutableStateOf(false) }
-    var cacheReading by remember { mutableStateOf(false) }
-    var cacheRefresh by remember { mutableIntStateOf(0) }
-    var cacheActionMessage by remember { mutableStateOf<Int?>(null) }
-    val accessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        cacheRefresh++
-    }
-    val cleanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        cacheActionMessage = if (result.resultCode == Activity.RESULT_OK) {
-            R.string.apps_cache_system_completed
-        } else if (result.resultCode == Activity.RESULT_CANCELED) {
-            R.string.apps_cache_system_cancelled
-        } else R.string.apps_cache_system_failed
-        cacheRefresh++
-    }
-    // Query current values only while the installed-apps screen is resumed.
-    // Returning from Settings or cleanup starts a fresh measurement without background polling.
-    LaunchedEffect(tabIndex == 3, uiState.apps, cacheRefresh, owner) {
-        if (tabIndex == 3) {
-            cacheSizes.clear()
-            cacheReading = false
-            return@LaunchedEffect
-        }
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            cacheSizes.clear()
-            hasUsageAccess = cacheReader.hasUsageAccess()
-            if (hasUsageAccess) {
-                cacheReading = true
-                try {
-                    for (app in uiState.apps) {
-                        currentCoroutineContext().ensureActive()
-                        if (!cacheReader.hasUsageAccess()) {
-                            hasUsageAccess = false
-                            cacheSizes.clear()
-                            break
-                        }
-                        cacheReader.cacheBytes(app.packageName)?.let { cacheSizes[app.packageName] = it }
-                    }
-                } finally {
-                    cacheReading = false
-                }
-            }
-        }
-    }
-
     val filtered = remember(uiState.apps, tabIndex, query) {
         uiState.apps.filter { app ->
             val tabMatch = when (tabIndex) {
@@ -1364,10 +1400,22 @@ fun AppsScreen(
                 IconButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" }) {
                     Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
                 }
-                IconButton(onClick = {
-                    if (tabIndex == 3) onLoadPackageFiles(true) else { cacheRefresh++; onRefresh() }
-                }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Filled.MoreVert, stringResource(R.string.cd_more))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.apps_cache_usage_access)) },
+                            onClick = { menu = false; openUsageSettings(context) })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.cache_manager)) },
+                            onClick = { menu = false; showCleaner = true })
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text(stringResource(R.string.action_refresh)) },
+                            onClick = {
+                                menu = false
+                                if (isPackageTab) onLoadPackageFiles(true) else onRefresh()
+                            })
+                    }
                 }
             }
         )
@@ -1396,53 +1444,12 @@ fun AppsScreen(
                 )
             }
         }
-        if (tabIndex != 3) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                if (hasUsageAccess) {
-                    Text(
-                        stringResource(
-                            R.string.apps_cache_known,
-                            FileTypeClassifier.formatBytes(cacheSizes.values.sum(), useBinaryUnits),
-                            cacheSizes.size, uiState.apps.size
-                        ),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (cacheReading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                } else {
-                    Text(stringResource(R.string.apps_cache_access_explanation), style = MaterialTheme.typography.bodySmall)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(
-                        onClick = {
-                            try {
-                                accessLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                            } catch (_: android.content.ActivityNotFoundException) {
-                                cacheActionMessage = R.string.apps_cache_action_unavailable
-                            } catch (_: SecurityException) {
-                                cacheActionMessage = R.string.apps_cache_action_unavailable
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text(stringResource(R.string.apps_cache_usage_access)) }
-                    TextButton(
-                        enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager(),
-                        onClick = {
-                            try {
-                                // Android owns the confirmation and clears only the cache it supports.
-                                cleanLauncher.launch(Intent(StorageManager.ACTION_CLEAR_APP_CACHE))
-                            } catch (_: android.content.ActivityNotFoundException) {
-                                cacheActionMessage = R.string.apps_cache_action_unavailable
-                            } catch (_: SecurityException) {
-                                cacheActionMessage = R.string.apps_cache_action_unavailable
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text(stringResource(R.string.apps_cache_clear_external)) }
-                }
-                Text(stringResource(R.string.apps_cache_clear_explanation), style = MaterialTheme.typography.labelSmall)
-                cacheActionMessage?.let { Text(stringResource(it), style = MaterialTheme.typography.labelSmall) }
+        if (isPackageTab && uiState.packageHasMore && uiState.packageFilesLoaded && !uiState.packageFilesLoading) {
+            TextButton(onClick = onMorePackages, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.load_more_files, uiState.packageFiles.size))
             }
-        } else if (uiState.packageFilesLoading && uiState.packageFiles.isNotEmpty()) {
+        }
+        if (isPackageTab && uiState.packageFilesLoading && uiState.packageFiles.isNotEmpty()) {
             val completed = uiState.packageFiles.count { !it.inspectionPending }
             LinearProgressIndicator(
                 progress = { completed.toFloat() / uiState.packageFiles.size.coerceAtLeast(1) },
@@ -1489,7 +1496,7 @@ fun AppsScreen(
                         }
                     }
                 }
-                uiState.isLoading -> {
+                !uiState.appsLoaded -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 else -> {
@@ -1497,8 +1504,6 @@ fun AppsScreen(
                         items(filtered, key = { it.packageName }) { app ->
                             AppListRow(
                                 app = app,
-                                cacheBytes = cacheSizes[app.packageName],
-                                showCache = hasUsageAccess,
                                 useBinaryUnits = useBinaryUnits,
                                 onInspect = { onInspectInstalledApp(app) },
                                 onLaunch = { onLaunch(app) },
@@ -1606,8 +1611,6 @@ private fun PackageFileRow(
 @Composable
 private fun AppListRow(
     app: AppEntry,
-    cacheBytes: Long?,
-    showCache: Boolean,
     useBinaryUnits: Boolean,
     onInspect: () -> Unit,
     onLaunch: () -> Unit,
@@ -1674,15 +1677,6 @@ private fun AppListRow(
                 color = ext.mutedText,
                 maxLines = 1
             )
-            if (showCache) {
-                Text(
-                    stringResource(R.string.apps_cache_row, cacheBytes?.let {
-                        FileTypeClassifier.formatBytes(it, useBinaryUnits)
-                    } ?: stringResource(R.string.apps_cache_unknown)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.mutedText
-                )
-            }
             Text(
                 text = app.packageName,
                 style = MaterialTheme.typography.bodySmall,

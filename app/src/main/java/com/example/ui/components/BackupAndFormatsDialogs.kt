@@ -132,6 +132,8 @@ fun PreferencesBackupDialog(
                     style = MaterialTheme.typography.titleSmall,
                     color = TodFilesColors.SettingsTeal
                 )
+                Text(stringResource(R.string.backup_scope_note), style = MaterialTheme.typography.bodySmall,
+                    color = ext.mutedText)
                 BackupToggleRow(stringResource(R.string.drawer_tab_bookmarks), includeBookmarks) { includeBookmarks = it }
                 BackupToggleRow(stringResource(R.string.drawer_tab_history), includeHistory) { includeHistory = it }
                 BackupToggleRow(stringResource(R.string.playlist_title), includePlaylists) { includePlaylists = it }

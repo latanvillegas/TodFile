@@ -545,7 +545,4 @@ object ExternalUriResolver {
         }
     }
 
-    fun clearStagedCache(context: Context) {
-        TempFileManager.clearAllManagedTemp(context)
-    }
 }

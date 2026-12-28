@@ -218,8 +218,8 @@ class SafOperationsRepository(private val context: Context) {
                     mimeType = doc.type ?: if (doc.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "*/*",
                     canRead = childCaps.canRead || doc.canRead(),
                     canWrite = childCaps.canWrite || doc.canWrite(),
-                    canDelete = childCaps.canDelete || doc.canWrite(),
-                    canRename = childCaps.canRename || doc.canWrite()
+                    canDelete = childCaps.canDelete,
+                    canRename = childCaps.canRename
                 )
             }
         }
@@ -255,7 +255,10 @@ class SafOperationsRepository(private val context: Context) {
             val caps = ExternalUriResolver.queryCapabilities(context, docUri)
             if (!caps.isProviderAvailable) throw FileOperationException(FileOpError.NotFound)
             if (!caps.canDelete) throw FileOperationException(FileOpError.PermissionDenied)
-            DocumentsContract.deleteDocument(resolver, docUri)
+            if (!DocumentsContract.deleteDocument(resolver, docUri)) {
+                throw FileOperationException(FileOpError.DeleteFailed)
+            }
+            true
         }
     }
 
@@ -392,14 +395,15 @@ class SafOperationsRepository(private val context: Context) {
         preferredName: String? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         val srcCaps = ExternalUriResolver.queryCapabilities(context, sourceUri)
+        if (!srcCaps.canDelete) return@withContext Result.failure(FileOperationException(FileOpError.PermissionDenied))
         val destFile = copySafToFs(sourceUri, destDir, preferredName)
             .getOrElse { return@withContext Result.failure(it) }
         if (!destFile.exists() || (srcCaps.sizeBytes >= 0L && destFile.length() != srcCaps.sizeBytes)) {
             return@withContext Result.failure(FileOperationException(FileOpError.IoFailure))
         }
-        if (srcCaps.canDelete) {
-            runCatching { DocumentsContract.deleteDocument(resolver, sourceUri) }
-        }
+        // Keep the verified destination even if the provider refuses source deletion.
+        coroutineContext.ensureActive()
+        deleteDocument(sourceUri).getOrElse { return@withContext Result.failure(it) }
         Result.success(destFile)
     }
 

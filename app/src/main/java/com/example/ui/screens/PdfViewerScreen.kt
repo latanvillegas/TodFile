@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -547,21 +546,6 @@ fun PdfViewerScreen(
                             tint = if (readingFilter != PdfReadingFilter.ORIGINAL) TodFilesColors.FolderAmber else chromeContent
                         )
                     }
-                    val isMarked = currentPage in bookmarks
-                    IconButton(onClick = { onToggleBookmark(currentPage) }) {
-                        Icon(
-                            imageVector = if (isMarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            contentDescription = stringResource(R.string.reader_bookmark_toggle),
-                            tint = if (isMarked) TodFilesColors.FolderAmber else chromeContent
-                        )
-                    }
-                    IconButton(onClick = { showThumbs = !showThumbs }) {
-                        Icon(
-                            imageVector = Icons.Filled.GridView,
-                            contentDescription = stringResource(R.string.pdf_thumbnails_toggle),
-                            tint = if (showThumbs) MaterialTheme.colorScheme.primary else chromeContent
-                        )
-                    }
                     IconButton(onClick = { showSearchDialog = true }) {
                         Icon(
                             imageVector = Icons.Filled.Search,
@@ -570,14 +554,15 @@ fun PdfViewerScreen(
                         )
                     }
                 }
-                if (!isContentUri) {
-                    IconButton(onClick = { onShare(path) }) {
-                        Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share), tint = chromeContent)
-                    }
-                }
-                IconButton(onClick = { onOpenExternal(path) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with), tint = chromeContent)
-                }
+                DocumentActionsMenu(
+                    path, onOpenExternal, if (isContentUri) null else onShare, chromeContent,
+                    readerActions = if (pageCount > 0 && errorResId == null) listOf(
+                        ReaderAction(R.string.reader_bookmark_toggle,
+                            if (currentPage in bookmarks) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder
+                        ) { onToggleBookmark(currentPage) },
+                        ReaderAction(R.string.pdf_thumbnails_toggle, Icons.Filled.GridView) { showThumbs = !showThumbs }
+                    ) else emptyList()
+                )
             }
 
             if (showThumbs && pageCount > 1 && errorResId == null) {

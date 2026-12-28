@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.ensureActive
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -155,8 +156,9 @@ fun SafBrowserScreen(
     LaunchedEffect(currentCrumb.uri, reloadTick) {
         isLoading = true
         errorMessage = null
-        safRepo.listTreeChildren(currentCrumb.uri)
-            .onSuccess { raw ->
+        val result = safRepo.listTreeChildren(currentCrumb.uri)
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        result.onSuccess { raw ->
                 entries = raw.sortedWith(
                     compareBy<SafDocumentEntry> { !it.isDirectory }
                         .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -492,17 +494,24 @@ fun SafBrowserScreen(
                     }
                     if (onMoveSafToTrash != null) {
                         TextButton(
-                            enabled = canDeleteAll,
+                            enabled = canDeleteAll && selectedDocs.all { !it.isDirectory && it.canRead },
                             onClick = {
                                 val batch = selectedDocs
                                 selectedUriStrings.clear()
                                 scope.launch {
                                     onMoveSafToTrash(batch)
                                         .onSuccess { count ->
-                                            onNotify(context.resources.getQuantityString(R.plurals.moved_to_trash_count, count, count))
+                                            if (count < batch.size) {
+                                                onNotify(context.getString(R.string.batch_partial, count, batch.size - count))
+                                            } else {
+                                                onNotify(context.resources.getQuantityString(R.plurals.moved_to_trash_count, count, count))
+                                            }
                                             reloadTick++
                                         }
-                                        .onFailure { onNotify(FileOpErrorMapper.toMessage(context, it)) }
+                                        .onFailure {
+                                            reloadTick++
+                                            onNotify(FileOpErrorMapper.toMessage(context, it))
+                                        }
                                 }
                             }
                         ) {
@@ -561,16 +570,20 @@ fun SafBrowserScreen(
                     scope.launch {
                         var copied = 0
                         var lastErr: Throwable? = null
+                        val destination = currentCrumb.uri
                         for (p in pickedPaths) {
                             val f = File(p)
                             val mime = FileTypeClassifier.mimeTypeFor(f.name).let {
                                 if (it == "*/*") "application/octet-stream" else it
                             }
-                            safRepo.copyFsToSaf(f, currentCrumb.uri, mime, f.name)
+                            safRepo.copyFsToSaf(f, destination, mime, f.name)
                                 .onSuccess { copied++ }
                                 .onFailure { lastErr = it }
                         }
-                        if (copied > 0) {
+                        if (copied in 1 until pickedPaths.size) {
+                            onNotify(context.getString(R.string.batch_partial, copied, pickedPaths.size - copied))
+                            reloadTick++
+                        } else if (copied > 0) {
                             onNotify(context.resources.getQuantityString(R.plurals.copied_count, copied, copied))
                             reloadTick++
                         } else if (lastErr != null) {
@@ -608,7 +621,9 @@ fun SafBrowserScreen(
                             .onSuccess { ok++ }
                             .onFailure { lastErr = it }
                     }
-                    if (ok > 0) {
+                    if (ok in 1 until batch.size) {
+                        onNotify(context.getString(R.string.batch_partial, ok, batch.size - ok))
+                    } else if (ok > 0) {
                         onNotify(context.resources.getQuantityString(R.plurals.copied_count, ok, ok))
                     } else if (lastErr != null) {
                         onNotify(FileOpErrorMapper.toMessage(context, lastErr!!))
@@ -662,7 +677,9 @@ fun SafBrowserScreen(
                                 .onFailure { lastErr = it }
                         }
                         if (deleted > 0) reloadTick++
-                        if (lastErr != null && deleted == 0) {
+                        if (deleted in 1 until batch.size) {
+                            onNotify(context.getString(R.string.batch_partial, deleted, batch.size - deleted))
+                        } else if (lastErr != null && deleted == 0) {
                             onNotify(FileOpErrorMapper.toMessage(context, lastErr!!))
                         }
                     }

@@ -71,7 +71,8 @@ enum class DateFormatStyle {
 
 data class CategorySummary(
     val count: Int = 0,
-    val totalBytes: Long = 0L
+    val totalBytes: Long = 0L,
+    val partial: Boolean = false
 )
 
 enum class ClipboardOp {

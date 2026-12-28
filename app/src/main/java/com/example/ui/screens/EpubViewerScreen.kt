@@ -83,7 +83,6 @@ import com.example.ui.theme.paperSurface
 import android.net.Uri
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.OutlinedTextField
@@ -659,14 +658,7 @@ fun OfficePreviewScreen(
                     contentDescription = stringResource(R.string.action_search)
                 )
             }
-            if (!isContentUri && onShare != null) {
-                IconButton(onClick = { onShare(path) }) {
-                    Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share))
-                }
-            }
-            IconButton(onClick = { onOpenExternal(path) }) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open_with))
-            }
+            DocumentActionsMenu(path, onOpenExternal, if (isContentUri) null else onShare)
         }
         HorizontalDivider(thickness = 1.dp, color = ext.border)
 

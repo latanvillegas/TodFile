@@ -189,7 +189,8 @@ data class BrowserUiState(
     val archivePasswordPrompt: ArchivePasswordPrompt? = null,
     val pendingOpenChoice: PendingOpenChoice? = null,
     val pendingSharedSend: PendingSharedSend? = null,
-    val cacheBytes: Long = 0L,
+    val categoryHasMore: Boolean = false,
+    val packageHasMore: Boolean = false,
     val thumbnailCacheBytes: Long = 0L,
     val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
     val safTreeStatuses: List<SafTreeStatus> = emptyList(),
@@ -221,6 +222,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
+    private var contentJob: Job? = null
+    private var homeJob: Job? = null
+    private var appsJob: Job? = null
+    private var trashJob: Job? = null
+    private val cacheMutex = Mutex()
+    private var categoryLimit = 0
+    private var packageLimit = 250
     private var searchJob: Job? = null
     private var packageFilesJob: Job? = null
     private var packageScanGeneration = 0
@@ -246,7 +254,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        refreshPermissionAndHome()
+        // Cold-start navigation reads permission before the first onResume.
+        _uiState.update { it.copy(hasStoragePermission = checkStoragePermission()) }
         viewModelScope.launch {
             vaultRepo.state.collect { vs ->
                 val pending = _uiState.value.pendingVaultImportPaths
@@ -272,42 +281,47 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshPermissionAndHome() {
         val granted = checkStoragePermission()
-        val ctx = getApplication<Application>()
-        val thumbBytes = MediaThumbnailLoader.cacheSizeBytes()
-        val breakdown = TempFileManager.inspectBreakdown(ctx)
-        _uiState.value = _uiState.value.copy(
-            hasStoragePermission = granted,
-            thumbnailCacheBytes = thumbBytes,
-            cacheBreakdown = breakdown,
-            cacheBytes = thumbBytes + breakdown.totalBytes
-        )
-        viewModelScope.launch {
+        val permissionChanged = granted != _uiState.value.hasStoragePermission
+        _uiState.update { it.copy(hasStoragePermission = granted) }
+        if (permissionChanged) {
+            homeJob?.cancel()
+            if (!granted) {
+                contentJob?.cancel()
+                searchJob?.cancel()
+                cancelPackageFilesScan()
+                _uiState.update { it.copy(browserItems = emptyList(), categoryItems = emptyList(),
+                    searchResults = emptyList(), selectedPaths = emptySet(), isLoading = false,
+                    recentFiles = emptyList(), categorySummaries = emptyMap(), packageFiles = emptyList(),
+                    categoryHasMore = false, packageHasMore = false, packageFilesLoaded = false) }
+            }
+        }
+        when (val current = _uiState.value.screen) {
+            is AppScreen.Browser -> if (granted) refreshActiveList()
+            is AppScreen.Apps -> loadApps(force = true)
+            is AppScreen.Settings -> {
+                refreshCacheMetrics()
+                refreshSafTreeStatuses()
+            }
+            is AppScreen.Category -> if (granted && permissionChanged) loadCategory(current.category)
+            else -> Unit
+        }
+        if (_uiState.value.screen !is AppScreen.Home && !permissionChanged && _uiState.value.volumes.isNotEmpty()) return
+        if (homeJob?.isActive == true) return
+        homeJob = viewModelScope.launch {
             val volumes = volumesRepo.loadVolumes()
             val safStatuses = withContext(Dispatchers.IO) {
                 userPrefs.value.safTreeUris.map { safRepo.inspectTreeStatus(it) }
             }
-            _uiState.value = _uiState.value.copy(volumes = volumes, safTreeStatuses = safStatuses)
-            if (granted) {
-                val showHidden = userPrefs.value.showHidden
-                val summaries = mediaRepo.loadCategorySummaries(showHidden = showHidden)
-                val recent = mediaRepo.loadRecentFiles(limit = 10, showHidden = showHidden)
-                val trash = trashRepo.listEntries()
-                val apps = if (!_uiState.value.appsLoaded) {
-                    fileRepo.loadInstalledApps()
-                } else _uiState.value.apps
-                _uiState.value = _uiState.value.copy(
-                    categorySummaries = summaries,
-                    recentFiles = recent,
-                    trashEntries = trash,
-                    trashLoaded = true,
-                    apps = apps,
-                    appsLoaded = true
-                )
-            }
-        }
-        val current = _uiState.value.screen
-        if (current is AppScreen.Browser && granted) {
-            loadDirectory(current.path)
+            ensureActive()
+            _uiState.update { it.copy(volumes = volumes, safTreeStatuses = safStatuses) }
+            if (!granted || _uiState.value.screen !is AppScreen.Home) return@launch
+            loadApps()
+            loadTrash()
+            val showHidden = userPrefs.value.showHidden
+            val summaries = mediaRepo.loadCategorySummaries(showHidden = showHidden)
+            val recent = mediaRepo.loadRecentFiles(limit = 10, showHidden = showHidden)
+            ensureActive()
+            _uiState.update { it.copy(categorySummaries = summaries, recentFiles = recent) }
         }
     }
 
@@ -332,12 +346,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (prev is AppScreen.Analysis && screen !is AppScreen.Analysis) {
             cancelAnalysis()
         }
+        if (screen != prev) {
+            contentJob?.cancel()
+            if (prev is AppScreen.Home && _uiState.value.volumes.isNotEmpty()) homeJob?.cancel()
+            categoryLimit = 0
+        }
         if (screen != prev && searchJob?.isActive == true) {
             searchJob?.cancel()
             searchJob = null
         }
         _uiState.value = _uiState.value.copy(
             screen = screen,
+            isLoading = false,
+            categoryHasMore = false,
+            browserItems = if (screen != prev && screen is AppScreen.Browser) emptyList() else _uiState.value.browserItems,
+            categoryItems = if (screen != prev && screen is AppScreen.Category) emptyList() else _uiState.value.categoryItems,
             selectedPaths = emptySet(),
             isSearchOpen = false,
             searchQuery = "",
@@ -362,11 +385,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             is AppScreen.ArchiveViewer -> loadArchive(screen.path)
-            is AppScreen.Settings -> {
-                _uiState.value = _uiState.value.copy(
-                    cacheBytes = MediaThumbnailLoader.cacheSizeBytes() + TempFileManager.totalTempBytes(getApplication())
-                )
-            }
+            is AppScreen.Settings -> refreshCacheMetrics()
             else -> Unit
         }
     }
@@ -480,69 +499,107 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun loadDirectory(path: String) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-            val p = userPrefs.value
-            val sortCfg = p.effectiveSortFor(path)
-            val result = fileRepo.listDirectory(path, p.showHidden, sortCfg.field, sortCfg.order)
-            result.onSuccess { items ->
-                _uiState.value = _uiState.value.copy(browserItems = items, isLoading = false)
-            }.onFailure { err ->
-                val ctx = getApplication<Application>()
-                _uiState.value = _uiState.value.copy(
-                    browserItems = emptyList(),
-                    isLoading = false,
-                    errorMessage = FileOpErrorMapper.toMessage(ctx, err)
-                )
+    // All screen transitions and publications run on Main. A canceled IO request
+    // must not publish even if a repository caught its CancellationException.
+    private fun <T> loadContent(read: suspend () -> T, publish: (BrowserUiState, T) -> BrowserUiState) {
+        contentJob?.cancel()
+        val owner = _uiState.value.screen
+        contentJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val result = read()
+                ensureActive()
+                if (_uiState.value.screen == owner) _uiState.update { publish(it, result).copy(isLoading = false) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ensureActive()
+                if (_uiState.value.screen == owner) {
+                    val message = FileOpErrorMapper.toMessage(getApplication(), error)
+                    _uiState.update { it.copy(isLoading = false, errorMessage = message, toastMessage = message,
+                        browserItems = if (owner is AppScreen.Browser) emptyList() else it.browserItems,
+                        categoryItems = if (owner is AppScreen.Category) emptyList() else it.categoryItems) }
+                }
             }
         }
     }
 
-    fun loadCategory(category: MediaCategory) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-            val p = userPrefs.value
-            val items = mediaRepo.loadCategoryItems(category, showHidden = p.showHidden)
-            val sorted = fileRepo.sortItems(items, p.sortField, p.sortOrder)
-            _uiState.value = _uiState.value.copy(categoryItems = sorted, isLoading = false)
+    fun loadDirectory(path: String) {
+        if ((_uiState.value.screen as? AppScreen.Browser)?.path != path) return
+        val p = userPrefs.value
+        val sort = p.effectiveSortFor(path)
+        loadContent({
+            fileRepo.listDirectory(path, p.showHidden, sort.field, sort.order).getOrThrow()
+        }) { state, items -> state.copy(browserItems = items) }
+    }
+
+    fun loadCategory(category: MediaCategory, more: Boolean = false) {
+        if ((_uiState.value.screen as? AppScreen.Category)?.category != category) return
+        val page = when (category) {
+            MediaCategory.NEW_FILES -> 400
+            MediaCategory.DOWNLOADS -> 600
+            else -> 0
         }
+        if (more && (_uiState.value.isLoading || !_uiState.value.categoryHasMore)) return
+        val limit = if (more) categoryLimit + page else maxOf(categoryLimit, page)
+        val p = userPrefs.value
+        loadContent({
+            val items = mediaRepo.loadCategoryItems(category, p.showHidden, if (page > 0) limit + 1 else null)
+            val window = if (page > 0) items.take(limit) else items
+            val sorted = withContext(Dispatchers.Default) { fileRepo.sortItems(window, p.sortField, p.sortOrder) }
+            sorted to (page > 0 && items.size > limit)
+        }) { state, result ->
+            state.copy(categoryItems = result.first, categoryHasMore = result.second)
+        }
+        categoryLimit = limit
     }
 
     fun loadTrash() {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+        trashJob?.cancel()
+        trashJob = viewModelScope.launch {
             val entries = trashRepo.listEntries()
-            _uiState.value = _uiState.value.copy(
-                trashEntries = entries,
-                trashLoaded = true,
-                isLoading = false
-            )
+            ensureActive()
+            _uiState.update { it.copy(trashEntries = entries, trashLoaded = true) }
         }
     }
 
     fun loadApps(force: Boolean = false) {
-        if (_uiState.value.appsLoaded && !force) return
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            val list = fileRepo.loadInstalledApps()
-            _uiState.value = _uiState.value.copy(apps = list, appsLoaded = true, isLoading = false)
+        if (appsJob?.isActive == true && !force) return
+        if (!force && _uiState.value.appsLoaded) return
+        appsJob?.cancel()
+        appsJob = viewModelScope.launch {
+            try {
+                val list = fileRepo.loadInstalledApps()
+                ensureActive()
+                _uiState.update { it.copy(apps = list, appsLoaded = true) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ensureActive()
+                _uiState.update { it.copy(appsLoaded = true, toastMessage = FileOpErrorMapper.toMessage(getApplication(), error)) }
+            }
         }
     }
 
-    fun loadPackageFiles(force: Boolean = false) {
-        if (packageFilesJob?.isActive == true || (_uiState.value.packageFilesLoaded && !force)) return
+    fun loadPackageFiles(force: Boolean = false, more: Boolean = false) {
+        if (packageFilesJob?.isActive == true || (_uiState.value.packageFilesLoaded && !force && !more)) return
+        if (more && !_uiState.value.packageHasMore) return
+        if (force) packageLimit = 250
+        if (more) packageLimit += 250
+        val limit = packageLimit
+        val previous = if (more) _uiState.value.packageFiles else emptyList()
         val generation = ++packageScanGeneration
         _uiState.update { it.copy(packageFilesLoading = true, packageFilesLoaded = false) }
         packageFilesJob = viewModelScope.launch {
             try {
-                val list = packageInspector.discoverPackageFiles { partial ->
+                var hasMore = false
+                val list = packageInspector.discoverPackageFiles(limit, previous, { hasMore = it }) { partial ->
                     withContext(Dispatchers.Main.immediate) {
                         if (generation == packageScanGeneration) _uiState.update { it.copy(packageFiles = partial) }
                     }
                 }
                 if (generation == packageScanGeneration) {
-                    _uiState.update { it.copy(packageFiles = list, packageFilesLoaded = true) }
+                    _uiState.update { it.copy(packageFiles = list, packageFilesLoaded = true, packageHasMore = hasMore) }
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -739,7 +796,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun loadArchive(path: String, password: CharArray? = null) {
         val pwCopy = password?.copyOf()
         password?.fill('\u0000')
-        viewModelScope.launch {
+        if ((_uiState.value.screen as? AppScreen.ArchiveViewer)?.path != path) {
+            pwCopy?.fill('\u0000')
+            return
+        }
+        contentJob?.cancel()
+        contentJob = viewModelScope.launch {
             try {
                 _uiState.value = _uiState.value.copy(
                     isLoading = true,
@@ -764,6 +826,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         ArchiveFormat.RAR -> ExtendedArchiveUtils.listRar(file, pwCopy)
                         else -> ZipUtils.listEntries(file)
                     }
+                    ensureActive()
                     listResult
                         .onSuccess { list ->
                             _uiState.value = _uiState.value.copy(
@@ -1918,7 +1981,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             data = Uri.fromParts("package", app.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        ctx.startActivity(intent)
+        try {
+            ctx.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            showToast(ctx.getString(R.string.apps_cache_action_unavailable))
+        } catch (_: SecurityException) {
+            showToast(ctx.getString(R.string.apps_cache_action_unavailable))
+        }
     }
 
     fun uninstallApp(app: AppEntry) {
@@ -1927,7 +1996,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             data = Uri.fromParts("package", app.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        ctx.startActivity(intent)
+        try {
+            ctx.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            showToast(ctx.getString(R.string.apps_cache_action_unavailable))
+        } catch (_: SecurityException) {
+            showToast(ctx.getString(R.string.apps_cache_action_unavailable))
+        }
     }
 
     private fun associationKeyFor(item: FileItem): FileAssociationKey? {
@@ -2642,41 +2717,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshCacheMetrics() {
+    private fun refreshCacheMetrics(action: ((Application) -> Unit)? = null) {
         val ctx = getApplication<Application>()
-        val thumbBytes = MediaThumbnailLoader.cacheSizeBytes()
-        val breakdown = TempFileManager.inspectBreakdown(ctx)
-        _uiState.value = _uiState.value.copy(
-            thumbnailCacheBytes = thumbBytes,
-            cacheBreakdown = breakdown,
-            cacheBytes = thumbBytes + breakdown.totalBytes
-        )
+        viewModelScope.launch {
+            cacheMutex.withLock {
+                try {
+                    val breakdown = withContext(Dispatchers.IO) {
+                        action?.invoke(ctx)
+                        TempFileManager.inspectBreakdown(ctx)
+                    }
+                    _uiState.update { it.copy(thumbnailCacheBytes = MediaThumbnailLoader.cacheSizeBytes(),
+                        cacheBreakdown = breakdown) }
+                    if (action != null) showToast(ctx.getString(R.string.settings_cache_cleared))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (action != null) refreshCacheMetrics()
+                    showToast(ctx.getString(R.string.cache_check_result))
+                }
+            }
+        }
     }
 
-    fun clearOrphanCache() {
-        TempFileManager.clearOrphansOnly(getApplication())
-        refreshCacheMetrics()
-        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
-    }
+    fun clearOrphanCache() = refreshCacheMetrics { TempFileManager.clearOrphansOnly(it) }
 
-    fun clearRecoverableCache() {
-        TempFileManager.clearRecoverableOnly(getApplication())
-        refreshCacheMetrics()
-        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
-    }
+    fun clearRecoverableCache() = refreshCacheMetrics { TempFileManager.clearRecoverableOnly(it) }
 
-    fun clearThumbnailCacheOnly() {
-        MediaThumbnailLoader.clear()
-        refreshCacheMetrics()
-        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
-    }
-
-    fun clearThumbnailCache() {
-        MediaThumbnailLoader.clear()
-        ExternalUriResolver.clearStagedCache(getApplication())
-        refreshCacheMetrics()
-        showToast(getApplication<Application>().getString(R.string.settings_cache_cleared))
-    }
+    fun clearThumbnailCacheOnly() = refreshCacheMetrics { MediaThumbnailLoader.clear() }
 
     fun refreshSafTreeStatuses() {
         viewModelScope.launch {

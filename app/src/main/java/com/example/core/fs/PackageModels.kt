@@ -168,7 +168,8 @@ data class PackageInspectionSummary(
     val badges: List<PackageBadge> = emptyList(),
     val canInstallDirectly: Boolean = false,
     val canInstallViaSplitSession: Boolean = false,
-    val inspectionPending: Boolean = false
+    val inspectionPending: Boolean = false,
+    val inspectedModifiedMs: Long = 0L
 )
 
 data class SplitSelectionResult(

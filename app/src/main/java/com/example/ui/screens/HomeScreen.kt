@@ -198,7 +198,8 @@ fun HomeScreen(
 
     fun formatCategorySubtitle(summary: CategorySummary?): String? {
         if (summary == null) return null
-        return "${FileTypeClassifier.formatBytes(summary.totalBytes, binary)} (${summary.count})"
+        val prefix = if (summary.partial) "≥ " else ""
+        return "$prefix${FileTypeClassifier.formatBytes(summary.totalBytes, binary)} ($prefix${summary.count})"
     }
 
     val labelDownloads = stringResource(R.string.cat_downloads)
@@ -216,7 +217,7 @@ fun HomeScreen(
     val labelFavorites = stringResource(R.string.picker_tab_favorites)
     val newSummary = uiState.categorySummaries[MediaCategory.NEW_FILES]
     val newSubtitle = newSummary?.let {
-        pluralStringResource(R.plurals.file_count, it.count, it.count)
+        (if (it.partial) "≥ " else "") + pluralStringResource(R.plurals.file_count, it.count, it.count)
     }
     val analysisSubtitle = stringResource(R.string.used_percent_short, primaryPct)
 
