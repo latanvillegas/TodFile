@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -52,11 +53,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.fs.ThemeMode
-import com.example.ui.theme.paperCardSurface
-import com.example.ui.theme.paperMatteIconLayer
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
+import com.example.ui.theme.paperCardSurface
+import com.example.ui.theme.paperDebossedInset
+import com.example.ui.theme.paperMatteIconLayer
 
 private val HomeHeroCardShape = RoundedCornerShape(20.dp)
 private val HomeCategoryCardShape = RoundedCornerShape(18.dp)
@@ -65,7 +67,7 @@ private val HomeProgressShape = RoundedCornerShape(50)
 /**
  * Horizontal storage card matching the reference home screen:
  * - Left: trapezoidal gray storage drive vector with green LED (teal overlay for removable SD/USB)
- * - Center/Right: title, real used/total/percent meta line, cyan linear progress bar
+ * - Center/Right: title, real used/total/percent meta line, linear progress bar
  * - Right: multicolor pie Analyze pill button when enabled
  */
 @Composable
@@ -94,13 +96,36 @@ fun HomeStorageHeroCard(
     val driveSize = (62f * scaleFactor.coerceIn(0.85f, 1.15f)).dp
     val interaction = remember { MutableInteractionSource() }
     val cardA11y = if (metaLine.isNotBlank()) "$title, $metaLine" else title
+    val driveColorFilter = remember(ext.themeMode) {
+        when {
+            ext.themeMode == ThemeMode.PAPER_CHARCOAL ->
+                ColorFilter.lighting(Color(0xFFF2ECE2), Color(0xFF1A1816))
+            ext.isPaperTheme -> {
+                // Warm graphite-sepia lithographic ink tone for the storage drive on light paper stock
+                val sat = ColorMatrix().apply { setToSaturation(0.45f) }
+                val warm = ColorMatrix(
+                    floatArrayOf(
+                        0.62f, 0f, 0f, 0f, 10f,
+                        0f, 0.59f, 0f, 0f, 8f,
+                        0f, 0f, 0.54f, 0f, 4f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                sat.timesAssign(warm)
+                ColorFilter.colorMatrix(sat)
+            }
+            else -> null
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .hyperOsPressScale(interaction, pressedScale = 0.98f)
-            .then(if (ext.isPaperTheme) Modifier.paperCardSurface(20.dp, tag)
-                else Modifier.clip(HomeHeroCardShape).background(cardBg).border(1.dp, cardBorder, HomeHeroCardShape))
+            .then(
+                if (ext.isPaperTheme) Modifier.paperCardSurface(20.dp, tag)
+                else Modifier.clip(HomeHeroCardShape).background(cardBg).border(1.dp, cardBorder, HomeHeroCardShape)
+            )
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(bounded = true),
@@ -125,15 +150,13 @@ fun HomeStorageHeroCard(
                     painter = painterResource(id = R.drawable.ic_home_storage),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    colorFilter = if (ext.themeMode == ThemeMode.PAPER_CHARCOAL) {
-                        ColorFilter.lighting(Color(0xFFF2ECE2), Color(0xFF1A1816))
-                    } else null,
+                    colorFilter = driveColorFilter,
                     modifier = Modifier.size(driveSize)
                 )
                 if (!isPrimary) {
                     Canvas(modifier = Modifier.size(driveSize)) {
                         drawCircle(
-                            color = TodFilesColors.DriveLedTeal,
+                            color = if (ext.isPaperTheme) ext.cardBorder else TodFilesColors.DriveLedTeal,
                             radius = size.width * (2.5f / 64f),
                             center = Offset(
                                 x = size.width * (15.5f / 64f),
@@ -241,6 +264,11 @@ private fun HomeAnalyzePill(
     val pillBg = ext.pillSurface
     val pillBorder = ext.pillBorder
     val interaction = remember { MutableInteractionSource() }
+    val analyzeFilter = remember(ext.themeMode) {
+        if (ext.isPaperTheme && !ext.isAmoledDark) {
+            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.68f) })
+        } else null
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -268,6 +296,7 @@ private fun HomeAnalyzePill(
                 painter = painterResource(id = R.drawable.ic_home_analyze),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
+                colorFilter = analyzeFilter,
                 modifier = Modifier.size(19.dp).paperMatteIconLayer(ext.themeMode)
             )
             Spacer(Modifier.width(7.dp))
@@ -286,7 +315,10 @@ private fun HomeAnalyzePill(
 }
 
 /**
- * Rounded bordered category card matching the 3x3 reference grid on both AMOLED dark and light themes.
+ * Rounded bordered category card:
+ * - On Classic Light (#FFFFFF) and AMOLED (#000000): crisp 1dp bordered card preserved untouched.
+ * - On Physical Paper Themes: 300gsm die-cut cardstock with a letterpress-debossed recessed icon well
+ *   (zero cold white plastic squares) and matte lithographic ink absorbed into the paper grain.
  */
 @Composable
 fun HomeCategoryCard(
@@ -310,7 +342,7 @@ fun HomeCategoryCard(
     val interaction = remember { MutableInteractionSource() }
     val a11yText = if (!subtitle.isNullOrBlank()) "$title, $subtitle" else title
     val textScale = (iconSize.value / 54f).coerceIn(0.9f, 1.45f)
-    val medallionShape = RoundedCornerShape((iconSize * 0.30f).coerceIn(12.dp, 26.dp))
+    val debossCorner = (iconSize * 0.28f).coerceIn(12.dp, 24.dp)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -319,8 +351,10 @@ fun HomeCategoryCard(
             .fillMaxWidth()
             .heightIn(min = minHeight)
             .hyperOsPressScale(interaction, pressedScale = 0.95f)
-            .then(if (ext.isPaperTheme) Modifier.paperCardSurface(18.dp, tag)
-                else Modifier.clip(HomeCategoryCardShape).background(cardBg).border(1.dp, cardBorder, HomeCategoryCardShape))
+            .then(
+                if (ext.isPaperTheme) Modifier.paperCardSurface(18.dp, tag)
+                else Modifier.clip(HomeCategoryCardShape).background(cardBg).border(1.dp, cardBorder, HomeCategoryCardShape)
+            )
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(bounded = true),
@@ -331,24 +365,28 @@ fun HomeCategoryCard(
             .padding(horizontal = 8.dp, vertical = 16.dp)
             .testTag(tag)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(if (ext.isPaperTheme && !ext.isAmoledDark) iconSize * 1.22f else iconSize)
-                .then(
-                    if (ext.isPaperTheme && !ext.isAmoledDark) {
-                        Modifier
-                            .clip(medallionShape)
-                            .background(androidx.compose.ui.graphics.Color(0xFFFFFCF6).copy(alpha = 0.70f))
-                            .border(1.dp, cardBorder.copy(alpha = 0.65f), medallionShape)
-                            .padding(iconSize * 0.11f)
-                    } else {
-                        Modifier
-                    }
-                )
-                .paperMatteIconLayer(ext.themeMode)
-        ) {
-            iconContent()
+        if (ext.isPaperTheme) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(iconSize * 1.28f)
+                    .paperDebossedInset(debossCorner, "deboss_$tag")
+                    .padding(iconSize * 0.16f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.paperMatteIconLayer(ext.themeMode)
+                ) {
+                    iconContent()
+                }
+            }
+        } else {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(iconSize)
+            ) {
+                iconContent()
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(
@@ -386,18 +424,23 @@ fun HomePermissionBanner(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTodFilesColors.current
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.ElectricBlue
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(TodFilesRadius.OneUiCard)
-            .border(1.dp, TodFilesColors.ElectricBlue.copy(alpha = 0.55f), TodFilesRadius.OneUiCard)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        TodFilesColors.ElectricBlue.copy(alpha = 0.12f),
-                        TodFilesColors.CyanAccent.copy(alpha = 0.05f)
+            .then(
+                if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "home_perm_banner")
+                else Modifier
+                    .clip(TodFilesRadius.OneUiCard)
+                    .border(1.dp, TodFilesColors.ElectricBlue.copy(alpha = 0.55f), TodFilesRadius.OneUiCard)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                TodFilesColors.ElectricBlue.copy(alpha = 0.12f),
+                                TodFilesColors.CyanAccent.copy(alpha = 0.05f)
+                            )
+                        )
                     )
-                )
             )
             .padding(16.dp)
     ) {
@@ -405,7 +448,7 @@ fun HomePermissionBanner(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 HyperOsSquircleBadge(
                     icon = Icons.Filled.Shield,
-                    color = TodFilesColors.ElectricBlue,
+                    color = accent,
                     contentDescription = null,
                     size = 38.dp,
                     solidFill = true
@@ -424,7 +467,10 @@ fun HomePermissionBanner(
             Button(
                 onClick = onRequestPermission,
                 shape = TodFilesRadius.Pill,
-                colors = ButtonDefaults.buttonColors(containerColor = TodFilesColors.ElectricBlue),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.onPrimary else Color.White
+                ),
                 modifier = Modifier.testTag("grant_permission_button")
             ) {
                 Text(stringResource(R.string.perm_grant))

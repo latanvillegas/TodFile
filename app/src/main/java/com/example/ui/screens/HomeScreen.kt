@@ -22,8 +22,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -44,6 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -129,9 +132,50 @@ fun HomeScreen(
     val cardMinHeight = (132f * scaleFactor).dp
     val useDeepInkTints = !ext.isAmoledDark
 
-    fun categoryColorFilter(lightInkHex: Long): androidx.compose.ui.graphics.ColorFilter? =
-        if (useDeepInkTints) androidx.compose.ui.graphics.ColorFilter.tint(androidx.compose.ui.graphics.Color(lightInkHex))
-        else null
+    fun categoryColorFilter(
+        lightInkHex: Long,
+        paperLightInk: Color,
+        paperCharcoalInk: Color
+    ): ColorFilter? = when {
+        ext.themeMode == ThemeMode.PAPER_CHARCOAL -> ColorFilter.tint(paperCharcoalInk)
+        ext.isPaperTheme -> ColorFilter.tint(paperLightInk)
+        useDeepInkTints -> ColorFilter.tint(Color(lightInkHex))
+        else -> null
+    }
+
+    val multiColorPaperFilter = remember(ext.themeMode) {
+        when {
+            ext.themeMode == ThemeMode.PAPER_CHARCOAL -> {
+                val sat = ColorMatrix().apply { setToSaturation(0.55f) }
+                val warm = ColorMatrix(
+                    floatArrayOf(
+                        1.04f, 0f, 0f, 0f, 12f,
+                        0f, 1.00f, 0f, 0f, 8f,
+                        0f, 0f, 0.90f, 0f, 2f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                sat.timesAssign(warm)
+                ColorFilter.colorMatrix(sat)
+            }
+            ext.isPaperTheme -> {
+                // Transforms bright digital cyan/blue accents in multi-color vectors (Downloads, Trash)
+                // into matte lithographic charcoal-ochre & warm slate-indigo print inks.
+                val sat = ColorMatrix().apply { setToSaturation(0.46f) }
+                val archival = ColorMatrix(
+                    floatArrayOf(
+                        0.88f, 0.06f, 0f, 0f, -6f,
+                        0.03f, 0.84f, 0f, 0f, -8f,
+                        0f, 0.04f, 0.74f, 0f, -14f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                sat.timesAssign(archival)
+                ColorFilter.colorMatrix(sat)
+            }
+            else -> null
+        }
+    }
 
     val appsSubtitle = remember(uiState.appsLoaded, uiState.apps, binary) {
         if (uiState.appsLoaded) {
@@ -181,7 +225,9 @@ fun HomeScreen(
         analysisSubtitle,
         binary,
         iconSize,
+        ext.themeMode,
         useDeepInkTints,
+        multiColorPaperFilter,
         showPrimaryCard,
         labelDownloads,
         labelImages,
@@ -207,6 +253,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_downloads),
                             contentDescription = null,
+                            colorFilter = multiColorPaperFilter,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -224,7 +271,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_images),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFF7E129D),
+                            colorFilter = categoryColorFilter(
+                                0xFF7E129D,
+                                TodFilesColors.PaperInkImages,
+                                TodFilesColors.PaperCharcoalInkImages
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -242,7 +293,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_audio),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFF006B5E),
+                            colorFilter = categoryColorFilter(
+                                0xFF006B5E,
+                                TodFilesColors.PaperInkAudio,
+                                TodFilesColors.PaperCharcoalInkAudio
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -260,7 +315,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_videos),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFFB91C1C),
+                            colorFilter = categoryColorFilter(
+                                0xFFB91C1C,
+                                TodFilesColors.PaperInkVideos,
+                                TodFilesColors.PaperCharcoalInkVideos
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -278,7 +337,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_documents),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFF1557B0),
+                            colorFilter = categoryColorFilter(
+                                0xFF1557B0,
+                                TodFilesColors.PaperInkDocuments,
+                                TodFilesColors.PaperCharcoalInkDocuments
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -296,7 +359,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_apps),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFF2B6E00),
+                            colorFilter = categoryColorFilter(
+                                0xFF2B6E00,
+                                TodFilesColors.PaperInkApps,
+                                TodFilesColors.PaperCharcoalInkApps
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -314,7 +381,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_new_files),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFF9A4B00),
+                            colorFilter = categoryColorFilter(
+                                0xFF9A4B00,
+                                TodFilesColors.PaperInkNewFiles,
+                                TodFilesColors.PaperCharcoalInkNewFiles
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -332,7 +403,11 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_archives),
                             contentDescription = null,
-                            colorFilter = categoryColorFilter(0xFFB34400),
+                            colorFilter = categoryColorFilter(
+                                0xFFB34400,
+                                TodFilesColors.PaperInkArchives,
+                                TodFilesColors.PaperCharcoalInkArchives
+                            ),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -350,6 +425,7 @@ fun HomeScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_home_trash),
                             contentDescription = null,
+                            colorFilter = multiColorPaperFilter,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(iconSize)
                         )
@@ -369,6 +445,7 @@ fun HomeScreen(
                             Image(
                                 painter = painterResource(id = R.drawable.ic_home_analyze),
                                 contentDescription = null,
+                                colorFilter = multiColorPaperFilter,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.size(iconSize * 0.88f)
                             )
@@ -379,7 +456,20 @@ fun HomeScreen(
         }
     }
 
-    val pinnedHomeTiles = remember(userPrefs.homePinnedPaths, iconSize, useDeepInkTints, labelFavorites, selectionOnly) {
+    val pinnedBookmarkTint = when {
+        ext.isPaperTheme -> MaterialTheme.colorScheme.primary
+        useDeepInkTints -> Color(0xFF1557B0)
+        else -> TodFilesColors.ElectricBlue
+    }
+
+    val pinnedHomeTiles = remember(
+        userPrefs.homePinnedPaths,
+        iconSize,
+        ext.themeMode,
+        pinnedBookmarkTint,
+        labelFavorites,
+        selectionOnly
+    ) {
         if (selectionOnly) emptyList() else userPrefs.homePinnedPaths.mapIndexed { idx, pinnedPath ->
             val displayName = File(pinnedPath).name.ifBlank { pinnedPath }
             HomeTileItem(
@@ -392,7 +482,7 @@ fun HomeScreen(
                     Icon(
                         imageVector = Icons.Filled.Bookmark,
                         contentDescription = null,
-                        tint = if (useDeepInkTints) androidx.compose.ui.graphics.Color(0xFF1557B0) else TodFilesColors.ElectricBlue,
+                        tint = pinnedBookmarkTint,
                         modifier = Modifier.size(iconSize * 0.78f)
                     )
                 }
@@ -400,7 +490,6 @@ fun HomeScreen(
         }
     }
 
-    // Preserve all customization keys (volumes + analysis + 9 categories) in HomeCustomizationDialog
     val availableTileLabels = remember(
         uiState.volumes,
         labelDownloads,
@@ -441,7 +530,6 @@ fun HomeScreen(
         val remaining = baseCategoryTiles.filter { it.key !in userPrefs.homeTileOrder }
         val visible = (ordered + remaining).filter { it.key !in userPrefs.homeHiddenTileKeys }
         if (selectionOnly) {
-            // Only public file navigation: no apps, private trash or analysis.
             visible.filterNot { it.key == "cat_apps" || it.key == "cat_trash" || it.key == "cat_analysis" }
         } else {
             visible + pinnedHomeTiles
@@ -454,7 +542,6 @@ fun HomeScreen(
             .background(MaterialTheme.colorScheme.background)
             .paperSurface()
     ) {
-        // Reference Top Bar: ≡ | TodFiles | 🔍 | ⋮
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -525,7 +612,6 @@ fun HomeScreen(
                                 Text(
                                     stringResource(
                                         if (ext.isAmoledDark && !ext.isPaperTheme) R.string.theme_light
-                                        else if (ext.isPaperTheme) R.string.theme_amoled
                                         else R.string.theme_amoled
                                     )
                                 )
@@ -555,7 +641,6 @@ fun HomeScreen(
             }
         }
 
-        // Adaptive Storage Hero + 3-column (or 4/5 on tablets, or user manual 2..5) rounded card grid
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)

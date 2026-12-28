@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesMotion
+import com.example.ui.theme.paperDebossedInset
+import com.example.ui.theme.paperMatteIconLayer
 
 /**
  * HyperOS-inspired silky spring press scale modifier for tactile fluidity.
@@ -55,11 +57,15 @@ fun Modifier.hyperOsPressScale(
 }
 
 /**
- * Resolves a vivid, high-contrast glyph color when drawn on light or warm paper surfaces,
- * while preserving the original luminous AMOLED neon token untouched on dark themes.
+ * Resolves a readable glyph color on light or physical paper surfaces,
+ * while preserving luminous AMOLED neon tokens untouched on Classic Dark.
  */
-fun resolveReadableGlyphColor(raw: Color, isDarkSurface: Boolean): Color {
-    if (isDarkSurface) return raw
+fun resolveReadableGlyphColor(
+    raw: Color,
+    isDarkSurface: Boolean,
+    isPaperTheme: Boolean = false
+): Color {
+    if (isDarkSurface && !isPaperTheme) return raw
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(
         android.graphics.Color.argb(
@@ -70,6 +76,22 @@ fun resolveReadableGlyphColor(raw: Color, isDarkSurface: Boolean): Color {
         ),
         hsv
     )
+    if (isPaperTheme) {
+        if (isDarkSurface) {
+            // Matte warm screen-print pigment on Paper Charcoal
+            hsv[1] = hsv[1].coerceIn(0.28f, 0.52f)
+            hsv[2] = hsv[2].coerceIn(0.68f, 0.84f)
+        } else {
+            // Matte archival mineral/lithographic ink on light Paper stock
+            if (hsv[1] < 0.15f) {
+                hsv[2] = hsv[2].coerceAtMost(0.30f)
+            } else {
+                hsv[1] = hsv[1].coerceIn(0.45f, 0.66f)
+                hsv[2] = hsv[2].coerceIn(0.30f, 0.48f)
+            }
+        }
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
     if (hsv[1] < 0.15f) {
         hsv[2] = hsv[2].coerceAtMost(0.32f)
     } else {
@@ -80,8 +102,9 @@ fun resolveReadableGlyphColor(raw: Color, isDarkSurface: Boolean): Color {
 }
 
 /**
- * HyperOS continuous squircle icon badge with vivid saturated diagonal gradient
- * tint and crisp hairline rim — zero blur, razor-sharp on AMOLED, Light, and Paper themes.
+ * HyperOS continuous squircle icon badge:
+ * - On Classic Light / AMOLED: vivid gradient squircle with crisp hairline rim.
+ * - On Paper themes (non-solidFill): stamped debossed paper well + matte absorbed ink.
  */
 @Composable
 fun HyperOsSquircleBadge(
@@ -94,38 +117,43 @@ fun HyperOsSquircleBadge(
     solidFill: Boolean = false
 ) {
     val ext = com.example.ui.theme.LocalTodFilesColors.current
-    val glyphColor = resolveReadableGlyphColor(color, ext.isAmoledDark)
-    val shape = RoundedCornerShape(size * 0.30f)
-    val brush = when {
-        solidFill -> Brush.linearGradient(
-            colors = listOf(glyphColor, glyphColor.copy(alpha = 0.84f))
-        )
-        ext.isPaperTheme && !ext.isAmoledDark -> Brush.linearGradient(
-            colors = listOf(
-                Color(0xFFFFFCF6).copy(alpha = 0.82f),
-                Color(0xFFFBF5E8).copy(alpha = 0.72f)
+    val glyphColor = resolveReadableGlyphColor(color, ext.isAmoledDark, ext.isPaperTheme)
+    val cornerRadius = size * 0.30f
+    val shape = RoundedCornerShape(cornerRadius)
+
+    if (ext.isPaperTheme && !solidFill) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(size)
+                .paperDebossedInset(cornerRadius, "badge_${icon.name}_${color.value}")
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = glyphColor,
+                modifier = Modifier
+                    .size(size * iconFraction)
+                    .paperMatteIconLayer(ext.themeMode)
             )
-        )
-        else -> Brush.linearGradient(
-            colors = listOf(glyphColor.copy(alpha = 0.20f), glyphColor.copy(alpha = 0.10f))
-        )
+        }
+        return
     }
-    val borderColor = when {
-        solidFill -> Color.White.copy(alpha = 0.22f)
-        ext.isPaperTheme && !ext.isAmoledDark -> glyphColor.copy(alpha = 0.44f)
-        else -> glyphColor.copy(alpha = 0.30f)
+
+    val brush = if (solidFill) {
+        Brush.linearGradient(colors = listOf(glyphColor, glyphColor.copy(alpha = 0.84f)))
+    } else {
+        Brush.linearGradient(colors = listOf(glyphColor.copy(alpha = 0.20f), glyphColor.copy(alpha = 0.10f)))
     }
+    val borderColor = if (solidFill) Color.White.copy(alpha = 0.22f) else glyphColor.copy(alpha = 0.30f)
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
             .clip(shape)
             .background(brush)
-            .border(
-                width = 1.dp,
-                color = borderColor,
-                shape = shape
-            )
+            .border(width = 1.dp, color = borderColor, shape = shape)
     ) {
         Icon(
             imageVector = icon,
@@ -203,7 +231,6 @@ fun extractVibrantAccent(bitmap: Bitmap?, fallback: Color = TodFilesColors.Encor
                 android.graphics.Color.colorToHSV(pixel, hsv)
                 val sat = hsv[1]
                 val value = hsv[2]
-                // Favor bright, vivid hues that pop beautifully on pure AMOLED black
                 if (value > 0.30f && sat > 0.25f) {
                     val score = sat * 0.7f + value * 0.3f
                     if (score > bestScore) {

@@ -58,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -2723,7 +2724,7 @@ fun SettingsScreen(
                     val statusColor = when {
                         status == null -> ext.mutedText
                         !status.isPersisted || !status.isProviderAvailable -> MaterialTheme.colorScheme.error
-                        status.canWrite -> TodFilesColors.SuccessGreen
+                        status.canWrite -> if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SuccessGreen
                         else -> TodFilesColors.FolderAmber
                     }
                     Row(
@@ -2883,7 +2884,7 @@ fun SettingsScreen(
                     Icon(
                         imageVector = Icons.Filled.Shield,
                         contentDescription = null,
-                        tint = TodFilesColors.SuccessGreen,
+                        tint = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SuccessGreen,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(12.dp))
@@ -2978,7 +2979,10 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showThemeDialog = false }) {
-                    Text(stringResource(R.string.action_close))
+                    Text(
+                        stringResource(R.string.action_close),
+                        color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+                    )
                 }
             }
         )
@@ -2987,7 +2991,10 @@ fun SettingsScreen(
     pendingRevokeSafUri?.let { uriToRevoke ->
         AlertDialog(
             onDismissRequest = { pendingRevokeSafUri = null },
+            modifier = if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "saf_revoke_dialog") else Modifier,
             shape = TodFilesRadius.OneUiCard,
+            containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 0.dp,
             title = { Text(stringResource(R.string.settings_saf_revoke_title)) },
             text = { Text(stringResource(R.string.settings_saf_revoke_body)) },
             confirmButton = {
@@ -3179,7 +3186,11 @@ fun SettingsScreen(
                                     onExternalAccessModeChange(mode)
                                     onNotify(context.getString(R.string.settings_external_access_updated, label))
                                     showExternalAccessDialog = false
-                                }
+                                },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                                    unselectedColor = ext.mutedText
+                                )
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f).padding(top = 2.dp)) {
@@ -3201,7 +3212,10 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showExternalAccessDialog = false }) {
-                    Text(stringResource(R.string.action_close))
+                    Text(
+                        stringResource(R.string.action_close),
+                        color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+                    )
                 }
             }
         )
@@ -3302,9 +3316,13 @@ private fun <T> SingleChoiceSettingsDialog(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val ext = LocalTodFilesColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = if (ext.isPaperTheme) Modifier.paperCardSurface(26.dp, "single_choice_${title.hashCode()}") else Modifier,
         shape = TodFilesRadius.OneUiCard,
+        containerColor = if (ext.isPaperTheme) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Column {
@@ -3318,7 +3336,11 @@ private fun <T> SingleChoiceSettingsDialog(
                     ) {
                         RadioButton(
                             selected = value == selected,
-                            onClick = { onSelect(value) }
+                            onClick = { onSelect(value) },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                                unselectedColor = ext.mutedText
+                            )
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -3328,7 +3350,10 @@ private fun <T> SingleChoiceSettingsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_close))
+                Text(
+                    stringResource(R.string.action_close),
+                    color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+                )
             }
         }
     )
@@ -3348,20 +3373,27 @@ private fun ThemeSwatchOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Spacer(Modifier.width(6.dp))
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal,
+                unselectedColor = ext.mutedText
+            )
+        )
+        Spacer(Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(18.dp)
                 .clip(CircleShape)
                 .background(bgColor)
                 .border(1.dp, ext.border, CircleShape)
         )
+        Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .padding(start = 2.dp)
                 .size(12.dp)
                 .clip(CircleShape)
                 .background(accentColor)
@@ -3369,7 +3401,7 @@ private fun ThemeSwatchOptionRow(
         Spacer(Modifier.width(10.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)

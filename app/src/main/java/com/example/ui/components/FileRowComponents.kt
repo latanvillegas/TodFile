@@ -496,7 +496,9 @@ fun FileListRow(
             Icon(
                 imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
                 contentDescription = stringResource(if (isSelected) R.string.cd_selected else R.string.cd_not_selected),
-                tint = if (isSelected) TodFilesColors.SettingsTeal else ext.mutedText,
+                tint = if (isSelected) {
+                    if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
+                } else ext.mutedText,
                 modifier = Modifier.size(22.dp)
             )
         }
@@ -542,11 +544,18 @@ fun FileGridTile(
             .fillMaxWidth()
             .then(if (minHeight > 0.dp) Modifier.heightIn(min = minHeight) else Modifier)
             .hyperOsPressScale(interaction)
-            .clip(shape)
-            .border(1.dp, borderColor, shape)
-            .background(
-                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.surface
+            .then(
+                if (ext.isPaperTheme && !isSelected) {
+                    Modifier.paperCardSurface(20.dp, "grid_${item.path}")
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .border(if (isSelected) 1.5.dp else 1.dp, borderColor, shape)
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                }
             )
             .combinedClickable(
                 interactionSource = interaction,
@@ -639,11 +648,18 @@ fun FileGalleryCard(
             .fillMaxWidth()
             .then(if (minHeight > 0.dp) Modifier.heightIn(min = minHeight) else Modifier)
             .hyperOsPressScale(interaction)
-            .clip(shape)
-            .border(1.dp, borderColor, shape)
-            .background(
-                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.surface
+            .then(
+                if (ext.isPaperTheme && !isSelected) {
+                    Modifier.paperCardSurface(18.dp, "gal_${item.path}")
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .border(if (isSelected) 1.5.dp else 1.dp, borderColor, shape)
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surface
+                        )
+                }
             )
             .combinedClickable(
                 interactionSource = interaction,
@@ -1135,13 +1151,14 @@ fun PropertiesDialog(
         },
         dismissButton = if (onToggleBookmark != null) {
             {
+                val ext = LocalTodFilesColors.current
                 TextButton(onClick = onToggleBookmark) {
                     Text(
                         stringResource(
                             if (isBookmarked) R.string.action_remove_bookmark
                             else R.string.action_add_bookmark
                         ),
-                        color = TodFilesColors.SettingsTeal
+                        color = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
                     )
                 }
             }

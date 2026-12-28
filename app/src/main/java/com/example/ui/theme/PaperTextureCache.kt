@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import android.util.LruCache
 import androidx.compose.foundation.background
@@ -11,13 +13,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -32,10 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
@@ -51,7 +58,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.random.Random
 
 private data class PaperSpec(
     val material: PaperGrain.Material,
@@ -121,7 +127,6 @@ object PaperTextureCache {
     internal suspend fun bitmapFor(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
         val spec = paperSpec(mode) ?: return null
         return withContext(Dispatchers.Default) {
-            // A single producer prevents duplicate work and bounds temporary arrays.
             generation.withLock {
                 val (key, startEpoch) = synchronized(guard) {
                     Key(mode, surface, resolveSide(surface, lowRam)) to epoch
@@ -130,8 +135,13 @@ object PaperTextureCache {
                 val context = coroutineContext
                 val base = if (surface == PaperSurfaceKind.CARD) spec.card else spec.sheet
                 try {
-                    val pixels = PaperGrain.render(spec.material, key.side, base.toArgb(), surface.variant,
-                        surface == PaperSurfaceKind.CARD) { context.ensureActive() }
+                    val pixels = PaperGrain.render(
+                        spec.material,
+                        key.side,
+                        base.toArgb(),
+                        surface.variant,
+                        surface == PaperSurfaceKind.CARD
+                    ) { context.ensureActive() }
                     context.ensureActive()
                     val bitmap = Bitmap.createBitmap(pixels, key.side, key.side, Bitmap.Config.ARGB_8888)
                     context.ensureActive()
@@ -139,7 +149,7 @@ object PaperTextureCache {
                     bitmap
                 } catch (_: OutOfMemoryError) {
                     clear()
-                    null // readable solid theme fallback
+                    null
                 }
             }
         }
@@ -148,7 +158,6 @@ object PaperTextureCache {
 
 @Composable
 private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bitmap? {
-    // Keyed state + synchronous cache peek avoids stale textures and 1-frame solid flashes.
     val state = remember(mode, surface) { mutableStateOf(PaperTextureCache.peek(mode, surface)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(mode, surface, lifecycle) {
@@ -160,7 +169,6 @@ private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bit
                 }
                 awaitCancellation()
             } finally {
-                // Release UI bitmap reference when stopped so onTrimMemory can reclaim RAM in background.
                 state.value = null
             }
         }
@@ -168,39 +176,86 @@ private fun rememberPaperBitmap(mode: ThemeMode, surface: PaperSurfaceKind): Bit
     return state.value
 }
 
-private fun Modifier.paperGrain(bitmap: Bitmap?, offsetKey: Int, bookBinding: Boolean = false): Modifier =
-    if (bitmap == null && !bookBinding) this else drawWithCache {
-        val paint = bitmap?.let {
-            // PaperGrain is periodic on a seamless torus; keep uniform physical DPI across tablet viewports and cards.
-            val scale = (density * 0.68f).coerceIn(0.75f, 1.45f)
-            val fx = (offsetKey and 0xffff) % it.width
-            val fy = ((offsetKey ushr 16) and 0xffff) % it.height
-            val matrix = Matrix().apply {
-                setScale(scale, scale)
-                postTranslate(-fx * scale, -fy * scale)
-            }
-            Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                shader = BitmapShader(it, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply { setLocalMatrix(matrix) }
-            }
+/**
+ * Maps synthesized paper grain at exact 1:1 native device pixels (zero bilinear upscaling blur),
+ * with optional editorial spine crease and natural sheet-edge patina.
+ */
+private fun Modifier.paperGrain(
+    bitmap: Bitmap?,
+    offsetKey: Int,
+    bookBinding: Boolean = false,
+    sheetPatina: Color? = null
+): Modifier = if (bitmap == null && !bookBinding && sheetPatina == null) this else drawWithCache {
+    val paint = bitmap?.let {
+        val fx = ((offsetKey and 0x7fff) % it.width).toFloat()
+        val fy = (((offsetKey ushr 15) and 0x7fff) % it.height).toFloat()
+        val matrix = Matrix().apply {
+            // Exact 1:1 texel-to-pixel mapping preserves 100% crispness of fibers, pores & laid wires.
+            setTranslate(-fx, -fy)
         }
-        val foldWidth = 22.dp.toPx().coerceAtMost(size.width / 8f)
-        val binding = if (bookBinding && foldWidth > 0f) Brush.horizontalGradient(
-            listOf(Color(0xFF75654D).copy(alpha = .12f), Color.White.copy(alpha = .07f), Color.Transparent),
-            endX = foldWidth
-        ) else null
-        onDrawBehind {
-            paint?.let { p -> drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, p) } }
-            // Binding is placed once per sheet, never baked into the repeating texture.
-            binding?.let { drawRect(it, size = Size(foldWidth, size.height)) }
+        Paint().apply {
+            isAntiAlias = false
+            isFilterBitmap = false
+            shader = BitmapShader(it, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
+                setLocalMatrix(matrix)
+            }
         }
     }
+    val foldWidth = 24.dp.toPx().coerceAtMost(size.width / 8f)
+    val binding = if (bookBinding && foldWidth > 0f) Brush.horizontalGradient(
+        listOf(
+            Color(0xFF6B5B44).copy(alpha = 0.14f),
+            Color.White.copy(alpha = 0.06f),
+            Color.Transparent
+        ),
+        endX = foldWidth
+    ) else null
+
+    val topGlow = if (sheetPatina != null && size.width > 0f && size.height > 0f) {
+        Brush.radialGradient(
+            colors = listOf(Color.White.copy(alpha = 0.055f), Color.Transparent),
+            center = Offset(size.width * 0.22f, size.height * 0.08f),
+            radius = maxOf(size.width, size.height) * 0.72f
+        )
+    } else null
+
+    val bottomVignette = if (sheetPatina != null && size.height > 0f) {
+        Brush.verticalGradient(
+            colors = listOf(Color.Transparent, sheetPatina),
+            startY = size.height * 0.58f,
+            endY = size.height
+        )
+    } else null
+
+    onDrawBehind {
+        paint?.let { p ->
+            drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, p) }
+        }
+        topGlow?.let { drawRect(it) }
+        bottomVignette?.let { drawRect(it) }
+        binding?.let { drawRect(it, size = Size(foldWidth, size.height)) }
+    }
+}
 
 @Composable
 fun Modifier.paperSheetBackground(themeMode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier {
     if (!themeMode.isPaperTheme) return this
+    val spec = remember(themeMode) { paperSpec(themeMode) }
     val bitmap = rememberPaperBitmap(themeMode, PaperSurfaceKind.SHEET)
-    val layer = remember(bitmap, themeMode) {
-        Modifier.paperGrain(bitmap, 0, themeMode == ThemeMode.PAPER_BOOK)
+    val patina = remember(themeMode, spec) {
+        when (themeMode) {
+            ThemeMode.PAPER_SEPIA, ThemeMode.PAPER_KRAFT -> spec?.ink?.copy(alpha = 0.075f)
+            ThemeMode.PAPER_CHARCOAL -> Color.Black.copy(alpha = 0.18f)
+            else -> spec?.ink?.copy(alpha = 0.045f)
+        }
+    }
+    val layer = remember(bitmap, themeMode, patina) {
+        Modifier.paperGrain(
+            bitmap = bitmap,
+            offsetKey = 0,
+            bookBinding = themeMode == ThemeMode.PAPER_BOOK,
+            sheetPatina = patina
+        )
     }
     return then(layer)
 }
@@ -210,22 +265,44 @@ fun Modifier.paperSheetBackground(themeMode: ThemeMode = LocalTodFilesColors.cur
 fun Modifier.paperSurface(themeMode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier =
     paperSheetBackground(themeMode)
 
-/** Native soft contact shadow, independent grain and a directional cut edge. */
+/**
+ * Authentic 300gsm die-cut cardstock tile: warm tinted contact shadow (never grey plastic shadow),
+ * crisp 1:1 independent fiber grain, warm guillotine-cut top highlight, and dense bottom cut edge.
+ */
 @Composable
 fun Modifier.paperCardSurface(cornerRadius: Dp, stableKey: String): Modifier {
     val mode = LocalTodFilesColors.current.themeMode
     val spec = remember(mode) { paperSpec(mode) } ?: return this
     val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.CARD)
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val edge = remember(mode) {
-        Brush.verticalGradient(listOf(
-            Color.White.copy(alpha = if (mode.isDarkPalette) .15f else .72f),
-            spec.edge.copy(alpha = .65f),
-            if (mode.isDarkPalette) Color(0xFF0A0A09) else spec.edge
-        ))
+    val edge = remember(mode, spec) {
+        if (mode.isDarkPalette) {
+            Brush.verticalGradient(
+                listOf(
+                    spec.accent.copy(alpha = 0.34f),
+                    spec.edge.copy(alpha = 0.72f),
+                    Color(0xFF090807)
+                )
+            )
+        } else {
+            val topBevel = lerp(spec.card, Color(0xFFFFFDF8), 0.42f)
+            val midCut = spec.edge.copy(alpha = 0.80f)
+            val bottomCut = lerp(spec.edge, spec.ink, 0.24f)
+            Brush.verticalGradient(listOf(topBevel, midCut, bottomCut))
+        }
     }
-    val surface = remember(mode, shape, bitmap, stableKey, edge) {
-        Modifier.shadow(2.dp, shape, clip = true)
+    val shadowTint = remember(mode, spec) {
+        if (mode.isDarkPalette) Color.Black else lerp(spec.ink, spec.edge, 0.25f)
+    }
+    val surface = remember(mode, shape, bitmap, stableKey, edge, shadowTint) {
+        Modifier
+            .shadow(
+                elevation = 2.5.dp,
+                shape = shape,
+                clip = true,
+                ambientColor = shadowTint.copy(alpha = if (mode.isDarkPalette) 0.85f else 0.52f),
+                spotColor = shadowTint.copy(alpha = if (mode.isDarkPalette) 0.92f else 0.70f)
+            )
             .background(spec.card)
             .paperGrain(bitmap, stableKey.hashCode() * 0x45d9f3b)
             .border(1.dp, edge, shape)
@@ -233,58 +310,174 @@ fun Modifier.paperCardSurface(cornerRadius: Dp, stableKey: String): Modifier {
     return then(surface)
 }
 
-/** Keep full icon opacity and contrast across all paper themes without alpha washout. */
-fun Modifier.paperMatteIconLayer(mode: ThemeMode): Modifier = this
-
+/**
+ * Letterpress debossed paper inset (sello prensado en bajo relieve):
+ * replaces bright digital white icon boxes with a recessed stamp of the same cardstock,
+ * carrying continuous paper fibers, a soft top-inner recess shadow, and a warm bottom lip.
+ */
 @Composable
-fun PaperThemeSwatchOptionRow(mode: ThemeMode, label: String, selected: Boolean, onSelect: () -> Unit) {
-    val spec = remember(mode) { requireNotNull(paperSpec(mode)) }
-    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.SWATCH)
-    val shape = remember(mode) {
-        // Cached deterministic torn edge, non-repeating; adaptive width and font height.
-        GenericShape { size, _ ->
-            val random = Random(mode.name.hashCode())
-            val count = (size.width / 12f).toInt().coerceIn(8, 64)
-            val depth = (size.height * .055f).coerceAtMost(5f)
-            moveTo(0f, depth)
-            for (i in 1..count) lineTo(size.width * i / count, random.nextFloat() * depth)
-            lineTo(size.width, size.height - depth)
-            for (i in count - 1 downTo 0) lineTo(size.width * i / count, size.height - random.nextFloat() * depth)
-            close()
+fun Modifier.paperDebossedInset(cornerRadius: Dp, stableKey: String): Modifier {
+    val mode = LocalTodFilesColors.current.themeMode
+    val spec = remember(mode) { paperSpec(mode) } ?: return this
+    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.CARD)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val recessedFill = remember(mode, spec) {
+        if (mode.isDarkPalette) {
+            lerp(spec.card, spec.sheet, 0.58f)
+        } else {
+            lerp(spec.card, spec.sheet, 0.46f)
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-            .heightIn(min = 52.dp)
-            .shadow(2.dp, shape, clip = true)
-            .background(spec.sheet)
-            .paperGrain(bitmap, 0x31271421, mode == ThemeMode.PAPER_BOOK)
-            .border(if (selected) 2.dp else 1.dp, if (selected) spec.accent else spec.edge, shape)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(
-            selectedColor = spec.ink, unselectedColor = spec.muted))
-        Text(label, color = spec.ink, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(16.dp)
-                    .clip(CircleShape)
-                    .background(spec.card)
-                    .border(1.dp, spec.edge, CircleShape)
+    val recessedRim = remember(mode, spec) {
+        if (mode.isDarkPalette) {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF080706),
+                    spec.edge.copy(alpha = 0.52f),
+                    spec.accent.copy(alpha = 0.24f)
+                )
             )
-            Box(
-                modifier = Modifier
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .background(spec.accent)
+        } else {
+            val topShadowRim = lerp(spec.edge, spec.ink, 0.26f)
+            val sideRim = spec.edge.copy(alpha = 0.58f)
+            val bottomHighlightLip = lerp(spec.card, Color(0xFFFFFDF8), 0.48f)
+            Brush.verticalGradient(listOf(topShadowRim, sideRim, bottomHighlightLip))
+        }
+    }
+    val innerShadowColor = remember(mode, spec) {
+        if (mode.isDarkPalette) Color.Black.copy(alpha = 0.42f) else spec.ink.copy(alpha = 0.10f)
+    }
+    val insetMod = remember(mode, shape, bitmap, stableKey, recessedFill, recessedRim, innerShadowColor) {
+        Modifier
+            .clip(shape)
+            .background(recessedFill)
+            .paperGrain(bitmap, (stableKey.hashCode() xor 0x27d4eb2d) * 0x165667b1)
+            .drawWithCache {
+                val shadowDepth = 5.dp.toPx().coerceAtMost(size.height * 0.25f)
+                val innerTopShadow = Brush.verticalGradient(
+                    colors = listOf(innerShadowColor, Color.Transparent),
+                    startY = 0f,
+                    endY = shadowDepth
+                )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(innerTopShadow, size = Size(size.width, shadowDepth))
+                }
+            }
+            .border(1.dp, recessedRim, shape)
+    }
+    return then(insetMod)
+}
+
+/**
+ * Simulates matte lithographic/archival ink absorbed into physical paper grain:
+ * renders the icon into a hardware offscreen layer and blends ~17% of the real paper fibers
+ * strictly inside the opaque icon strokes via SRC_ATOP (zero bleed outside the icon silhouette).
+ */
+@Composable
+fun Modifier.paperMatteIconLayer(mode: ThemeMode = LocalTodFilesColors.current.themeMode): Modifier {
+    if (!mode.isPaperTheme) return this
+    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.CARD) ?: return this
+    val grainAlpha = if (mode.isDarkPalette) 30 else 44
+    val layerAlpha = if (mode.isDarkPalette) 0.95f else 0.93f
+    return this
+        .graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+            alpha = layerAlpha
+        }
+        .drawWithCache {
+            val shaderPaint = Paint().apply {
+                isAntiAlias = false
+                isFilterBitmap = false
+                alpha = grainAlpha
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            }
+            onDrawWithContent {
+                drawContent()
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, shaderPaint)
+                }
+            }
+        }
+}
+
+@Composable
+fun PaperThemeSwatchOptionRow(
+    mode: ThemeMode,
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit
+) {
+    val spec = remember(mode) { requireNotNull(paperSpec(mode)) }
+    val bitmap = rememberPaperBitmap(mode, PaperSurfaceKind.SWATCH)
+    val shape = remember { RoundedCornerShape(10.dp) }
+    val borderBrush = remember(mode, spec, selected) {
+        if (selected) {
+            Brush.verticalGradient(listOf(spec.accent, spec.accent))
+        } else if (mode.isDarkPalette) {
+            Brush.verticalGradient(listOf(spec.accent.copy(alpha = 0.36f), spec.edge))
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    lerp(spec.sheet, Color(0xFFFFFDF8), 0.34f),
+                    lerp(spec.edge, spec.ink, 0.18f)
+                )
             )
         }
+    }
+    val shadowTint = remember(mode, spec) {
+        if (mode.isDarkPalette) Color.Black else spec.ink
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.5.dp)
+            .heightIn(min = 50.dp)
+            .shadow(
+                elevation = 1.5.dp,
+                shape = shape,
+                clip = true,
+                ambientColor = shadowTint.copy(alpha = 0.38f),
+                spotColor = shadowTint.copy(alpha = 0.52f)
+            )
+            .background(spec.sheet)
+            .paperGrain(bitmap, 0x31271421, bookBinding = mode == ThemeMode.PAPER_BOOK)
+            .border(if (selected) 2.dp else 1.dp, borderBrush, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = if (mode.isDarkPalette) spec.accent else spec.ink,
+                unselectedColor = spec.muted
+            )
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(spec.card)
+                .border(1.dp, spec.edge, CircleShape)
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(spec.accent)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            color = spec.ink,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

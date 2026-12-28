@@ -15,7 +15,7 @@ public class PaperGrainTest {
             int[] first = PaperGrain.render(material, 128, base, 0, false, () -> {});
             assertArrayEquals(first, PaperGrain.render(material, 128, base, 0, false, () -> {}));
             assertFalse(Arrays.equals(first, PaperGrain.render(material, 128, base, 1, true, () -> {})));
-            assertTrue(Arrays.stream(first).distinct().count() > 8);
+            assertTrue(Arrays.stream(first).distinct().count() > 32);
             assertTrue(hashes.add(Arrays.hashCode(first)));
         }
     }
@@ -27,7 +27,7 @@ public class PaperGrainTest {
             int[] pixels = PaperGrain.render(material, side, base, 0, false, () -> {});
             assertEquals(side * side, pixels.length);
             double edge = 0, interior = 0;
-            int limit = material == PaperGrain.Material.CHARCOAL ? 10 : 20;
+            int limit = material.maxDelta;
             for (int y = 0; y < side; y++) {
                 for (int x = 0; x < side; x++) {
                     int p = pixels[y * side + x];
