@@ -16,6 +16,28 @@ import java.nio.ByteOrder
  * and fail-closed split APK selection.
  */
 class PackageManagementTest {
+    @Test
+    fun undiscoveredMetadataNeverMakesPackageInstallable() {
+        val row = PackageInspectionSummary(
+            sourcePath = "/storage/file.apk",
+            displayName = "file.apk",
+            format = PackageFormat.UNKNOWN,
+            fileSizeBytes = 100,
+            isCompatibleWithDevice = false,
+            inspectionPending = true
+        )
+        assertTrue(row.inspectionPending)
+        assertFalse(row.canInstallDirectly)
+        assertFalse(row.canInstallViaSplitSession)
+        assertTrue(row.badges.isEmpty())
+    }
+
+    @Test
+    fun measuredZeroCacheIsDifferentFromMissingPermission() {
+        assertFalse(AppStorageUsage(codeBytes = 100).isDetailedAvailable)
+        assertTrue(AppStorageUsage(codeBytes = 100, statsAvailable = true).isDetailedAvailable)
+    }
+
 
     @Test
     fun uniqueApkSizeDeduplicatesDuplicateAndBlankPaths() {

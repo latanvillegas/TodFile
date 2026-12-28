@@ -739,6 +739,7 @@ private fun ScreenRouter(
             onBack = { viewModel.handleBack() },
             onRefresh = { viewModel.loadApps(force = true) },
             onLoadPackageFiles = { force -> viewModel.loadPackageFiles(force) },
+            onCancelPackageFiles = { viewModel.cancelPackageFilesScan() },
             onInspectInstalledApp = { viewModel.inspectInstalledApp(it) },
             onInspectPackageFile = { viewModel.inspectPackageFile(it) },
             onLaunch = { viewModel.launchApp(it) },

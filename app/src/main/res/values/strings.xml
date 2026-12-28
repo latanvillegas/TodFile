@@ -1045,4 +1045,18 @@
     <string name="settings_external_mode_saf">Android SAF sidebar + Picker</string>
     <string name="settings_external_mode_saf_desc">Also exposes Main storage and Downloads inside Android\'s native system file picker sidebar.</string>
     <string name="settings_external_access_updated">External app access: %1$s</string>
+    <string name="pkg_scan_progress">Inspecting packages: %1$d/%2$d</string>
+    <string name="pkg_scan_pending">Inspection pending</string>
+    <string name="pkg_scan_failed">Package scan could not finish</string>
+    <string name="apps_cache_known">Measured cache: %1$s (%2$d/%3$d apps)</string>
+    <string name="apps_cache_access_explanation">Enable optional usage access to read each app’s cache size.</string>
+    <string name="apps_cache_usage_access">Usage access</string>
+    <string name="apps_cache_clear_external">Clear external caches</string>
+    <string name="apps_cache_clear_explanation">Android 11+: requires all-files access. Android confirms external-cache cleanup; use App info for individual internal caches.</string>
+    <string name="apps_cache_row">Cache: %1$s</string>
+    <string name="apps_cache_unknown">Unavailable</string>
+    <string name="apps_cache_system_completed">System cleanup completed. Measuring again.</string>
+    <string name="apps_cache_system_cancelled">Cleanup canceled.</string>
+    <string name="apps_cache_system_failed">System did not confirm cleanup.</string>
+    <string name="apps_cache_action_unavailable">System action unavailable on this device.</string>
 </resources>

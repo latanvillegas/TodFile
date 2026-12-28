@@ -723,9 +723,8 @@ class FileOperationsRepository(private val context: Context) {
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(0)
         }
-        val statsManager = context.getSystemService(android.app.usage.StorageStatsManager::class.java)
-        val userHandle = android.os.Process.myUserHandle()
         packages.mapNotNull { info ->
+            coroutineContext.ensureActive()
             val appInfo = info.applicationInfo ?: return@mapNotNull null
             val splits = appInfo.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
             val apkSize = PackageSizeCalculator.calculateUniqueApkBytes(
@@ -745,18 +744,7 @@ class FileOperationsRepository(private val context: Context) {
                 obbDir.exists() && obbDir.isDirectory &&
                     (obbDir.listFiles()?.any { it.isFile && it.name.endsWith(".obb", ignoreCase = true) } == true)
             }.getOrDefault(false)
-            val usage = if (statsManager != null) {
-                runCatching {
-                    val s = statsManager.queryStatsForPackage(appInfo.storageUuid, info.packageName, userHandle)
-                    AppStorageUsage(
-                        codeBytes = apkSize,
-                        dataBytes = s.dataBytes.coerceAtLeast(0L),
-                        cacheBytes = s.cacheBytes.coerceAtLeast(0L)
-                    )
-                }.getOrDefault(AppStorageUsage(codeBytes = apkSize))
-            } else {
-                AppStorageUsage(codeBytes = apkSize)
-            }
+            val usage = AppStorageUsage(codeBytes = apkSize)
             val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(info.packageName)
             val rawEntry = AppEntry(
                 packageName = info.packageName,

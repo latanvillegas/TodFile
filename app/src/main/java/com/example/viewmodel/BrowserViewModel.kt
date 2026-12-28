@@ -214,6 +214,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var packageFilesJob: Job? = null
+    private var packageScanGeneration = 0
     private var analysisJob: Job? = null
     private var activeOpJob: Job? = null
     // Serialize compression through cancellation/cleanup, including rapid restarts.
@@ -309,6 +311,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 returnScreenBeforeViewer = prev
             }
         }
+        if (prev is AppScreen.Apps && screen !is AppScreen.Apps) cancelPackageFilesScan()
         if (prev is AppScreen.Analysis && screen !is AppScreen.Analysis) {
             cancelAnalysis()
         }
@@ -507,16 +510,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadPackageFiles(force: Boolean = false) {
-        if (_uiState.value.packageFilesLoaded && !force) return
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(packageFilesLoading = true)
-            val list = packageInspector.discoverPackageFiles()
-            _uiState.value = _uiState.value.copy(
-                packageFiles = list,
-                packageFilesLoaded = true,
-                packageFilesLoading = false
-            )
+        if (packageFilesJob?.isActive == true || (_uiState.value.packageFilesLoaded && !force)) return
+        val generation = ++packageScanGeneration
+        _uiState.update { it.copy(packageFilesLoading = true, packageFilesLoaded = false) }
+        packageFilesJob = viewModelScope.launch {
+            try {
+                val list = packageInspector.discoverPackageFiles { partial ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (generation == packageScanGeneration) _uiState.update { it.copy(packageFiles = partial) }
+                    }
+                }
+                if (generation == packageScanGeneration) {
+                    _uiState.update { it.copy(packageFiles = list, packageFilesLoaded = true) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                showToast(getApplication<Application>().getString(R.string.pkg_scan_failed))
+            } finally {
+                if (generation == packageScanGeneration) _uiState.update { it.copy(packageFilesLoading = false) }
+            }
         }
+    }
+
+    fun cancelPackageFilesScan() {
+        if (packageFilesJob?.isActive != true) return
+        packageScanGeneration++
+        packageFilesJob?.cancel()
+        packageFilesJob = null
+        _uiState.update { it.copy(packageFilesLoading = false) }
     }
 
     fun inspectPackageFile(path: String) {

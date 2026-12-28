@@ -1,6 +1,19 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.os.storage.StorageManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.data.AppCacheStats
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -181,6 +194,7 @@ import com.example.ui.theme.paperSurface
 import com.example.ui.theme.themePreviewSwatches
 import com.example.viewmodel.BrowserUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -1238,6 +1252,7 @@ fun AppsScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onLoadPackageFiles: (Boolean) -> Unit,
+    onCancelPackageFiles: () -> Unit,
     onInspectInstalledApp: (AppEntry) -> Unit,
     onInspectPackageFile: (String) -> Unit,
     onLaunch: (AppEntry) -> Unit,
@@ -1253,9 +1268,65 @@ fun AppsScreen(
     var query by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tabIndex) {
-        if (tabIndex == 3 && !uiState.packageFilesLoaded && !uiState.packageFilesLoading) {
-            onLoadPackageFiles(false)
+    val isPackageTab = tabIndex == 3
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(isPackageTab, owner) {
+        if (isPackageTab) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                onLoadPackageFiles(false)
+                try {
+                    awaitCancellation()
+                } finally {
+                    onCancelPackageFiles()
+                }
+            }
+        }
+    }
+    val cacheReader = remember(context) { AppCacheStats(context.applicationContext) }
+    val cacheSizes = remember { mutableStateMapOf<String, Long>() }
+    var hasUsageAccess by remember { mutableStateOf(false) }
+    var cacheReading by remember { mutableStateOf(false) }
+    var cacheRefresh by remember { mutableIntStateOf(0) }
+    var cacheActionMessage by remember { mutableStateOf<Int?>(null) }
+    val accessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        cacheRefresh++
+    }
+    val cleanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        cacheActionMessage = if (result.resultCode == Activity.RESULT_OK) {
+            R.string.apps_cache_system_completed
+        } else if (result.resultCode == Activity.RESULT_CANCELED) {
+            R.string.apps_cache_system_cancelled
+        } else R.string.apps_cache_system_failed
+        cacheRefresh++
+    }
+    // Query current values only while the installed-apps screen is resumed.
+    // Returning from Settings or cleanup starts a fresh measurement without background polling.
+    LaunchedEffect(tabIndex == 3, uiState.apps, cacheRefresh, owner) {
+        if (tabIndex == 3) {
+            cacheSizes.clear()
+            cacheReading = false
+            return@LaunchedEffect
+        }
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            cacheSizes.clear()
+            hasUsageAccess = cacheReader.hasUsageAccess()
+            if (hasUsageAccess) {
+                cacheReading = true
+                try {
+                    for (app in uiState.apps) {
+                        currentCoroutineContext().ensureActive()
+                        if (!cacheReader.hasUsageAccess()) {
+                            hasUsageAccess = false
+                            cacheSizes.clear()
+                            break
+                        }
+                        cacheReader.cacheBytes(app.packageName)?.let { cacheSizes[app.packageName] = it }
+                    }
+                } finally {
+                    cacheReading = false
+                }
+            }
         }
     }
 
@@ -1294,7 +1365,7 @@ fun AppsScreen(
                     Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search))
                 }
                 IconButton(onClick = {
-                    if (tabIndex == 3) onLoadPackageFiles(true) else onRefresh()
+                    if (tabIndex == 3) onLoadPackageFiles(true) else { cacheRefresh++; onRefresh() }
                 }) {
                     Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.action_refresh))
                 }
@@ -1325,6 +1396,62 @@ fun AppsScreen(
                 )
             }
         }
+        if (tabIndex != 3) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                if (hasUsageAccess) {
+                    Text(
+                        stringResource(
+                            R.string.apps_cache_known,
+                            FileTypeClassifier.formatBytes(cacheSizes.values.sum(), useBinaryUnits),
+                            cacheSizes.size, uiState.apps.size
+                        ),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (cacheReading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    Text(stringResource(R.string.apps_cache_access_explanation), style = MaterialTheme.typography.bodySmall)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            try {
+                                accessLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                cacheActionMessage = R.string.apps_cache_action_unavailable
+                            } catch (_: SecurityException) {
+                                cacheActionMessage = R.string.apps_cache_action_unavailable
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(R.string.apps_cache_usage_access)) }
+                    TextButton(
+                        enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager(),
+                        onClick = {
+                            try {
+                                // Android owns the confirmation and clears only the cache it supports.
+                                cleanLauncher.launch(Intent(StorageManager.ACTION_CLEAR_APP_CACHE))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                cacheActionMessage = R.string.apps_cache_action_unavailable
+                            } catch (_: SecurityException) {
+                                cacheActionMessage = R.string.apps_cache_action_unavailable
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(R.string.apps_cache_clear_external)) }
+                }
+                Text(stringResource(R.string.apps_cache_clear_explanation), style = MaterialTheme.typography.labelSmall)
+                cacheActionMessage?.let { Text(stringResource(it), style = MaterialTheme.typography.labelSmall) }
+            }
+        } else if (uiState.packageFilesLoading && uiState.packageFiles.isNotEmpty()) {
+            val completed = uiState.packageFiles.count { !it.inspectionPending }
+            LinearProgressIndicator(
+                progress = { completed.toFloat() / uiState.packageFiles.size.coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(stringResource(R.string.pkg_scan_progress, completed, uiState.packageFiles.size),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.labelSmall)
+        }
         if (showSearch) {
             OutlinedTextField(
                 value = query,
@@ -1339,7 +1466,7 @@ fun AppsScreen(
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                tabIndex == 3 && uiState.packageFilesLoading -> {
+                tabIndex == 3 && uiState.packageFilesLoading && filteredPackages.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 tabIndex == 3 && filteredPackages.isEmpty() -> {
@@ -1370,6 +1497,8 @@ fun AppsScreen(
                         items(filtered, key = { it.packageName }) { app ->
                             AppListRow(
                                 app = app,
+                                cacheBytes = cacheSizes[app.packageName],
+                                showCache = hasUsageAccess,
                                 useBinaryUnits = useBinaryUnits,
                                 onInspect = { onInspectInstalledApp(app) },
                                 onLaunch = { onLaunch(app) },
@@ -1440,7 +1569,9 @@ private fun PackageFileRow(
                     modifier = Modifier.weight(1f, fill = false)
                 )
             }
-            if (pkg.badges.isNotEmpty()) {
+            if (pkg.inspectionPending) {
+                Text(stringResource(R.string.pkg_scan_pending), style = MaterialTheme.typography.labelSmall)
+            } else if (pkg.badges.isNotEmpty()) {
                 Spacer(Modifier.height(3.dp))
                 PackageBadgeRow(badges = pkg.badges, maxVisible = 2)
             }
@@ -1475,6 +1606,8 @@ private fun PackageFileRow(
 @Composable
 private fun AppListRow(
     app: AppEntry,
+    cacheBytes: Long?,
+    showCache: Boolean,
     useBinaryUnits: Boolean,
     onInspect: () -> Unit,
     onLaunch: () -> Unit,
@@ -1541,6 +1674,15 @@ private fun AppListRow(
                 color = ext.mutedText,
                 maxLines = 1
             )
+            if (showCache) {
+                Text(
+                    stringResource(R.string.apps_cache_row, cacheBytes?.let {
+                        FileTypeClassifier.formatBytes(it, useBinaryUnits)
+                    } ?: stringResource(R.string.apps_cache_unknown)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.mutedText
+                )
+            }
             Text(
                 text = app.packageName,
                 style = MaterialTheme.typography.bodySmall,

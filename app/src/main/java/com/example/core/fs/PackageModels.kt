@@ -122,9 +122,10 @@ data class DevicePackageProfile(
 data class AppStorageUsage(
     val codeBytes: Long = 0L,
     val dataBytes: Long = 0L,
-    val cacheBytes: Long = 0L
+    val cacheBytes: Long = 0L,
+    val statsAvailable: Boolean = false
 ) {
-    val isDetailedAvailable: Boolean get() = dataBytes > 0L || cacheBytes > 0L
+    val isDetailedAvailable: Boolean get() = statsAvailable || dataBytes > 0L || cacheBytes > 0L
 }
 
 data class PackageComparisonResult(
@@ -166,7 +167,8 @@ data class PackageInspectionSummary(
     val errorDetail: String? = null,
     val badges: List<PackageBadge> = emptyList(),
     val canInstallDirectly: Boolean = false,
-    val canInstallViaSplitSession: Boolean = false
+    val canInstallViaSplitSession: Boolean = false,
+    val inspectionPending: Boolean = false
 )
 
 data class SplitSelectionResult(

@@ -29,6 +29,7 @@ import com.example.core.fs.PackageSplitInfo
 import com.example.core.fs.SafePathGuard
 import com.example.core.fs.SplitCompatibilitySelector
 import com.example.core.fs.SplitKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -89,7 +90,8 @@ class PackageInspectorRepository(private val context: Context) {
             AppStorageUsage(
                 codeBytes = uniqueApkBytes.coerceAtLeast(0L),
                 dataBytes = stats.dataBytes.coerceAtLeast(0L),
-                cacheBytes = stats.cacheBytes.coerceAtLeast(0L)
+                cacheBytes = stats.cacheBytes.coerceAtLeast(0L),
+                statsAvailable = true
             )
         }.getOrDefault(AppStorageUsage(codeBytes = uniqueApkBytes))
     }
@@ -167,7 +169,7 @@ class PackageInspectorRepository(private val context: Context) {
     /**
      * Inspects any local package file (.apk, .apks, .xapk, .apkm, .aab) safely off main thread.
      */
-    suspend fun inspectPackageFile(path: String): PackageInspectionSummary = withContext(Dispatchers.IO) {
+    suspend fun inspectPackageFile(path: String, includeStorageStats: Boolean = true): PackageInspectionSummary = withContext(Dispatchers.IO) {
         val file = File(path)
         if (!file.exists() || !file.isFile) {
             return@withContext PackageInspectionSummary(
@@ -240,10 +242,10 @@ class PackageInspectorRepository(private val context: Context) {
 
                 when (format) {
                     PackageFormat.APK, PackageFormat.APK_BASE, PackageFormat.SPLIT_MODULE -> {
-                        inspectStandaloneApk(file, format, fileSize, entriesList, rootManifest)
+                        inspectStandaloneApk(file, format, fileSize, entriesList, rootManifest, includeStorageStats)
                     }
                     PackageFormat.APKS, PackageFormat.XAPK, PackageFormat.APKM_ZIP -> {
-                        inspectSplitContainer(file, zip, format, fileSize, entriesList)
+                        inspectSplitContainer(file, zip, format, fileSize, entriesList, includeStorageStats)
                     }
                     PackageFormat.AAB -> {
                         val jsonNote = readInformationalJsonNote(zip, entriesList)
@@ -278,6 +280,7 @@ class PackageInspectorRepository(private val context: Context) {
         }
 
         val summary = zipResult.getOrElse { err ->
+            if (err is CancellationException) throw err
             PackageInspectionSummary(
                 sourcePath = path,
                 displayName = file.name,
@@ -294,7 +297,10 @@ class PackageInspectorRepository(private val context: Context) {
      * Discovers local package files (.apk, .apks, .xapk, .apkm, .aab) via MediaStore.Files
      * without broad recursive filesystem stalling.
      */
-    suspend fun discoverPackageFiles(maxResults: Int = 250): List<PackageInspectionSummary> = withContext(Dispatchers.IO) {
+    suspend fun discoverPackageFiles(
+        maxResults: Int = 250,
+        onProgress: suspend (List<PackageInspectionSummary>) -> Unit = {}
+    ): List<PackageInspectionSummary> = withContext(Dispatchers.IO) {
         val foundPaths = LinkedHashSet<String>()
         val uri = MediaStore.Files.getContentUri("external")
         val projection = arrayOf(
@@ -305,8 +311,9 @@ class PackageInspectorRepository(private val context: Context) {
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
+            "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR " +
             "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?"
-        val args = arrayOf("%.apk", "%.apks", "%.xapk", "%.apkm", "%.aab")
+        val args = arrayOf("%.apk", "%.apks", "%.xapk", "%.apkm", "%.aab", "%.apk+")
         val sortOrder = "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
 
         runCatching {
@@ -317,7 +324,7 @@ class PackageInspectorRepository(private val context: Context) {
                     val rawPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                     if (!rawPath.isNullOrBlank() && !SafePathGuard.isRestrictedAndroidPath(rawPath)) {
                         val f = File(rawPath)
-                        if (f.exists() && f.isFile && FileTypeClassifier.isPackageFile(f.name)) {
+                        if (f.exists() && f.isFile && !SafePathGuard.isSymlink(f) && FileTypeClassifier.isPackageFile(f.name)) {
                             foundPaths.add(f.absolutePath)
                         }
                     }
@@ -325,19 +332,23 @@ class PackageInspectorRepository(private val context: Context) {
             }
         }
 
+        coroutineContext.ensureActive()
+
         // Scan Download and its subdirectories (e.g. Telegram, Backups, Received, browser folders)
         // so freshly downloaded .apk/.xapk/.apks/.apkm/.aab packages appear before MediaStore indexes them.
         val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         var scannedCount = 0
+        val scanContext = coroutineContext
         fun scanPkgDir(dir: File, depth: Int) {
             if (depth > 3 || scannedCount >= 1500 || foundPaths.size >= maxResults) return
             if (!dir.exists() || !dir.isDirectory || SafePathGuard.isSymlink(dir)) return
             if (SafePathGuard.isRestrictedAndroidPath(dir.path)) return
             val children = dir.listFiles() ?: return
             for (f in children) {
+                scanContext.ensureActive()
                 if (scannedCount >= 1500 || foundPaths.size >= maxResults) break
-                if (f.name.startsWith(".")) continue
                 scannedCount++
+                if (f.name.startsWith(".") || SafePathGuard.isSymlink(f)) continue
                 if (f.isFile && FileTypeClassifier.isPackageFile(f.name)) {
                     foundPaths.add(f.absolutePath)
                 } else if (f.isDirectory) {
@@ -347,9 +358,29 @@ class PackageInspectorRepository(private val context: Context) {
         }
         scanPkgDir(downloadsRoot, 0)
 
-        foundPaths.sortedByDescending { File(it).lastModified() }
+        val rows = foundPaths.sortedByDescending { File(it).lastModified() }
             .take(maxResults)
-            .map { path -> inspectPackageFile(path) }
+            .map { path ->
+                val file = File(path)
+                PackageInspectionSummary(
+                    sourcePath = path,
+                    displayName = file.name,
+                    format = PackageFormat.UNKNOWN,
+                    fileSizeBytes = file.length().coerceAtLeast(0L),
+                    isCompatibleWithDevice = false,
+                    inspectionPending = true
+                )
+            }.toMutableList()
+        // First render filenames immediately; publish completed inspections in small batches.
+        onProgress(rows.toList())
+        for (index in rows.indices) {
+            coroutineContext.ensureActive()
+            rows[index] = inspectPackageFile(rows[index].sourcePath, includeStorageStats = false)
+            if (index == 0 || (index + 1) % 8 == 0 || index == rows.lastIndex) {
+                onProgress(rows.toList())
+            }
+        }
+        rows.toList()
     }
 
     /**
@@ -363,7 +394,8 @@ class PackageInspectorRepository(private val context: Context) {
         format: PackageFormat,
         fileSize: Long,
         entriesList: List<String>,
-        rootManifest: com.example.core.fs.ParsedManifestSummary?
+        rootManifest: com.example.core.fs.ParsedManifestSummary?,
+        includeStorageStats: Boolean
     ): PackageInspectionSummary {
         val pm = context.packageManager
         val archiveInfo = getArchivePackageInfo(pm, file.absolutePath, includeSignatures = true)
@@ -400,7 +432,7 @@ class PackageInspectorRepository(private val context: Context) {
                 sourceDir = ia.sourceDir,
                 splitSourceDirs = ia.splitSourceDirs?.toList()
             ) { p -> File(p).takeIf { it.exists() }?.length() ?: 0L }
-            queryAppStorageUsage(ia, unique)
+            if (includeStorageStats) queryAppStorageUsage(ia, unique) else AppStorageUsage(codeBytes = unique)
         }
 
         val device = currentDeviceProfile()
@@ -444,12 +476,13 @@ class PackageInspectorRepository(private val context: Context) {
         )
     }
 
-    private fun inspectSplitContainer(
+    private suspend fun inspectSplitContainer(
         file: File,
         zip: ZipFile,
         format: PackageFormat,
         fileSize: Long,
-        entriesList: List<String>
+        entriesList: List<String>,
+        includeStorageStats: Boolean
     ): PackageInspectionSummary {
         val pm = context.packageManager
         val apkEntries = entriesList.filter { it.lowercase(Locale.ROOT).endsWith(".apk") }
@@ -463,6 +496,7 @@ class PackageInspectorRepository(private val context: Context) {
             val inspectDir = File(context.cacheDir, "pkg_inspect/${System.nanoTime()}").apply { mkdirs() }
             try {
                 for (entryName in apkEntries) {
+                    coroutineContext.ensureActive()
                     val zipEntry = zip.getEntry(entryName) ?: continue
                     if (zipEntry.isDirectory) continue
                     val fileName = entryName.replace('\\', '/').substringAfterLast('/')
@@ -556,7 +590,7 @@ class PackageInspectorRepository(private val context: Context) {
                         sourceDir = ia.sourceDir,
                         splitSourceDirs = ia.splitSourceDirs?.toList()
                     ) { p -> File(p).takeIf { it.exists() }?.length() ?: 0L }
-                    queryAppStorageUsage(ia, unique)
+                    if (includeStorageStats) queryAppStorageUsage(ia, unique) else AppStorageUsage(codeBytes = unique)
                 }
 
                 val selection = SplitCompatibilitySelector.selectCompatibleSet(
@@ -606,6 +640,7 @@ class PackageInspectorRepository(private val context: Context) {
                 inspectDir.deleteRecursively()
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             return PackageInspectionSummary(
                 sourcePath = file.absolutePath,
                 displayName = file.name,
@@ -635,7 +670,7 @@ class PackageInspectorRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun copyZipEntryToFile(zip: ZipFile, entryName: String, dest: File, maxBytes: Long): Boolean =
+    private suspend fun copyZipEntryToFile(zip: ZipFile, entryName: String, dest: File, maxBytes: Long): Boolean =
         runCatching {
             val entry = zip.getEntry(entryName) ?: return false
             val buf = ByteArray(32 * 1024)
@@ -644,6 +679,7 @@ class PackageInspectorRepository(private val context: Context) {
                 FileOutputStream(dest).use { out ->
                     var n: Int
                     while (input.read(buf).also { n = it } != -1) {
+                        coroutineContext.ensureActive()
                         total += n
                         if (total > maxBytes) {
                             dest.delete()
@@ -654,7 +690,10 @@ class PackageInspectorRepository(private val context: Context) {
                 }
             }
             total > 0L
-        }.getOrDefault(false)
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            false
+        }
 
     private fun readBoundedZipBytes(zip: ZipFile, entryName: String, maxBytes: Int): ByteArray? =
         runCatching {

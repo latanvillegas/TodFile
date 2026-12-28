@@ -1045,4 +1045,18 @@
     <string name="settings_external_mode_saf">Panel lateral de Android (SAF) + Selector</string>
     <string name="settings_external_mode_saf_desc">Expone también Almacenamiento principal y Descargas dentro del panel lateral nativo del selector de Android.</string>
     <string name="settings_external_access_updated">Acceso externo: %1$s</string>
+    <string name="pkg_scan_progress">Inspeccionando paquetes: %1$d/%2$d</string>
+    <string name="pkg_scan_pending">Inspección pendiente</string>
+    <string name="pkg_scan_failed">No se pudo completar la inspección de paquetes</string>
+    <string name="apps_cache_known">Caché medida: %1$s (%2$d/%3$d apps)</string>
+    <string name="apps_cache_access_explanation">Activa el acceso de uso opcional para consultar el tamaño de caché de cada aplicación.</string>
+    <string name="apps_cache_usage_access">Acceso de uso</string>
+    <string name="apps_cache_clear_external">Limpiar cachés externas</string>
+    <string name="apps_cache_clear_explanation">Android 11+: requiere acceso a todos los archivos. Android confirma la limpieza de caché externa; usa Información de la aplicación para cachés internas individuales.</string>
+    <string name="apps_cache_row">Caché: %1$s</string>
+    <string name="apps_cache_unknown">No disponible</string>
+    <string name="apps_cache_system_completed">Limpieza del sistema completada. Midiendo de nuevo.</string>
+    <string name="apps_cache_system_cancelled">Limpieza cancelada.</string>
+    <string name="apps_cache_system_failed">El sistema no confirmó la limpieza.</string>
+    <string name="apps_cache_action_unavailable">Acción del sistema no disponible en este dispositivo.</string>
 </resources>
