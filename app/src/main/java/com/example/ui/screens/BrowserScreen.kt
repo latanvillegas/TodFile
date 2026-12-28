@@ -386,7 +386,7 @@ fun BrowserScreen(
                             false
                         }
                     }
-                    (event.key == Key.Delete || event.key == Key.ForwardDelete) && selectionMode && !uiState.isSearchOpen -> {
+                    (event.key == Key.Delete || event.key == Key.Backspace) && selectionMode && !uiState.isSearchOpen -> {
                         val selectedList = uiState.selectedPaths.toList()
                         val decision = DeletePolicyResolver.resolve(
                             moveToTrashByDefault = userPrefs.moveToTrashByDefault,
