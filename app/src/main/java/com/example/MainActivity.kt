@@ -44,7 +44,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.fs.AppScreen
 import com.example.core.fs.FileKind
@@ -100,6 +104,7 @@ import com.example.ui.theme.TodFilesMotion
 import com.example.ui.theme.TodFilesRadius
 import com.example.ui.theme.TodFilesTheme
 import com.example.ui.theme.applyWindowStatusBarVisibility
+import com.example.ui.theme.shouldHideTopBars
 import com.example.viewmodel.BrowserViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -111,7 +116,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
     private val isInPipModeState = mutableStateOf(false)
     private var isColdLaunch = false
-    private var hideStatusBarActive = false
+    private var hideStatusBarActive: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,8 +135,22 @@ class MainActivity : ComponentActivity() {
             val snackbarHostState = remember { SnackbarHostState() }
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
-            val hideStatusBar = prefs.statusBarMode.shouldHideOn(uiState.screen)
-            hideStatusBarActive = hideStatusBar
+            // The active route owns the window, even while AnimatedContent retains the old player.
+            val fullscreen = rememberSaveable(uiState.screen) { mutableStateOf(false) }
+            val videoFullscreen = uiState.screen is AppScreen.VideoPlayer && fullscreen.value
+            val hideStatusBar = shouldHideTopBars(prefs.statusBarMode, uiState.screen, videoFullscreen)
+            SideEffect { hideStatusBarActive = hideStatusBar }
+
+            // Only the explicit video fullscreen toggle controls the bottom navigation bar.
+            // The theme applies the top-bar policy independently, including on player exit.
+            if (videoFullscreen) {
+                DisposableEffect(window) {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    val navigation = WindowInsetsCompat.Type.navigationBars()
+                    controller.hide(navigation)
+                    onDispose { controller.show(navigation) }
+                }
+            }
 
             val legacyPermLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
@@ -325,6 +344,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         isInPipMode = isInPipModeState.value,
+                                        videoFullscreen = videoFullscreen,
+                                        onToggleVideoFullscreen = { fullscreen.value = !fullscreen.value },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -487,13 +508,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (hideStatusBarActive == true) applyWindowStatusBarVisibility(window, window.decorView, true)
         viewModel.refreshPermissionAndHome()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyWindowStatusBarVisibility(window, window.decorView, hideStatusBarActive)
+            hideStatusBarActive?.let { applyWindowStatusBarVisibility(window, window.decorView, it) }
         }
     }
 
@@ -509,6 +531,9 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
+        if (!isInPictureInPictureMode && hideStatusBarActive == true) {
+            applyWindowStatusBarVisibility(window, window.decorView, true)
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -574,6 +599,8 @@ private fun ScreenRouter(
     onRequestPermission: () -> Unit,
     onAddSafTree: () -> Unit,
     isInPipMode: Boolean,
+    videoFullscreen: Boolean,
+    onToggleVideoFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (screen) {
@@ -843,6 +870,8 @@ private fun ScreenRouter(
             queuePaths = screen.queuePaths,
             initialIndex = screen.initialIndex,
             isInPipMode = isInPipMode,
+            isFullscreen = videoFullscreen,
+            onToggleFullscreen = onToggleVideoFullscreen,
             defaultAspectMode = prefs.videoDefaultFitMode,
             efficiencyMode = prefs.mediaEfficiencyMode,
             videoDspProfile = prefs.videoDspProfile,

@@ -127,9 +127,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -217,6 +214,8 @@ fun VideoPlayerScreen(
     queuePaths: List<String> = emptyList(),
     initialIndex: Int = 0,
     isInPipMode: Boolean = false,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     defaultAspectMode: VideoAspectMode = VideoAspectMode.FIT,
     efficiencyMode: MediaEfficiencyMode = MediaEfficiencyMode.ORIGINAL,
     videoDspProfile: AudioDspProfile = AudioDspProfile(enabled = false),
@@ -291,7 +290,6 @@ fun VideoPlayerScreen(
     var abStartMs by rememberSaveable(activePath) { mutableLongStateOf(-1L) }
     var abEndMs by rememberSaveable(activePath) { mutableLongStateOf(-1L) }
     var aspectModeName by rememberSaveable { mutableStateOf(defaultAspectMode.name) }
-    var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var controlsLocked by rememberSaveable { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var audioOnlyMode by rememberSaveable { mutableStateOf(false) }
@@ -660,24 +658,6 @@ fun VideoPlayerScreen(
         }
         onDispose {
             activity?.requestedOrientation = prev
-        }
-    }
-
-    // Immersive fullscreen bars.
-    DisposableEffect(isFullscreen, activity) {
-        val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        if (controller != null) {
-            if (isFullscreen) {
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -1487,7 +1467,7 @@ fun VideoPlayerScreen(
                             tint = if (aspectMode != VideoAspectMode.FIT) TodFilesColors.CategoryVideos else Color.White
                         )
                     }
-                    IconButton(onClick = { isFullscreen = !isFullscreen }) {
+                    IconButton(onClick = onToggleFullscreen) {
                         Icon(
                             imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                             contentDescription = stringResource(R.string.video_fullscreen),
