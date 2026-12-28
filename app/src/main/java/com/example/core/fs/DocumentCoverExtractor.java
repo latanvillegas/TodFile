@@ -85,11 +85,7 @@ public final class DocumentCoverExtractor {
     public static Set<String> supportedExtensions() { return SUPPORTED_DOC_EXTS; }
 
     public static String extensionOf(String name) {
-        if (name == null) return "";
-        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
-        String base = slash >= 0 ? name.substring(slash + 1) : name;
-        int idx = base.lastIndexOf('.');
-        return (idx > 0 && idx < base.length() - 1) ? base.substring(idx + 1).toLowerCase(Locale.ROOT) : "";
+        return BoundedZipIo.extensionLower(name);
     }
 
     public static boolean supportsDocumentCover(String fileName) {
@@ -408,18 +404,7 @@ public final class DocumentCoverExtractor {
     }
 
     private static boolean looksLikeRasterImage(byte[] b) {
-        if (b == null || b.length < 16) return false;
-        // JPEG: FF D8 FF
-        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return true;
-        // PNG: 89 50 4E 47
-        if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return true;
-        // GIF: GIF8
-        if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') return true;
-        // WebP: RIFF....WEBP
-        if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
-                b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return true;
-        // BMP: BM
-        return b[0] == 'B' && b[1] == 'M';
+        return ImageFormatSniffer.isRasterImageBytes(b);
     }
 
     private static String[] extractCoreTitleAndAuthor(ZipFile zip, String entryName) throws IOException {
@@ -921,87 +906,27 @@ public final class DocumentCoverExtractor {
     }
 
     public static String normalizeZipPath(String raw) {
-        if (raw == null || raw.isEmpty() || raw.indexOf('\u0000') >= 0) return "";
-        String[] parts = raw.replace('\\', '/').split("/");
-        ArrayDeque<String> stack = new ArrayDeque<>();
-        for (String p : parts) {
-            if (p.isEmpty() || ".".equals(p)) continue;
-            if ("..".equals(p)) {
-                if (stack.isEmpty()) return "";
-                stack.removeLast();
-            } else {
-                stack.addLast(p);
-            }
-        }
-        return String.join("/", stack);
+        return BoundedZipIo.normalizeInternalPath(raw);
     }
 
     private static String resolveRelative(String baseDirPrefix, String relHref) {
-        if (relHref == null) return "";
-        String clean = relHref;
-        int hash = clean.indexOf('#');
-        if (hash >= 0) clean = clean.substring(0, hash);
-        int q = clean.indexOf('?');
-        if (q >= 0) clean = clean.substring(0, q);
-        if (clean.isBlank()) return "";
-        String combined = clean.startsWith("/") ? clean.substring(1) : (baseDirPrefix + clean);
-        return normalizeZipPath(combined);
+        return BoundedZipIo.resolveRelativePath(baseDirPrefix, relHref, true);
     }
 
     private static ZipEntry findZipEntryCaseInsensitive(ZipFile zip, String path) {
-        String norm = normalizeZipPath(path);
-        if (norm.isEmpty()) return null;
-        ZipEntry direct = zip.getEntry(norm);
-        if (direct != null) return direct;
-        Enumeration<? extends ZipEntry> en = zip.entries();
-        int count = 0;
-        while (en.hasMoreElements() && count++ < MAX_ZIP_SCAN) {
-            ZipEntry e = en.nextElement();
-            if (!e.isDirectory() && normalizeZipPath(e.getName()).equalsIgnoreCase(norm)) {
-                return e;
-            }
-        }
-        return null;
+        return BoundedZipIo.findEntryCaseInsensitive(zip, path, MAX_ZIP_SCAN);
     }
 
     private static byte[] readEntryBytes(ZipFile zip, String path, int maxBytes) throws IOException {
-        ZipEntry entry = findZipEntryCaseInsensitive(zip, path);
-        if (entry == null || entry.isDirectory()) return null;
-        if (entry.getSize() > maxBytes) return null;
-        try (InputStream in = zip.getInputStream(entry)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int total = 0;
-            int r;
-            while ((r = in.read(buf)) > 0) {
-                total += r;
-                if (total > maxBytes) return null;
-                out.write(buf, 0, r);
-            }
-            return out.toByteArray();
-        }
+        return BoundedZipIo.readEntryBytes(zip, path, maxBytes, true);
     }
 
     private static String readEntryUtf8(ZipFile zip, String path, int maxBytes) throws IOException {
-        byte[] b = readEntryBytes(zip, path, maxBytes);
-        return b != null ? new String(b, StandardCharsets.UTF_8) : null;
+        return BoundedZipIo.readEntryText(zip, path, maxBytes, StandardCharsets.UTF_8, true);
     }
 
     private static String readEntryUtf8Prefix(ZipFile zip, String path, int maxPrefixBytes) throws IOException {
-        ZipEntry entry = findZipEntryCaseInsensitive(zip, path);
-        if (entry == null || entry.isDirectory()) return null;
-        try (InputStream in = zip.getInputStream(entry)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxPrefixBytes, 16384));
-            byte[] buf = new byte[4096];
-            int remaining = maxPrefixBytes;
-            while (remaining > 0) {
-                int r = in.read(buf, 0, Math.min(buf.length, remaining));
-                if (r <= 0) break;
-                out.write(buf, 0, r);
-                remaining -= r;
-            }
-            return out.toString(StandardCharsets.UTF_8);
-        }
+        return BoundedZipIo.readEntryPrefixUtf8(zip, path, maxPrefixBytes);
     }
 
     private static byte[] readFilePrefix(File file, int maxBytes) throws IOException {

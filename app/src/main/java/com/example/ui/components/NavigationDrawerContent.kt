@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
@@ -81,6 +82,7 @@ fun TodFilesDrawerSheet(
     modifier: Modifier = Modifier,
     onOpenBookmark: (String) -> Unit = onOpenFolder,
     onRemoveHistoryItem: (String) -> Unit = {},
+    onOpenVault: (() -> Unit)? = null,
     hideStatusBar: Boolean = false
 ) {
     val ext = LocalTodFilesColors.current
@@ -151,6 +153,7 @@ fun TodFilesDrawerSheet(
                     onNavigateHome = onNavigateHome,
                     onOpenVolume = onOpenVolume,
                     onOpenTrash = onOpenTrash,
+                    onOpenVault = onOpenVault,
                     onOpenDownloads = onOpenDownloads,
                     onToggleBookmark = onToggleBookmark
                 )
@@ -220,10 +223,12 @@ private fun FoldersDrawerTab(
     onNavigateHome: () -> Unit,
     onOpenVolume: (StorageVolumeInfo) -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenVault: (() -> Unit)?,
     onOpenDownloads: () -> Unit,
     onToggleBookmark: (String) -> Unit
 ) {
     val ext = LocalTodFilesColors.current
+    val accent = if (ext.isPaperTheme) MaterialTheme.colorScheme.primary else TodFilesColors.SettingsTeal
     var downloadsMenuExpanded by remember { mutableStateOf(false) }
     val downloadsPath = remember {
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
@@ -352,6 +357,41 @@ private fun FoldersDrawerTab(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = ext.border)
+        }
+
+        // Bóveda privada cifrada AES-256-GCM
+        if (onOpenVault != null) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clickable(onClick = onOpenVault)
+                        .padding(horizontal = 16.dp)
+                        .testTag("drawer_vault")
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = stringResource(R.string.vault_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (uiState.screen is AppScreen.Vault) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = ext.border)
+            }
         }
 
         // Descargas w/ overflow menu icon (matching Screenshot 2)

@@ -196,6 +196,16 @@ object ImageFormatSniffer {
     }
 
     /**
+     * Shared raster-header check for Java/Kotlin callers (e.g., [DocumentCoverExtractor]).
+     */
+    @JvmStatic
+    fun isRasterImageBytes(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.size < 16) return false
+        val fmt = sniffFormat(bytes, minOf(bytes.size, HEADER_SNIFF_BYTES))
+        return fmt != ImageFormat.UNKNOWN && fmt != ImageFormat.SVG
+    }
+
+    /**
      * Checks VP8X extended WebP header animation flag (bit 1 at offset 20).
      */
     fun isAnimatedWebP(header: ByteArray, length: Int = header.size): Boolean {

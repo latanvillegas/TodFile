@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -209,6 +210,8 @@ fun HomeScreen(
     val labelNew = stringResource(R.string.home_cat_new)
     val labelArchives = stringResource(R.string.home_cat_archives)
     val labelTrash = stringResource(R.string.home_cat_trash)
+    val labelVault = stringResource(R.string.vault_title_short)
+    val labelVaultSub = stringResource(R.string.vault_home_subtitle)
     val labelAnalysis = stringResource(R.string.cat_analysis)
     val labelFavorites = stringResource(R.string.picker_tab_favorites)
     val newSummary = uiState.categorySummaries[MediaCategory.NEW_FILES]
@@ -238,6 +241,8 @@ fun HomeScreen(
         labelNew,
         labelArchives,
         labelTrash,
+        labelVault,
+        labelVaultSub,
         labelAnalysis
     ) {
         buildList {
@@ -432,6 +437,29 @@ fun HomeScreen(
                     }
                 )
             )
+            add(
+                HomeTileItem(
+                    key = "cat_vault",
+                    title = labelVault,
+                    subtitle = labelVaultSub,
+                    tag = "cat_vault",
+                    onClick = { onNavigate(AppScreen.Vault) },
+                    iconContent = {
+                        val vaultTint = when {
+                            ext.themeMode == ThemeMode.PAPER_CHARCOAL -> TodFilesColors.PaperCharcoalInkAudio
+                            ext.isPaperTheme -> TodFilesColors.PaperInkAudio
+                            useDeepInkTints -> Color(0xFF006B5E)
+                            else -> TodFilesColors.SettingsTeal
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = vaultTint,
+                            modifier = Modifier.size(iconSize * 0.78f)
+                        )
+                    }
+                )
+            )
             // Keep Storage Analysis accessible in the grid if the user hides the primary storage hero card
             if (!showPrimaryCard) {
                 add(
@@ -501,7 +529,8 @@ fun HomeScreen(
         labelApps,
         labelNew,
         labelArchives,
-        labelTrash
+        labelTrash,
+        labelVault
     ) {
         buildList {
             uiState.volumes.forEach { add("vol_${it.path}" to it.label) }
@@ -515,6 +544,7 @@ fun HomeScreen(
             add("cat_new_files" to labelNew)
             add("cat_archives" to labelArchives)
             add("cat_trash" to labelTrash)
+            add("cat_vault" to labelVault)
         }
     }
 
@@ -530,7 +560,7 @@ fun HomeScreen(
         val remaining = baseCategoryTiles.filter { it.key !in userPrefs.homeTileOrder }
         val visible = (ordered + remaining).filter { it.key !in userPrefs.homeHiddenTileKeys }
         if (selectionOnly) {
-            visible.filterNot { it.key == "cat_apps" || it.key == "cat_trash" || it.key == "cat_analysis" }
+            visible.filterNot { it.key == "cat_apps" || it.key == "cat_trash" || it.key == "cat_vault" || it.key == "cat_analysis" }
         } else {
             visible + pinnedHomeTiles
         }

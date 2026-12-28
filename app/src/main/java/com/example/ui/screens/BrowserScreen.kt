@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
@@ -236,6 +237,7 @@ fun BrowserScreen(
     onAudioTagsSaved: (String) -> Unit = {},
     onSavePlaylists: (List<LocalPlaylist>) -> Unit = {},
     onPlayQueue: (List<String>, Int) -> Unit = { _, _ -> },
+    onMoveToVault: ((List<String>) -> Unit)? = null,
     onNotify: (String) -> Unit = {}
 ) {
     val ext = LocalTodFilesColors.current
@@ -353,6 +355,49 @@ fun BrowserScreen(
                         } else {
                             false
                         }
+                    }
+                    event.key == Key.C && event.isCtrlPressed && selectionMode && !uiState.isSearchOpen -> {
+                        onQueueClipboard(uiState.selectedPaths.toList(), ClipboardOp.COPY)
+                        true
+                    }
+                    event.key == Key.X && event.isCtrlPressed && selectionMode && !uiState.isSearchOpen -> {
+                        onQueueClipboard(uiState.selectedPaths.toList(), ClipboardOp.MOVE)
+                        true
+                    }
+                    event.key == Key.V && event.isCtrlPressed && uiState.clipboard != null && !uiState.isSearchOpen -> {
+                        onPaste()
+                        true
+                    }
+                    event.key == Key.F && event.isCtrlPressed -> {
+                        onSetSearchOpen(true)
+                        true
+                    }
+                    event.key == Key.N && event.isCtrlPressed && !uiState.isSearchOpen -> {
+                        showNewFolderDialog = true
+                        true
+                    }
+                    event.key == Key.F2 && uiState.selectedPaths.size == 1 && !uiState.isSearchOpen -> {
+                        val firstPath = uiState.selectedPaths.first()
+                        val target = items.firstOrNull { it.path == firstPath }
+                        if (target != null) {
+                            renameTarget = target
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    (event.key == Key.Delete || event.key == Key.ForwardDelete) && selectionMode && !uiState.isSearchOpen -> {
+                        val selectedList = uiState.selectedPaths.toList()
+                        val decision = DeletePolicyResolver.resolve(
+                            moveToTrashByDefault = userPrefs.moveToTrashByDefault,
+                            confirmTrashDelete = userPrefs.confirmTrashDelete
+                        )
+                        if (!decision.shouldPrompt) {
+                            onDelete(selectedList, decision.permanent)
+                        } else {
+                            deleteConfirmPaths = selectedList
+                        }
+                        true
                     }
                     else -> false
                 }
@@ -1165,6 +1210,14 @@ fun BrowserScreen(
                 }
                 ActionBarButton(Icons.Filled.FolderZip, stringResource(R.string.action_compress_short)) {
                     compressTargetPaths = selectedList
+                }
+                if (onMoveToVault != null && items.any { it.path in uiState.selectedPaths && !it.isDirectory }) {
+                    ActionBarButton(Icons.Filled.Lock, stringResource(R.string.vault_move_here)) {
+                        val fileOnlyPaths = items.filter { it.path in uiState.selectedPaths && !it.isDirectory }.map { it.path }
+                        if (fileOnlyPaths.isNotEmpty()) {
+                            onMoveToVault(fileOnlyPaths)
+                        }
+                    }
                 }
                 ActionBarButton(Icons.Filled.Share, stringResource(R.string.action_share)) {
                     onShare(selectedList)

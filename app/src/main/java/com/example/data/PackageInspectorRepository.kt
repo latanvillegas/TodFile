@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import com.example.core.fs.AppEntry
 import com.example.core.fs.AppStorageUsage
 import com.example.core.fs.AxmlLiteParser
+import com.example.core.fs.BoundedZipIo
 import com.example.core.fs.DevicePackageProfile
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.PackageBadgeResolver
@@ -698,18 +699,9 @@ class PackageInspectorRepository(private val context: Context) {
     private fun readBoundedZipBytes(zip: ZipFile, entryName: String, maxBytes: Int): ByteArray? =
         runCatching {
             val entry = zip.getEntry(entryName) ?: return null
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            zip.getInputStream(entry).use { input ->
-                var n: Int
-                while (input.read(buf).also { n = it } != -1) {
-                    total += n
-                    if (total > maxBytes) return null
-                    out.write(buf, 0, n)
-                }
-            }
-            if (total == 0) null else out.toByteArray()
+            if (entry.isDirectory || entry.size > maxBytes) return null
+            zip.getInputStream(entry).use { BoundedZipIo.readStreamBounded(it, maxBytes) }
+                ?.takeIf { it.isNotEmpty() }
         }.getOrNull()
 
     private fun readManifestFromApkFile(apkPath: String): com.example.core.fs.ParsedManifestSummary? =

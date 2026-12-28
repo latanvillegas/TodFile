@@ -103,16 +103,19 @@ import com.example.core.fs.SafePathGuard
 import com.example.core.fs.StatusBarMode
 import com.example.core.fs.StorageVolumeInfo
 import com.example.core.fs.ViewMode
+import com.example.data.AppLocaleController
 import com.example.data.AppPreferences
 import com.example.data.ExternalUriResolver
 import com.example.data.MediaCategoryRepository
 import com.example.data.StorageVolumesRepository
 import com.example.data.UserPrefs
 import com.example.service.TodFilesDocumentsProviderHelper
+import com.example.ui.components.ExplorerBreadcrumbStrip
 import com.example.ui.components.FileGridTile
 import com.example.ui.components.FileListRow
 import com.example.ui.components.PickerMode
 import com.example.ui.components.UniversalPickerDialog
+import com.example.ui.components.buildFilePathBreadcrumbs
 import com.example.ui.screens.HomeScreen
 import com.example.viewmodel.BrowserUiState
 import com.example.ui.theme.todFilesWindowInsets
@@ -158,6 +161,10 @@ class ExternalPickerActivity : ComponentActivity() {
     private val hasPermState = mutableStateOf(false)
     private var completedWithResult = false
     private var hideStatusBarActive = false
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(AppLocaleController.wrapBaseContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -891,43 +898,42 @@ private fun ExternalFileExplorerPickerScreen(
                 }
             }
 
-            // Volume & Up-Folder bar when browsing Folders
+            // Volume & Breadcrumb bar when browsing Folders
             if (activeTab == ExternalPickerTab.FOLDERS) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                ) {
-                    val curFile = File(currentFolder)
-                    val parent = curFile.parentFile
-                    val canGoUp = parent != null && volumes.any { SafePathGuard.isWithinBase(File(it.path), parent) }
-                    if (canGoUp) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { currentFolder = parent!!.absolutePath },
-                            leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("..") }
-                        )
+                val curFile = File(currentFolder)
+                val parent = curFile.parentFile
+                val canGoUp = parent != null && volumes.any { SafePathGuard.isWithinBase(File(it.path), parent) }
+                if (volumes.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                    ) {
+                        volumes.forEach { vol ->
+                            val inVol = SafePathGuard.isWithinBase(File(vol.path), curFile)
+                            FilterChip(
+                                selected = inVol,
+                                onClick = { currentFolder = vol.path },
+                                label = { Text(vol.label) }
+                            )
+                        }
                     }
-                    volumes.forEach { vol ->
-                        val inVol = SafePathGuard.isWithinBase(File(vol.path), curFile)
-                        FilterChip(
-                            selected = inVol,
-                            onClick = { currentFolder = vol.path },
-                            label = { Text(vol.label) }
-                        )
-                    }
-                    Text(
-                        text = currentFolder,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
+                val crumbs = remember(currentFolder) { buildFilePathBreadcrumbs(currentFolder) }
+                ExplorerBreadcrumbStrip(
+                    crumbs = crumbs,
+                    onSelectCrumb = { _, item ->
+                        val target = File(item.key)
+                        if (volumes.any { SafePathGuard.isWithinBase(File(it.path), target) }) {
+                            currentFolder = target.absolutePath
+                        }
+                    },
+                    canNavigateUp = canGoUp,
+                    onNavigateUp = { if (canGoUp) currentFolder = parent!!.absolutePath }
+                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = ext.border)

@@ -133,41 +133,14 @@ object EpubParser {
         return normalizeInternalPath(combined)
     }
 
-    private fun normalizeInternalPath(raw: String): String {
-        val parts = raw.replace('\\', '/').split('/')
-        val out = ArrayDeque<String>()
-        for (p in parts) {
-            when (p) {
-                "", "." -> continue
-                ".." -> {
-                    if (out.isEmpty()) return ""
-                    out.removeLast()
-                }
-                else -> out.addLast(p)
-            }
-        }
-        return out.joinToString("/")
-    }
+    private fun normalizeInternalPath(raw: String): String =
+        BoundedZipIo.normalizeInternalPath(raw)
 
-    private fun readEntryUtf8Bounded(zip: ZipFile, path: String, maxBytes: Int): String? {
-        val entry = zip.getEntry(path) ?: return null
-        if (entry.isDirectory || entry.size > maxBytes) return null
-        return zip.getInputStream(entry).use { readBounded(it, maxBytes) }?.toString(Charsets.UTF_8)
-    }
+    private fun readEntryUtf8Bounded(zip: ZipFile, path: String, maxBytes: Int): String? =
+        BoundedZipIo.readEntryText(zip, path, maxBytes, Charsets.UTF_8, caseInsensitiveFallback = false)
 
-    private fun readBounded(stream: InputStream, maxBytes: Int): ByteArray? {
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val r = stream.read(buf)
-            if (r <= 0) break
-            total += r
-            if (total > maxBytes) return null
-            out.write(buf, 0, r)
-        }
-        return out.toByteArray()
-    }
+    private fun readBounded(stream: InputStream, maxBytes: Int): ByteArray? =
+        BoundedZipIo.readStreamBounded(stream, maxBytes)
 
     private fun extractOpfPath(containerXml: String): String? = runCatching {
         val parser = newSafeParser(containerXml)
@@ -309,224 +282,15 @@ object EpubParser {
 }
 
 /**
- * Lightweight read-only plain-text previewer for OOXML documents (DOCX, PPTX, XLSX).
- * Clearly labelled as text preview only — does NOT claim full Microsoft Office rendering fidelity.
+ * Read-only structured preview facade for Office / OpenDocument / RTF / CSV / Markdown / HTML files.
+ * Delegates to [StructuredOfficeParser] (single source of truth).
  */
 object OfficePreviewHelper {
-    private const val MAX_PREVIEW_CHARS = 250_000
-    private const val MAX_XML_ENTRY_BYTES = 8 * 1024 * 1024
-
     suspend fun extractStructuredPreview(
         file: File,
         explicitExtension: String? = null
     ): Result<StructuredDocument> = withContext(Dispatchers.IO) {
         StructuredOfficeParser.parseFile(file, explicitExtension)
-    }
-
-    suspend fun extractTextPreview(file: File): Result<String> = withContext(Dispatchers.IO) {
-        StructuredOfficeParser.parseFile(file)
-            .map { it.toPlainText(MAX_PREVIEW_CHARS) }
-            .recoverCatching {
-                val ext = file.extension.lowercase()
-                if (ext == "rtf") {
-                    return@recoverCatching extractRtfPlainText(file)
-                }
-                ZipFile(file).use { zip ->
-                    val sb = StringBuilder()
-                    when (ext) {
-                        "docx" -> {
-                            val entry = zip.getEntry("word/document.xml") ?: error("Invalid DOCX")
-                            zip.getInputStream(entry).use { appendXmlText(it, sb, setOf("p", "br", "tab")) }
-                        }
-                    "pptx" -> {
-                        val slides = buildList {
-                            val en = zip.entries()
-                            var seen = 0
-                            while (en.hasMoreElements() && seen < 500) {
-                                val e = en.nextElement()
-                                seen++
-                                if (e.name.startsWith("ppt/slides/slide") && e.name.endsWith(".xml")) add(e.name)
-                            }
-                        }.sorted()
-                        slides.forEachIndexed { idx, name ->
-                            if (sb.length >= MAX_PREVIEW_CHARS) return@forEachIndexed
-                            sb.append("\n--- Slide ").append(idx + 1).append(" ---\n")
-                            zip.getEntry(name)?.let { e ->
-                                zip.getInputStream(e).use { appendXmlText(it, sb, setOf("p", "br")) }
-                            }
-                        }
-                    }
-                    "xlsx" -> {
-                        val shared = zip.getEntry("xl/sharedStrings.xml")
-                        if (shared != null) {
-                            zip.getInputStream(shared).use { appendXmlText(it, sb, setOf("si")) }
-                        } else {
-                            val sheet = zip.getEntry("xl/worksheets/sheet1.xml") ?: error("Invalid XLSX")
-                            zip.getInputStream(sheet).use { appendXmlText(it, sb, setOf("row", "c")) }
-                        }
-                    }
-                    "odt", "ods", "odp" -> {
-                        val contentEntry = zip.getEntry("content.xml") ?: error("Invalid OpenDocument file")
-                        zip.getInputStream(contentEntry).use {
-                            appendXmlText(it, sb, setOf("p", "h", "table-row", "list-item", "line-break"))
-                        }
-                    }
-                    else -> error("Unsupported Office format")
-                }
-                sb.toString().trim().take(MAX_PREVIEW_CHARS)
-            }
-        }
-    }
-
-    private fun extractRtfPlainText(file: File): String {
-        val maxBytes = 4 * 1024 * 1024
-        val bytes = file.inputStream().use { input ->
-            val bos = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (total < maxBytes) {
-                val r = input.read(buf, 0, minOf(buf.size, maxBytes - total))
-                if (r <= 0) break
-                bos.write(buf, 0, r)
-                total += r
-            }
-            bos.toByteArray()
-        }
-        val raw = String(bytes, Charsets.ISO_8859_1)
-        val out = StringBuilder()
-        val ignoredGroups = setOf("fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "header", "footer")
-        var depth = 0
-        var skipDepth = -1
-        var i = 0
-        val len = raw.length
-        while (i < len && out.length < MAX_PREVIEW_CHARS) {
-            val c = raw[i]
-            when (c) {
-                '{' -> {
-                    depth++
-                    if (skipDepth < 0 && i + 2 < len && raw[i + 1] == '\\') {
-                        var j = i + 2
-                        if (j < len && raw[j] == '*') {
-                            skipDepth = depth
-                        } else {
-                            val kwStart = j
-                            while (j < len && raw[j].isLetter()) j++
-                            val kw = raw.substring(kwStart, j).lowercase()
-                            if (kw in ignoredGroups) skipDepth = depth
-                        }
-                    }
-                    i++
-                }
-                '}' -> {
-                    if (depth == skipDepth) skipDepth = -1
-                    depth = (depth - 1).coerceAtLeast(0)
-                    i++
-                }
-                '\\' -> {
-                    i++
-                    if (i >= len) break
-                    val next = raw[i]
-                    if (next == '\\' || next == '{' || next == '}') {
-                        if (skipDepth < 0) out.append(next)
-                        i++
-                    } else if (next == '\'') {
-                        if (i + 2 < len) {
-                            val hex = raw.substring(i + 1, i + 3)
-                            val b = hex.toIntOrNull(16)
-                            if (b != null && skipDepth < 0) out.append(b.toChar())
-                            i += 3
-                        } else {
-                            i++
-                        }
-                    } else if (next == '~') {
-                        if (skipDepth < 0) out.append(' ')
-                        i++
-                    } else if (next == '\n' || next == '\r') {
-                        if (skipDepth < 0) out.append('\n')
-                        i++
-                    } else if (next.isLetter()) {
-                        val start = i
-                        while (i < len && raw[i].isLetter()) i++
-                        val word = raw.substring(start, i)
-                        var sign = 1
-                        if (i < len && raw[i] == '-') {
-                            sign = -1
-                            i++
-                        }
-                        val numStart = i
-                        while (i < len && raw[i].isDigit()) i++
-                        val numStr = raw.substring(numStart, i)
-                        if (i < len && raw[i] == ' ') i++
-                        if (skipDepth < 0) {
-                            when (word) {
-                                "par", "line", "row", "sect", "page" -> out.append('\n')
-                                "tab", "cell" -> out.append('\t')
-                                "u" -> {
-                                    val code = numStr.toIntOrNull()?.times(sign)
-                                    if (code != null) {
-                                        val ch = if (code < 0) (code + 65536) else code
-                                        out.append(ch.toChar())
-                                        if (i < len && raw[i] == '?') i++
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        i++
-                    }
-                }
-                '\r', '\n' -> i++
-                else -> {
-                    if (skipDepth < 0) out.append(c)
-                    i++
-                }
-            }
-        }
-        return out.toString().replace(Regex("\n{3,}"), "\n\n").trim().take(MAX_PREVIEW_CHARS)
-    }
-
-    private fun appendXmlText(stream: InputStream, out: StringBuilder, breakTags: Set<String>) {
-        val limited = BoundedInputStream(stream, MAX_XML_ENTRY_BYTES.toLong())
-        val factory = XmlPullParserFactory.newInstance().apply {
-            isNamespaceAware = true
-            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
-            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-        }
-        val parser = factory.newPullParser()
-        parser.setInput(limited, "UTF-8")
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT && out.length < MAX_PREVIEW_CHARS) {
-            when (event) {
-                XmlPullParser.TEXT -> out.append(parser.text)
-                XmlPullParser.END_TAG -> {
-                    val tag = parser.name.substringAfter(':').lowercase()
-                    if (tag in breakTags) out.append('\n')
-                }
-            }
-            event = parser.next()
-        }
-    }
-
-    private class BoundedInputStream(
-        private val delegate: InputStream,
-        private val maxBytes: Long
-    ) : InputStream() {
-        private var readCount = 0L
-        override fun read(): Int {
-            if (readCount >= maxBytes) return -1
-            val b = delegate.read()
-            if (b >= 0) readCount++
-            return b
-        }
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val remaining = (maxBytes - readCount).coerceAtLeast(0L)
-            if (remaining <= 0L) return -1
-            val r = delegate.read(b, off, minOf(len.toLong(), remaining).toInt())
-            if (r > 0) readCount += r
-            return r
-        }
     }
 }
 

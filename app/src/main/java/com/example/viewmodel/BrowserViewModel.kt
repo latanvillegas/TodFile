@@ -78,6 +78,9 @@ import com.example.data.FileOperationsRepository
 import com.example.data.MediaCategoryRepository
 import com.example.data.MediaThumbnailLoader
 import com.example.data.PackageInspectorRepository
+import com.example.core.fs.ExifPrivacyCleaner
+import com.example.core.fs.FileConflictResolver
+import com.example.data.SafDocumentEntry
 import com.example.data.SafOperationsRepository
 import com.example.data.SafTreeStatus
 import com.example.data.SplitPackageInstaller
@@ -86,6 +89,8 @@ import com.example.data.TechnicalToolsRepository
 import com.example.data.TempFileManager
 import com.example.data.TrashRepository
 import com.example.data.UserPrefs
+import com.example.data.VaultRepository
+import com.example.data.VaultUiState
 import com.example.media.AudioControllerBridge
 import com.example.service.AudioPlaybackState
 import com.example.service.InstallSessionState
@@ -187,7 +192,8 @@ data class BrowserUiState(
     val cacheBytes: Long = 0L,
     val thumbnailCacheBytes: Long = 0L,
     val cacheBreakdown: TempFileManager.CacheBreakdown = TempFileManager.CacheBreakdown(0L, 0L, 0L, 0L),
-    val safTreeStatuses: List<SafTreeStatus> = emptyList()
+    val safTreeStatuses: List<SafTreeStatus> = emptyList(),
+    val pendingVaultImportPaths: List<String> = emptyList()
 ) {
     val trashTotalBytes: Long get() = trashEntries.sumOf { it.size.coerceAtLeast(0L) }
 }
@@ -209,6 +215,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val splitInstaller = SplitPackageInstaller(application)
     val safRepo = SafOperationsRepository(application)
     val techTools = TechnicalToolsRepository(application)
+    val vaultRepo = VaultRepository(application)
+    val vaultState: StateFlow<VaultUiState> = vaultRepo.state
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -239,6 +247,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         refreshPermissionAndHome()
+        viewModelScope.launch {
+            vaultRepo.state.collect { vs ->
+                val pending = _uiState.value.pendingVaultImportPaths
+                if (vs.isUnlocked && pending.isNotEmpty()) {
+                    _uiState.update { it.copy(pendingVaultImportPaths = emptyList()) }
+                    importFilesToVaultInternal(pending, moveAndDeleteOriginals = true)
+                }
+            }
+        }
     }
 
     fun checkStoragePermission(): Boolean {
@@ -338,6 +355,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             is AppScreen.Category -> loadCategory(screen.category)
             is AppScreen.Apps -> loadApps()
             is AppScreen.Trash -> loadTrash()
+            is AppScreen.Vault -> vaultRepo.refreshInitializedFlag()
             is AppScreen.Analysis -> {
                 if (_uiState.value.analysisReport == null && !_uiState.value.isAnalyzing) {
                     runStorageAnalysis()
@@ -418,6 +436,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activePreviewTempFile = null
             }
             val target = returnScreenBeforeViewer ?: AppScreen.Home
+            if (target is AppScreen.Vault) {
+                vaultRepo.wipePreviewTempFiles()
+            }
             returnScreenBeforeViewer = null
             navigateTo(target)
             return true
@@ -1030,6 +1051,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         isGzipCompressed = true,
                         checkActive = { coroutineContext.ensureActive() }
                     )
+                    ArchiveFormat.TAR_BZ2 -> ExtendedArchiveUtils.extractSingleCompressedTarToTemp(
+                        archiveFile = archiveFile,
+                        compression = ExtendedTarCompression.BZIP2,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                    ArchiveFormat.TAR_XZ -> ExtendedArchiveUtils.extractSingleCompressedTarToTemp(
+                        archiveFile = archiveFile,
+                        compression = ExtendedTarCompression.XZ,
+                        entryName = entryName,
+                        targetTempFile = targetTemp,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
                     else -> ZipUtils.extractSingleToTemp(
                         archiveFile = archiveFile,
                         entryName = entryName,
@@ -1073,6 +1108,67 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 showToast(ctx.getString(R.string.err_cancelled))
             } finally {
                 pwCopy?.fill('\u0000')
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    fun addFilesToZipArchive(archivePath: String, targetFolderPrefix: String, files: List<File>) {
+        if (files.isEmpty()) return
+        val ctx = getApplication<Application>()
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    ZipUtils.addFilesToArchive(
+                        archiveFile = File(archivePath),
+                        sources = files,
+                        targetDirInZip = targetFolderPrefix,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                }
+                res.onSuccess { added ->
+                    showToast(ctx.getString(R.string.archive_updated_toast, added))
+                    loadArchive(archivePath)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    showToast(FileOpErrorMapper.toMessage(ctx, err))
+                }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    fun removeEntriesFromZipArchive(archivePath: String, selectedPaths: Set<String>) {
+        if (selectedPaths.isEmpty()) return
+        val ctx = getApplication<Application>()
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.msg_compressing))
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    ZipUtils.removeEntriesFromArchive(
+                        archiveFile = File(archivePath),
+                        selectedPaths = selectedPaths,
+                        checkActive = { coroutineContext.ensureActive() }
+                    )
+                }
+                res.onSuccess { removed ->
+                    showToast(ctx.getString(R.string.archive_updated_toast, removed))
+                    loadArchive(archivePath)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    showToast(FileOpErrorMapper.toMessage(ctx, err))
+                }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
                 _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
                 activeOpJob = null
             }
@@ -2269,6 +2365,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         analysisJob?.cancel()
         activeOpJob?.cancel()
         installJob?.cancel()
+        vaultRepo.lock()
         splitInstaller.cleanupTempDir()
         TempFileManager.cleanupOrphans(getApplication())
         audioBridge.release()
@@ -2680,6 +2777,129 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun consumeToast() {
         _uiState.value = _uiState.value.copy(toastMessage = null)
+    }
+
+    fun onAppBackgrounded() {
+        if (userPrefs.value.autoLockVaultOnBackground && vaultRepo.state.value.isUnlocked) {
+            val previewRoot = File(getApplication<Application>().cacheDir, "vault_preview").absolutePath
+            val cur = _uiState.value.screen
+            val viewingVaultPreview = when (cur) {
+                is AppScreen.ImageViewer -> cur.paths.any { it.startsWith(previewRoot) }
+                is AppScreen.VideoPlayer -> cur.path.startsWith(previewRoot)
+                is AppScreen.PdfViewer -> cur.path.startsWith(previewRoot)
+                is AppScreen.TextEditor -> cur.path.startsWith(previewRoot)
+                is AppScreen.EpubViewer -> cur.path.startsWith(previewRoot)
+                is AppScreen.OfficePreview -> cur.path.startsWith(previewRoot)
+                is AppScreen.HexViewer -> cur.path.startsWith(previewRoot)
+                is AppScreen.ArchiveViewer -> cur.path.startsWith(previewRoot)
+                else -> false
+            }
+            vaultRepo.lock()
+            if (viewingVaultPreview) {
+                returnScreenBeforeViewer = null
+                navigateTo(AppScreen.Vault)
+            }
+        }
+    }
+
+    fun moveSelectionToVault(paths: List<String>) {
+        val validPaths = paths.filter { File(it).isFile && !SafePathGuard.isRestrictedAndroidPath(it) }
+        if (validPaths.isEmpty()) return
+        clearSelection()
+        if (vaultRepo.state.value.isUnlocked) {
+            importFilesToVaultInternal(validPaths, moveAndDeleteOriginals = true)
+        } else {
+            _uiState.update { it.copy(pendingVaultImportPaths = validPaths) }
+            navigateTo(AppScreen.Vault)
+            showToast(getApplication<Application>().getString(R.string.vault_unlock_to_import_toast))
+        }
+    }
+
+    private fun importFilesToVaultInternal(paths: List<String>, moveAndDeleteOriginals: Boolean) {
+        val ctx = getApplication<Application>()
+        val files = paths.map { File(it) }.filter { it.exists() && it.isFile }
+        if (files.isEmpty()) return
+        activeOpJob?.cancel()
+        activeOpJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, busyMessage = ctx.getString(R.string.op_moving))
+            try {
+                vaultRepo.importFiles(files, moveAndDeleteOriginals = moveAndDeleteOriginals)
+                    .onSuccess { count ->
+                        showToast(ctx.getString(R.string.vault_imported_count, count))
+                        refreshActiveList()
+                    }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        showToast(FileOpErrorMapper.toMessage(ctx, err))
+                    }
+            } catch (_: CancellationException) {
+                showToast(ctx.getString(R.string.err_cancelled))
+            } finally {
+                _uiState.value = _uiState.value.copy(isBusy = false, busyMessage = "")
+                activeOpJob = null
+            }
+        }
+    }
+
+    fun openVaultPreviewFile(previewFile: File) {
+        if (!previewFile.exists() || !previewFile.isFile) return
+        val item = FileItem(
+            path = previewFile.absolutePath,
+            name = previewFile.name,
+            isDirectory = false,
+            size = previewFile.length(),
+            lastModified = previewFile.lastModified(),
+            kind = FileTypeClassifier.classify(previewFile.name, false),
+            canRead = true,
+            canWrite = false
+        )
+        openItem(item, listOf(item), bypassAssociation = true)
+    }
+
+    fun cleanImageMetadataLossless(localPath: String, replaceOriginal: Boolean) {
+        if (localPath.startsWith("content://", ignoreCase = true)) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val src = File(localPath)
+                val parent = src.parentFile
+                    ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val dest = if (replaceOriginal) {
+                    src
+                } else {
+                    val ext = src.extension.ifBlank { "jpg" }
+                    FileConflictResolver.uniqueSibling(File(parent, "${src.nameWithoutExtension}_clean.$ext"))
+                }
+                ExifPrivacyCleaner.cleanImageLossless(
+                    sourceFile = src,
+                    destinationFile = dest,
+                    checkActive = { coroutineContext.ensureActive() }
+                )
+            }
+            res.onSuccess { cleanRes ->
+                MediaThumbnailLoader.invalidatePath(cleanRes.outputFile.absolutePath)
+                showToast(
+                    ctx.getString(
+                        R.string.exif_cleaned_done,
+                        cleanRes.outputFile.name,
+                        FileTypeClassifier.formatBytes(cleanRes.removedBytes)
+                    )
+                )
+                refreshActiveList()
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                showToast(FileOpErrorMapper.toMessage(ctx, err))
+            }
+        }
+    }
+
+    suspend fun moveSafDocumentsToTrash(docs: List<SafDocumentEntry>): Result<Int> {
+        val fallbackDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val res = trashRepo.moveSafDocumentsToTrash(safRepo, docs, fallbackDir)
+        if (res.isSuccess) {
+            loadTrash()
+        }
+        return res
     }
 
     fun refreshActiveList() {

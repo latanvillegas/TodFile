@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.core.fs.AtomicFileOps
 import com.example.core.fs.AudioDspProfile
 import com.example.core.fs.AudioDspScope
 import com.example.core.fs.AudioQueueLogic
@@ -31,11 +32,18 @@ import com.example.core.fs.VideoPlayerBehaviorPrefs
 import com.example.core.fs.VideoVisualPresetId
 import com.example.core.fs.VideoVisualProfile
 import com.example.core.fs.ViewMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ReaderTheme {
     SYSTEM,
@@ -136,7 +144,8 @@ data class UserPrefs(
     val audioPitchSemitones: Float = 0f,
     val audioPlaybackSpeed: Float = 1.0f,
     val audioShuffle: Boolean = false,
-    val audioRepeatMode: RepeatMode = RepeatMode.OFF
+    val audioRepeatMode: RepeatMode = RepeatMode.OFF,
+    val autoLockVaultOnBackground: Boolean = true
 ) {
     fun effectiveDisplayFor(folderPath: String?): DisplaySettings =
         DisplayLayoutMath.resolveEffectiveSettings(displaySettings, folderDisplayOverrides, folderPath)
@@ -177,8 +186,75 @@ data class UserPrefs(
 
 class AppPreferences(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /**
+     * Dedicated off-main-thread atomic JSON store for large collections (playlists, resume maps,
+     * audio queues, play counts) so `SharedPreferences.apply()` never stalls `QueuedWork` on
+     * `Activity.onStop()`. Transparently migrates existing keys from `todfiles_prefs.xml` on first read.
+     */
+    private val asyncDir = File(appContext.filesDir, "prefs_async")
+    private val asyncShadowCache = ConcurrentHashMap<String, String>()
+    private val ioWriterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    private fun readAsyncCollectionJson(key: String): String? {
+        asyncShadowCache[key]?.let { cached ->
+            return cached.ifEmpty { null }
+        }
+        val file = File(asyncDir, "$key.json")
+        if (file.exists() && file.isFile) {
+            val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            if (content != null) {
+                asyncShadowCache[key] = content
+                return content.ifEmpty { null }
+            }
+        }
+        val legacy = prefs.getString(key, null)
+        if (!legacy.isNullOrBlank()) {
+            asyncShadowCache[key] = legacy
+            writeAsyncCollectionJson(key, legacy, migrateFromPrefs = true)
+            return legacy
+        }
+        return null
+    }
+
+    private fun writeAsyncCollectionJson(key: String, rawJson: String, migrateFromPrefs: Boolean = false) {
+        asyncShadowCache[key] = rawJson
+        ioWriterScope.launch {
+            runCatching {
+                if (!asyncDir.exists()) asyncDir.mkdirs()
+                val target = File(asyncDir, "$key.json")
+                val tmp = AtomicFileOps.tempFileFor(target, uniqueNonce = true)
+                try {
+                    FileOutputStream(tmp).use {
+                        it.write(rawJson.toByteArray(Charsets.UTF_8))
+                        it.flush()
+                    }
+                    AtomicFileOps.syncFile(tmp)
+                    AtomicFileOps.replaceAtomically(tmp, target)
+                    if (migrateFromPrefs || prefs.contains(key)) {
+                        prefs.edit().remove(key).apply()
+                    }
+                } catch (t: Throwable) {
+                    AtomicFileOps.deleteQuietly(tmp)
+                }
+            }
+        }
+    }
+
+    private fun removeAsyncCollectionJson(key: String) {
+        asyncShadowCache[key] = ""
+        ioWriterScope.launch {
+            runCatching {
+                AtomicFileOps.deleteQuietly(File(asyncDir, "$key.json"))
+                if (prefs.contains(key)) {
+                    prefs.edit().remove(key).apply()
+                }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(load())
     val state: StateFlow<UserPrefs> = _state.asStateFlow()
@@ -244,10 +320,10 @@ class AppPreferences(context: Context) {
                 ReaderTheme.valueOf(prefs.getString(KEY_READER_THEME, ReaderTheme.SYSTEM.name)!!)
             }.getOrDefault(ReaderTheme.SYSTEM),
             hexDefaultBytesPerRow = prefs.getInt(KEY_HEX_BPR, 16).let { if (it == 8 || it == 32) it else 16 },
-            documentPositions = decodeIntMap(prefs.getString(KEY_DOC_POSITIONS, null)),
-            documentBookmarks = decodeIntListMap(prefs.getString(KEY_DOC_BOOKMARKS, null)),
+            documentPositions = decodeIntMap(readAsyncCollectionJson(KEY_DOC_POSITIONS)),
+            documentBookmarks = decodeIntListMap(readAsyncCollectionJson(KEY_DOC_BOOKMARKS)),
             safTreeUris = decodeList(prefs.getString(KEY_SAF_TREE_URIS, null)),
-            playlists = decodePlaylists(prefs.getString(KEY_PLAYLISTS, null)),
+            playlists = decodePlaylists(readAsyncCollectionJson(KEY_PLAYLISTS)),
             fileAssociations = decodeAssociations(prefs.getString(KEY_FILE_ASSOCIATIONS, null)),
             homeHiddenTileKeys = decodeList(prefs.getString(KEY_HOME_HIDDEN_KEYS, null)).toSet(),
             homeTileOrder = decodeList(prefs.getString(KEY_HOME_TILE_ORDER, null)),
@@ -274,12 +350,12 @@ class AppPreferences(context: Context) {
             customVideoPresets = decodeCustomVideoPresets(prefs.getString(KEY_CUSTOM_VIDEO_PRESETS, null)),
             subtitleStylePrefs = decodeSubtitleStyle(prefs.getString(KEY_SUBTITLE_STYLE, null)),
             videoBehaviorPrefs = decodeVideoBehavior(prefs.getString(KEY_VIDEO_BEHAVIOR, null)),
-            videoPositions = decodeLongMap(prefs.getString(KEY_VIDEO_POSITIONS, null)),
+            videoPositions = decodeLongMap(readAsyncCollectionJson(KEY_VIDEO_POSITIONS)),
             favoriteAudioPaths = decodeList(prefs.getString(KEY_AUDIO_FAVORITES, null)),
-            audioPlayHistory = decodeList(prefs.getString(KEY_AUDIO_HISTORY, null)),
-            audioPlayCounts = decodeIntMap(prefs.getString(KEY_AUDIO_PLAY_COUNTS, null)),
+            audioPlayHistory = decodeList(readAsyncCollectionJson(KEY_AUDIO_HISTORY)),
+            audioPlayCounts = decodeIntMap(readAsyncCollectionJson(KEY_AUDIO_PLAY_COUNTS)),
             audioShowRemainingTime = prefs.getBoolean(KEY_AUDIO_SHOW_REMAINING, false),
-            audioLastQueuePaths = decodeList(prefs.getString(KEY_AUDIO_LAST_QUEUE, null)),
+            audioLastQueuePaths = decodeList(readAsyncCollectionJson(KEY_AUDIO_LAST_QUEUE)),
             audioLastQueueIndex = prefs.getInt(KEY_AUDIO_LAST_INDEX, 0).coerceAtLeast(0),
             audioLastPositionMs = prefs.getLong(KEY_AUDIO_LAST_POS, 0L).coerceAtLeast(0L),
             audioPitchSemitones = prefs.getFloat(KEY_AUDIO_PITCH_ST, 0f).coerceIn(-12f, 12f),
@@ -287,8 +363,14 @@ class AppPreferences(context: Context) {
             audioShuffle = prefs.getBoolean(KEY_AUDIO_SHUFFLE, false),
             audioRepeatMode = runCatching {
                 RepeatMode.valueOf(prefs.getString(KEY_AUDIO_REPEAT_MODE, RepeatMode.OFF.name)!!)
-            }.getOrDefault(RepeatMode.OFF)
+            }.getOrDefault(RepeatMode.OFF),
+            autoLockVaultOnBackground = prefs.getBoolean(KEY_AUTO_LOCK_VAULT, true)
         )
+    }
+
+    fun setAutoLockVaultOnBackground(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_LOCK_VAULT, enabled).apply()
+        _state.value = _state.value.copy(autoLockVaultOnBackground = enabled)
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -561,7 +643,7 @@ class AppPreferences(context: Context) {
             val oldest = map.keys.firstOrNull() ?: break
             map.remove(oldest)
         }
-        prefs.edit().putString(KEY_DOC_POSITIONS, encodeIntMap(map)).apply()
+        writeAsyncCollectionJson(KEY_DOC_POSITIONS, encodeIntMap(map))
         _state.value = _state.value.copy(documentPositions = map)
     }
 
@@ -581,7 +663,7 @@ class AppPreferences(context: Context) {
             val oldest = map.keys.firstOrNull() ?: break
             map.remove(oldest)
         }
-        prefs.edit().putString(KEY_DOC_BOOKMARKS, encodeIntListMap(map)).apply()
+        writeAsyncCollectionJson(KEY_DOC_BOOKMARKS, encodeIntListMap(map))
         _state.value = _state.value.copy(documentBookmarks = map)
         return added
     }
@@ -602,7 +684,7 @@ class AppPreferences(context: Context) {
 
     fun savePlaylists(playlists: List<LocalPlaylist>) {
         val bounded = playlists.take(MAX_PLAYLISTS)
-        prefs.edit().putString(KEY_PLAYLISTS, encodePlaylists(bounded)).apply()
+        writeAsyncCollectionJson(KEY_PLAYLISTS, encodePlaylists(bounded))
         _state.value = _state.value.copy(playlists = bounded)
     }
 
@@ -823,7 +905,7 @@ class AppPreferences(context: Context) {
                 map.remove(oldest)
             }
         }
-        prefs.edit().putString(KEY_VIDEO_POSITIONS, encodeLongMap(map)).apply()
+        writeAsyncCollectionJson(KEY_VIDEO_POSITIONS, encodeLongMap(map))
         _state.value = _state.value.copy(videoPositions = map)
     }
 
@@ -847,10 +929,8 @@ class AppPreferences(context: Context) {
             val oldest = counts.keys.firstOrNull() ?: break
             counts.remove(oldest)
         }
-        prefs.edit()
-            .putString(KEY_AUDIO_HISTORY, encodeList(history))
-            .putString(KEY_AUDIO_PLAY_COUNTS, encodeIntMap(counts))
-            .apply()
+        writeAsyncCollectionJson(KEY_AUDIO_HISTORY, encodeList(history))
+        writeAsyncCollectionJson(KEY_AUDIO_PLAY_COUNTS, encodeIntMap(counts))
         _state.value = _state.value.copy(audioPlayHistory = history, audioPlayCounts = counts)
     }
 
@@ -862,8 +942,8 @@ class AppPreferences(context: Context) {
     fun saveAudioPlaybackState(queuePaths: List<String>, index: Int, positionMs: Long) {
         val window = AudioQueueLogic.windowForPersistence(queuePaths, index, MAX_AUDIO_QUEUE)
         val safePos = if (window.paths.isEmpty()) 0L else positionMs.coerceAtLeast(0L)
+        writeAsyncCollectionJson(KEY_AUDIO_LAST_QUEUE, encodeList(window.paths))
         prefs.edit()
-            .putString(KEY_AUDIO_LAST_QUEUE, encodeList(window.paths))
             .putInt(KEY_AUDIO_LAST_INDEX, window.index)
             .putLong(KEY_AUDIO_LAST_POS, safePos)
             .apply()
@@ -895,8 +975,8 @@ class AppPreferences(context: Context) {
     }
 
     fun clearAudioPlaybackState() {
+        removeAsyncCollectionJson(KEY_AUDIO_LAST_QUEUE)
         prefs.edit()
-            .remove(KEY_AUDIO_LAST_QUEUE)
             .remove(KEY_AUDIO_LAST_INDEX)
             .remove(KEY_AUDIO_LAST_POS)
             .apply()
@@ -908,6 +988,7 @@ class AppPreferences(context: Context) {
     }
 
     fun resetMediaAndDspSettings() {
+        removeAsyncCollectionJson(KEY_VIDEO_POSITIONS)
         prefs.edit()
             .remove(KEY_MEDIA_EFFICIENCY_MODE)
             .remove(KEY_MUSIC_DSP_PROFILE)
@@ -917,7 +998,6 @@ class AppPreferences(context: Context) {
             .remove(KEY_CUSTOM_VIDEO_PRESETS)
             .remove(KEY_SUBTITLE_STYLE)
             .remove(KEY_VIDEO_BEHAVIOR)
-            .remove(KEY_VIDEO_POSITIONS)
             .remove(KEY_AUDIO_SHOW_REMAINING)
             .remove(KEY_AUDIO_SPEED)
             .remove(KEY_AUDIO_PITCH_ST)
@@ -953,6 +1033,7 @@ class AppPreferences(context: Context) {
     fun applySnapshotPreservingSaf(snapshot: UserPrefs) {
         val preservedSaf = _state.value.safTreeUris
         val merged = snapshot.copy(safTreeUris = preservedSaf)
+        writeAsyncCollectionJson(KEY_PLAYLISTS, encodePlaylists(merged.playlists))
         prefs.edit()
             .putString(KEY_THEME, merged.themeMode.name)
             .putString(KEY_STATUS_BAR_MODE, merged.statusBarMode.name)
@@ -988,7 +1069,6 @@ class AppPreferences(context: Context) {
             .putInt(KEY_READER_MARGIN, merged.readerMarginDp)
             .putString(KEY_READER_THEME, merged.readerTheme.name)
             .putInt(KEY_HEX_BPR, merged.hexDefaultBytesPerRow)
-            .putString(KEY_PLAYLISTS, encodePlaylists(merged.playlists))
             .putString(KEY_FILE_ASSOCIATIONS, encodeAssociations(merged.fileAssociations))
             .putString(KEY_HOME_HIDDEN_KEYS, encodeList(merged.homeHiddenTileKeys.toList()))
             .putString(KEY_HOME_TILE_ORDER, encodeList(merged.homeTileOrder))
@@ -1009,6 +1089,7 @@ class AppPreferences(context: Context) {
             .putFloat(KEY_AUDIO_PITCH_ST, merged.audioPitchSemitones.coerceIn(-12f, 12f))
             .putBoolean(KEY_AUDIO_SHUFFLE, merged.audioShuffle)
             .putString(KEY_AUDIO_REPEAT_MODE, merged.audioRepeatMode.name)
+            .putBoolean(KEY_AUTO_LOCK_VAULT, merged.autoLockVaultOnBackground)
             .apply {
                 if (!merged.startFavoritePath.isNullOrBlank()) putString(KEY_START_FAVORITE_PATH, merged.startFavoritePath)
                 else remove(KEY_START_FAVORITE_PATH)
@@ -1088,6 +1169,10 @@ class AppPreferences(context: Context) {
             }
             PrefsResetCategory.ALL_PREFERENCES -> {
                 val preservedSaf = _state.value.safTreeUris
+                listOf(
+                    KEY_DOC_POSITIONS, KEY_DOC_BOOKMARKS, KEY_PLAYLISTS,
+                    KEY_VIDEO_POSITIONS, KEY_AUDIO_HISTORY, KEY_AUDIO_PLAY_COUNTS, KEY_AUDIO_LAST_QUEUE
+                ).forEach { removeAsyncCollectionJson(it) }
                 prefs.edit().clear().apply()
                 if (preservedSaf.isNotEmpty()) {
                     prefs.edit().putString(KEY_SAF_TREE_URIS, encodeList(preservedSaf)).apply()
@@ -1349,6 +1434,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUDIO_SPEED = "audio_playback_speed"
         private const val KEY_AUDIO_SHUFFLE = "audio_shuffle"
         private const val KEY_AUDIO_REPEAT_MODE = "audio_repeat_mode"
+        private const val KEY_AUTO_LOCK_VAULT = "auto_lock_vault_on_bg"
 
         internal fun encodeAudioDspProfile(p: AudioDspProfile): String = JSONObject().apply {
             put("enabled", p.enabled)

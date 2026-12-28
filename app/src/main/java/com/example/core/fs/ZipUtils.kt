@@ -793,4 +793,219 @@ object ZipUtils {
             pwCopy?.fill('\u0000')
         }
     }
+
+    /**
+     * Incrementally adds files/folders into an existing standard (non-encrypted) ZIP archive
+     * by streaming preserved entries + new entries into an atomic sibling `.tmp` archive without
+     * unpacking to disk. Existing entries with colliding normalized paths are replaced by the new file.
+     */
+    fun addFilesToArchive(
+        archiveFile: File,
+        sources: List<File>,
+        targetDirInZip: String = "",
+        compressionLevel: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
+        onProgress: (ZipProgressState) -> Unit = {},
+        checkActive: () -> Unit = {}
+    ): Result<Int> = runCatching {
+        if (!archiveFile.exists() || !archiveFile.isFile) throw FileOperationException(FileOpError.NotFound)
+        if (SafePathGuard.isRestrictedAndroidPath(archiveFile.path)) {
+            throw FileOperationException(FileOpError.RestrictedPath)
+        }
+        if (AesZipCodec.hasEncryptedEntries(archiveFile)) {
+            throw ArchivePasswordRequiredException("Cannot modify encrypted ZIP archives incrementally")
+        }
+        val parent = archiveFile.parentFile ?: throw FileOperationException(FileOpError.DirectoryNotAccessible)
+        val newBytes = sources.sumOf { AtomicFileOps.computeRequiredBytes(it) }
+        AtomicFileOps.checkFreeSpace(parent, archiveFile.length() + (newBytes / 2L).coerceAtLeast(64 * 1024L), SAFETY_RESERVE_BYTES / 2L)
+
+        val cleanBase = BoundedZipIo.normalizeInternalPath(targetDirInZip)
+        val archiveCanonical = runCatching { archiveFile.canonicalPath }.getOrDefault(archiveFile.absolutePath)
+        val tempZip = AtomicFileOps.tempFileFor(archiveFile, uniqueNonce = true)
+        val tempCanonical = runCatching { tempZip.canonicalPath }.getOrDefault(tempZip.absolutePath)
+
+        // Pre-collect normalized paths that will be added so existing colliding entries are replaced cleanly
+        val replacementKeys = HashSet<String>()
+        val visitedCollect = HashSet<String>()
+        fun collectKeys(f: File, prefix: String) {
+            if (SafePathGuard.isRestrictedAndroidPath(f.path)) return
+            val canon = runCatching { f.canonicalPath }.getOrNull() ?: return
+            if (canon == archiveCanonical || canon == tempCanonical) return
+            val rel = if (prefix.isEmpty()) f.name else "$prefix/${f.name}"
+            val norm = BoundedZipIo.normalizeInternalPath(rel)
+            if (norm.isEmpty()) return
+            if (f.isDirectory) {
+                if (SafePathGuard.isSymlink(f) || !visitedCollect.add(canon)) return
+                val kids = f.listFiles().orEmpty()
+                if (kids.isEmpty()) replacementKeys.add(norm)
+                else kids.forEach { collectKeys(it, norm) }
+            } else if (f.isFile) {
+                replacementKeys.add(norm)
+            }
+        }
+        sources.forEach { collectKeys(it, cleanBase) }
+        if (replacementKeys.isEmpty()) return@runCatching 0
+
+        val buffer = ByteArray(BUFFER_SIZE)
+        var addedCount = 0
+        var processedBytes = 0L
+
+        ActiveFileTracker.withActive(archiveFile) {
+            try {
+                ZipFile(archiveFile).use { existingZip ->
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip), BUFFER_SIZE)).use { zos ->
+                        zos.setLevel(compressionLevel.deflateLevel)
+                        val seenOut = HashSet<String>()
+
+                        // 1) Stream preserved entries from existing archive
+                        val en = existingZip.entries()
+                        while (en.hasMoreElements()) {
+                            checkActive()
+                            val oldEntry = en.nextElement()
+                            val normOld = BoundedZipIo.normalizeInternalPath(oldEntry.name)
+                            if (normOld.isEmpty() || normOld in replacementKeys || !seenOut.add(normOld)) continue
+                            val outName = if (oldEntry.isDirectory) "$normOld/" else normOld
+                            val copiedEntry = ZipEntry(outName).apply {
+                                if (oldEntry.time > 0L) time = oldEntry.time
+                            }
+                            zos.putNextEntry(copiedEntry)
+                            if (!oldEntry.isDirectory) {
+                                existingZip.getInputStream(oldEntry).use { input ->
+                                    var r: Int
+                                    while (input.read(buffer).also { r = it } != -1) {
+                                        checkActive()
+                                        zos.write(buffer, 0, r)
+                                        processedBytes += r
+                                    }
+                                }
+                            }
+                            zos.closeEntry()
+                        }
+
+                        // 2) Stream new files/directories
+                        val visitedDirs = HashSet<String>()
+                        fun writeNew(f: File, prefix: String) {
+                            checkActive()
+                            if (SafePathGuard.isRestrictedAndroidPath(f.path)) return
+                            val canon = runCatching { f.canonicalPath }.getOrNull() ?: return
+                            if (canon == archiveCanonical || canon == tempCanonical) return
+                            val rel = BoundedZipIo.normalizeInternalPath(if (prefix.isEmpty()) f.name else "$prefix/${f.name}")
+                            if (rel.isEmpty()) return
+                            if (f.isDirectory) {
+                                if (SafePathGuard.isSymlink(f) || !visitedDirs.add(canon)) return
+                                val children = f.listFiles().orEmpty()
+                                if (children.isEmpty()) {
+                                    if (seenOut.add(rel)) {
+                                        zos.putNextEntry(ZipEntry("$rel/"))
+                                        zos.closeEntry()
+                                        addedCount++
+                                    }
+                                } else {
+                                    children.forEach { writeNew(it, rel) }
+                                }
+                            } else if (f.isFile && seenOut.add(rel)) {
+                                zos.putNextEntry(ZipEntry(rel).apply { time = f.lastModified() })
+                                BufferedInputStream(FileInputStream(f), BUFFER_SIZE).use { input ->
+                                    var r: Int
+                                    while (input.read(buffer).also { r = it } != -1) {
+                                        checkActive()
+                                        zos.write(buffer, 0, r)
+                                        processedBytes += r
+                                    }
+                                }
+                                zos.closeEntry()
+                                addedCount++
+                                onProgress(ZipProgressState(addedCount, 0, processedBytes, newBytes, rel))
+                            }
+                        }
+                        sources.forEach { writeNew(it, cleanBase) }
+                    }
+                }
+                checkActive()
+                AtomicFileOps.replaceAtomically(tempZip, archiveFile)
+                addedCount
+            } catch (t: Throwable) {
+                AtomicFileOps.deleteQuietly(tempZip)
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Incrementally removes selected files/subfolders from an existing standard (non-encrypted) ZIP
+     * archive using atomic `.tmp` streaming replacement without unpacking to disk.
+     */
+    fun removeEntriesFromArchive(
+        archiveFile: File,
+        selectedPaths: Set<String>,
+        compressionLevel: ZipCompressionLevel = ZipCompressionLevel.BALANCED,
+        onProgress: (ZipProgressState) -> Unit = {},
+        checkActive: () -> Unit = {}
+    ): Result<Int> = runCatching {
+        if (!archiveFile.exists() || !archiveFile.isFile) throw FileOperationException(FileOpError.NotFound)
+        if (SafePathGuard.isRestrictedAndroidPath(archiveFile.path)) {
+            throw FileOperationException(FileOpError.RestrictedPath)
+        }
+        if (AesZipCodec.hasEncryptedEntries(archiveFile)) {
+            throw ArchivePasswordRequiredException("Cannot modify encrypted ZIP archives incrementally")
+        }
+        val normTargets = selectedPaths.map { BoundedZipIo.normalizeInternalPath(it) }.filter { it.isNotEmpty() }
+        if (normTargets.isEmpty()) return@runCatching 0
+
+        val parent = archiveFile.parentFile ?: throw FileOperationException(FileOpError.DirectoryNotAccessible)
+        AtomicFileOps.checkFreeSpace(parent, archiveFile.length().coerceAtLeast(64 * 1024L), SAFETY_RESERVE_BYTES / 2L)
+
+        val tempZip = AtomicFileOps.tempFileFor(archiveFile, uniqueNonce = true)
+        val buffer = ByteArray(BUFFER_SIZE)
+        var removedCount = 0
+        var keptCount = 0
+        var processedBytes = 0L
+
+        fun shouldRemove(normEntry: String): Boolean =
+            normTargets.any { sel -> normEntry == sel || normEntry.startsWith("$sel/") }
+
+        ActiveFileTracker.withActive(archiveFile) {
+            try {
+                ZipFile(archiveFile).use { existingZip ->
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip), BUFFER_SIZE)).use { zos ->
+                        zos.setLevel(compressionLevel.deflateLevel)
+                        val en = existingZip.entries()
+                        while (en.hasMoreElements()) {
+                            checkActive()
+                            val oldEntry = en.nextElement()
+                            val normOld = BoundedZipIo.normalizeInternalPath(oldEntry.name)
+                            if (normOld.isEmpty()) continue
+                            if (shouldRemove(normOld)) {
+                                removedCount++
+                                continue
+                            }
+                            val outName = if (oldEntry.isDirectory) "$normOld/" else normOld
+                            val copiedEntry = ZipEntry(outName).apply {
+                                if (oldEntry.time > 0L) time = oldEntry.time
+                            }
+                            zos.putNextEntry(copiedEntry)
+                            if (!oldEntry.isDirectory) {
+                                existingZip.getInputStream(oldEntry).use { input ->
+                                    var r: Int
+                                    while (input.read(buffer).also { r = it } != -1) {
+                                        checkActive()
+                                        zos.write(buffer, 0, r)
+                                        processedBytes += r
+                                    }
+                                }
+                            }
+                            zos.closeEntry()
+                            keptCount++
+                            onProgress(ZipProgressState(keptCount, 0, processedBytes, 0L, normOld))
+                        }
+                    }
+                }
+                checkActive()
+                AtomicFileOps.replaceAtomically(tempZip, archiveFile)
+                removedCount
+            } catch (t: Throwable) {
+                AtomicFileOps.deleteQuietly(tempZip)
+                throw t
+            }
+        }
+    }
 }

@@ -46,7 +46,7 @@ android {
                 storePassword = ciPreviewStorePassword
                 keyAlias = ciPreviewKeyAlias
                 keyPassword = ciPreviewKeyPassword
-                enableV1Signing = true
+                enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
             }

@@ -71,6 +71,8 @@ import com.example.core.fs.AudioDspScope
 import com.example.core.fs.DisplayLayoutMath
 import com.example.core.fs.MediaEfficiencyMode
 import com.example.core.fs.ViewMode
+import com.example.data.AppLocaleController
+import com.example.data.AppShortcutsHelper
 import com.example.data.ExternalIntegrationManager
 import com.example.data.StartLocation
 import com.example.ui.components.ArchivePasswordDialog
@@ -97,6 +99,7 @@ import com.example.ui.screens.SafBrowserScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextEditorScreen
 import com.example.ui.screens.TrashScreen
+import com.example.ui.screens.VaultScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.theme.todFilesWindowInsets
 import com.example.ui.theme.LocalTodFilesColors
@@ -117,6 +120,10 @@ class MainActivity : ComponentActivity() {
     private val isInPipModeState = mutableStateOf(false)
     private var isColdLaunch = false
     private var hideStatusBarActive: Boolean? = null
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(AppLocaleController.wrapBaseContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -281,6 +288,10 @@ class MainActivity : ComponentActivity() {
                             onOpenBookmark = { path ->
                                 scope.launch { drawerState.close() }
                                 viewModel.openBookmark(path)
+                            },
+                            onOpenVault = {
+                                scope.launch { drawerState.close() }
+                                viewModel.navigateTo(AppScreen.Vault)
                             }
                         )
                     }
@@ -512,6 +523,13 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPermissionAndHome()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            viewModel.onAppBackgrounded()
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -539,6 +557,19 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
+            AppShortcutsHelper.ACTION_SHORTCUT_STORAGE -> {
+                val root = Environment.getExternalStorageDirectory().absolutePath
+                viewModel.navigateTo(AppScreen.Browser(root, root))
+            }
+            AppShortcutsHelper.ACTION_SHORTCUT_DOWNLOADS -> {
+                viewModel.openDownloadsFolderInBrowser()
+            }
+            AppShortcutsHelper.ACTION_SHORTCUT_VAULT -> {
+                viewModel.navigateTo(AppScreen.Vault)
+            }
+            AppShortcutsHelper.ACTION_SHORTCUT_ANALYSIS -> {
+                viewModel.navigateTo(AppScreen.Analysis)
+            }
             Intent.ACTION_APPLICATION_PREFERENCES -> {
                 viewModel.navigateTo(AppScreen.Settings)
             }
@@ -603,6 +634,7 @@ private fun ScreenRouter(
     onToggleVideoFullscreen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     when (screen) {
         is AppScreen.Home -> HomeScreen(
             uiState = uiState,
@@ -696,6 +728,7 @@ private fun ScreenRouter(
             onAudioTagsSaved = { path -> viewModel.invalidateAudioArtworkAndRefresh(path) },
             onSavePlaylists = { playlists -> viewModel.savePlaylists(playlists) },
             onPlayQueue = { paths, idx -> viewModel.playAudioQueue(paths, idx) },
+            onMoveToVault = { paths -> viewModel.moveSelectionToVault(paths) },
             onNotify = { viewModel.showToast(it) }
         )
         is AppScreen.Category -> CategoryScreen(
@@ -774,6 +807,16 @@ private fun ScreenRouter(
             resolvePreviewPath = { viewModel.resolveTrashPreviewPath(it) },
             modifier = modifier
         )
+        is AppScreen.Vault -> VaultScreen(
+            vaultState = vaultState,
+            vaultRepo = viewModel.vaultRepo,
+            volumes = uiState.volumes,
+            userPrefs = prefs,
+            onBack = { viewModel.handleBack() },
+            onOpenPreviewFile = { previewFile -> viewModel.openVaultPreviewFile(previewFile) },
+            onNotify = { viewModel.showToast(it) },
+            modifier = modifier
+        )
         is AppScreen.Settings -> {
             val context = androidx.compose.ui.platform.LocalContext.current
             SettingsScreen(
@@ -835,6 +878,8 @@ private fun ScreenRouter(
                     viewModel.prefs.setExternalAccessMode(mode)
                     ExternalIntegrationManager.applyMode(context, mode)
                 },
+                onOpenVault = { viewModel.navigateTo(AppScreen.Vault) },
+                onAutoLockVaultChange = { viewModel.prefs.setAutoLockVaultOnBackground(it) },
                 onNotify = { viewModel.showToast(it) },
                 modifier = modifier
             )
@@ -849,6 +894,12 @@ private fun ScreenRouter(
                 viewModel.extractArchiveTo(screen.path, dest, selected, conflict)
             },
             onOpenEntry = { entryName -> viewModel.openArchiveEntry(screen.path, entryName) },
+            onAddFilesToZip = { targetFolder, files ->
+                viewModel.addFilesToZipArchive(screen.path, targetFolder, files)
+            },
+            onRemoveEntriesFromZip = { selectedPaths ->
+                viewModel.removeEntriesFromZipArchive(screen.path, selectedPaths)
+            },
             bookmarks = prefs.bookmarks,
             recentPaths = prefs.recentFolderPaths
         )
@@ -860,6 +911,9 @@ private fun ScreenRouter(
             onOpenExternal = { viewModel.openExternally(it) },
             onSaveRotation = { path, deg -> viewModel.saveImageRotation(path, deg) },
             onDeleteImage = { path -> viewModel.deleteImageFromViewer(path) },
+            onCleanMetadataLossless = { path, replaceOriginal ->
+                viewModel.cleanImageMetadataLossless(path, replaceOriginal)
+            },
             slideshowIntervalSec = prefs.slideshowIntervalSec,
             slideshowShuffle = prefs.slideshowShuffle,
             slideshowRepeat = prefs.slideshowRepeat,
@@ -1045,7 +1099,8 @@ private fun ScreenRouter(
             onBack = { viewModel.handleBack() },
             onOpenSafFile = { uri, mime -> viewModel.handleExternalViewUri(uri, mime) },
             onNotify = { viewModel.showToast(it) },
-            modifier = modifier
+            modifier = modifier,
+            onMoveSafToTrash = { docs -> viewModel.moveSafDocumentsToTrash(docs) }
         )
     }
 }

@@ -598,73 +598,123 @@ object ExtendedArchiveUtils {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun listCompressedTar(
         archiveFile: File,
         compression: ExtendedTarCompression,
-        tempCacheDir: File,
+        tempCacheDir: File? = null,
         checkActive: () -> Unit = {}
     ): Result<List<ZipEntryItem>> = withContext(Dispatchers.IO) {
-        val stagedTar = File(tempCacheDir, "tar_stage_${System.nanoTime()}.tar")
-        try {
-            stageCompressedTar(archiveFile, stagedTar, compression, checkActive).getOrThrow()
-            TarUtils.listEntries(stagedTar, isGzipCompressed = false)
-        } finally {
-            AtomicFileOps.deleteQuietly(stagedTar)
+        runCatching {
+            if (!archiveFile.exists() || !archiveFile.isFile) {
+                throw FileOperationException(FileOpError.NotFound)
+            }
+            ActiveFileTracker.withActive(archiveFile) {
+                openDecompressor(FileInputStream(archiveFile), compression).use { input ->
+                    TarUtils.listEntriesFromStream(input, MAX_ENTRIES, checkActive).getOrThrow()
+                }
+            }
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun extractCompressedTar(
         archiveFile: File,
         compression: ExtendedTarCompression,
         destinationDir: File,
-        tempCacheDir: File,
+        tempCacheDir: File? = null,
         selectedPaths: Set<String> = emptySet(),
         conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
         onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<Int> = withContext(Dispatchers.IO) {
-        val stagedTar = File(tempCacheDir, "tar_ext_${System.nanoTime()}.tar")
-        try {
-            stageCompressedTar(archiveFile, stagedTar, compression, checkActive).getOrThrow()
-            TarUtils.extractEntries(
-                archiveFile = stagedTar,
-                selectedPaths = selectedPaths,
-                destinationDir = destinationDir,
-                isGzipCompressed = false,
-                conflictAction = conflictAction,
-                onProgress = onProgress,
-                checkActive = checkActive
-            )
-        } finally {
-            AtomicFileOps.deleteQuietly(stagedTar)
+        runCatching {
+            if (!archiveFile.exists() || !archiveFile.isFile) {
+                throw FileOperationException(FileOpError.NotFound)
+            }
+            val maxTotal = computeMaxTotalExtractBytes(destinationDir, archiveFile.length())
+            val baseLimits = ZipUtils.computeAdaptiveLimits(destinationDir)
+            val effectiveLimits = baseLimits.copy(maxTotalBytes = minOf(baseLimits.maxTotalBytes, maxTotal))
+            ActiveFileTracker.withActive(archiveFile) {
+                openDecompressor(FileInputStream(archiveFile), compression).use { input ->
+                    TarUtils.extractEntriesFromStream(
+                        inputStream = input,
+                        selectedPaths = selectedPaths,
+                        destinationDir = destinationDir,
+                        conflictAction = conflictAction,
+                        onProgress = onProgress,
+                        checkActive = checkActive,
+                        limits = effectiveLimits
+                    ).getOrThrow()
+                }
+            }
         }
     }
 
+    suspend fun extractSingleCompressedTarToTemp(
+        archiveFile: File,
+        compression: ExtendedTarCompression,
+        entryName: String,
+        targetTempFile: File,
+        checkActive: () -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!archiveFile.exists() || !archiveFile.isFile) {
+                throw FileOperationException(FileOpError.NotFound)
+            }
+            val maxTotal = computeMaxTotalExtractBytes(targetTempFile.parentFile ?: archiveFile.parentFile!!, archiveFile.length())
+            val baseLimits = ZipUtils.computeAdaptiveLimits(targetTempFile.parentFile ?: targetTempFile)
+            val effectiveLimits = baseLimits.copy(maxEntryBytes = minOf(baseLimits.maxEntryBytes, maxTotal))
+            ActiveFileTracker.withActive(archiveFile) {
+                openDecompressor(FileInputStream(archiveFile), compression).use { input ->
+                    TarUtils.extractSingleFromStream(
+                        inputStream = input,
+                        entryName = entryName,
+                        targetTempFile = targetTempFile,
+                        checkActive = checkActive,
+                        limits = effectiveLimits
+                    ).getOrThrow()
+                }
+            }
+        }
+    }
+
+    @Suppress("UNUSED_PARAMETER")
     suspend fun compressTarWith(
         sources: List<File>,
         outputArchive: File,
         compression: ExtendedTarCompression,
-        tempCacheDir: File,
+        tempCacheDir: File? = null,
         onProgress: (ZipProgressState) -> Unit = {},
         checkActive: () -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val stagedTar = File(tempCacheDir, "tar_build_${System.nanoTime()}.tar")
+            val parent = outputArchive.parentFile ?: throw FileOperationException(FileOpError.InvalidName)
+            if (SafePathGuard.isRestrictedAndroidPath(outputArchive.path)) {
+                throw FileOperationException(FileOpError.RestrictedPath)
+            }
+            if (!parent.exists() && !parent.mkdirs()) {
+                throw FileOperationException(FileOpError.DirectoryNotAccessible)
+            }
+            if (!SafePathGuard.isValidEntryName(outputArchive.name)) {
+                throw FileOperationException(FileOpError.InvalidName)
+            }
+            val estimatedBytes = sources.sumOf { AtomicFileOps.computeRequiredBytes(it) }
+            AtomicFileOps.checkFreeSpace(parent, (estimatedBytes / 2L).coerceAtLeast(1024L))
+
+            val outputCanon = runCatching { outputArchive.canonicalPath }.getOrDefault(outputArchive.absolutePath)
             val tmpOut = AtomicFileOps.tempFileFor(outputArchive)
-            val buf = ByteArray(IO_BUFFER_SIZE)
+            val tmpCanon = runCatching { tmpOut.canonicalPath }.getOrDefault(tmpOut.absolutePath)
             try {
-                TarUtils.compress(sources, stagedTar, TarUtils.OutputContainer.TAR, onByteProgress = onProgress, checkActive = checkActive)
-                    .getOrThrow()
-                BufferedInputStream(FileInputStream(stagedTar), IO_BUFFER_SIZE).use { input ->
-                    openCompressor(BufferedOutputStream(FileOutputStream(tmpOut), IO_BUFFER_SIZE), compression).use { out ->
-                        while (true) {
-                            checkActive()
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            out.write(buf, 0, r)
-                        }
-                        out.flush()
-                    }
+                openCompressor(BufferedOutputStream(FileOutputStream(tmpOut), IO_BUFFER_SIZE), compression).use { compOut ->
+                    TarUtils.compressToStream(
+                        sources = sources,
+                        tarOut = compOut,
+                        excludedCanonicalPaths = setOf(outputCanon, tmpCanon),
+                        estimatedTotalBytes = estimatedBytes,
+                        onByteProgress = onProgress,
+                        checkActive = checkActive
+                    )
                 }
                 checkActive()
                 AtomicFileOps.replaceAtomically(tmpOut, outputArchive)
@@ -672,40 +722,7 @@ object ExtendedArchiveUtils {
             } catch (t: Throwable) {
                 AtomicFileOps.deleteQuietly(tmpOut)
                 throw t
-            } finally {
-                AtomicFileOps.deleteQuietly(stagedTar)
             }
-        }
-    }
-
-    private fun stageCompressedTar(
-        archiveFile: File,
-        stagedTar: File,
-        compression: ExtendedTarCompression,
-        checkActive: () -> Unit
-    ): Result<File> = runCatching {
-        stagedTar.parentFile?.mkdirs()
-        val maxTotal = computeMaxTotalExtractBytes(stagedTar.parentFile ?: archiveFile.parentFile!!, archiveFile.length())
-        val buf = ByteArray(IO_BUFFER_SIZE)
-        var written = 0L
-        try {
-            openDecompressor(FileInputStream(archiveFile), compression).use { input ->
-                BufferedOutputStream(FileOutputStream(stagedTar), IO_BUFFER_SIZE).use { out ->
-                    while (true) {
-                        checkActive()
-                        val r = input.read(buf)
-                        if (r <= 0) break
-                        written += r
-                        if (written > maxTotal) throw FileOperationException(FileOpError.FileTooLarge)
-                        out.write(buf, 0, r)
-                    }
-                    out.flush()
-                }
-            }
-            stagedTar
-        } catch (t: Throwable) {
-            AtomicFileOps.deleteQuietly(stagedTar)
-            throw t
         }
     }
 

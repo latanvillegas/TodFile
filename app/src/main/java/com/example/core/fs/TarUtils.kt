@@ -90,37 +90,45 @@ object TarUtils {
         if (!archiveFile.exists() || !archiveFile.isFile) {
             throw FileOperationException(FileOpError.NotFound)
         }
-        val list = mutableListOf<ZipEntryItem>()
         openTarInput(archiveFile, isGzipCompressed).use { input ->
-            iterateEntries(input, maxEntries, checkActive) { hdr, stream ->
-                when (hdr.typeFlag) {
-                    TYPE_FILE, TYPE_FILE_OLD -> {
-                        list.add(
-                            ZipEntryItem(
-                                name = hdr.name,
-                                isDirectory = false,
-                                size = hdr.size,
-                                compressedSize = hdr.size,
-                                lastModified = hdr.mtimeMs
-                            )
+            listEntriesFromStream(input, maxEntries, checkActive).getOrThrow()
+        }
+    }
+
+    fun listEntriesFromStream(
+        inputStream: InputStream,
+        maxEntries: Int = 50_000,
+        checkActive: () -> Unit = {}
+    ): Result<List<ZipEntryItem>> = runCatching {
+        val list = mutableListOf<ZipEntryItem>()
+        iterateEntries(inputStream, maxEntries, checkActive) { hdr, stream ->
+            when (hdr.typeFlag) {
+                TYPE_FILE, TYPE_FILE_OLD -> {
+                    list.add(
+                        ZipEntryItem(
+                            name = hdr.name,
+                            isDirectory = false,
+                            size = hdr.size,
+                            compressedSize = hdr.size,
+                            lastModified = hdr.mtimeMs
                         )
-                        skipFully(stream, paddedSize(hdr.size))
-                    }
-                    TYPE_DIR -> {
-                        val dirName = if (hdr.name.endsWith("/")) hdr.name else "${hdr.name}/"
-                        list.add(
-                            ZipEntryItem(
-                                name = dirName,
-                                isDirectory = true,
-                                size = 0L,
-                                compressedSize = 0L,
-                                lastModified = hdr.mtimeMs
-                            )
-                        )
-                        if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
-                    }
-                    else -> throw FileOperationException(FileOpError.ArchiveUnsafe)
+                    )
+                    skipFully(stream, paddedSize(hdr.size))
                 }
+                TYPE_DIR -> {
+                    val dirName = if (hdr.name.endsWith("/")) hdr.name else "${hdr.name}/"
+                    list.add(
+                        ZipEntryItem(
+                            name = dirName,
+                            isDirectory = true,
+                            size = 0L,
+                            compressedSize = 0L,
+                            lastModified = hdr.mtimeMs
+                        )
+                    )
+                    if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
+                }
+                else -> throw FileOperationException(FileOpError.ArchiveUnsafe)
             }
         }
         list.sortedWith(compareBy<ZipEntryItem> { !it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
@@ -137,6 +145,30 @@ object TarUtils {
         limits: ZipLimits = ZipUtils.computeAdaptiveLimits(destinationDir)
     ): Result<Int> = runCatching {
         if (!archiveFile.exists() || !archiveFile.isFile) throw FileOperationException(FileOpError.NotFound)
+        ActiveFileTracker.withActive(archiveFile) {
+            openTarInput(archiveFile, isGzipCompressed).use { input ->
+                extractEntriesFromStream(
+                    inputStream = input,
+                    selectedPaths = selectedPaths,
+                    destinationDir = destinationDir,
+                    conflictAction = conflictAction,
+                    onProgress = onProgress,
+                    checkActive = checkActive,
+                    limits = limits
+                ).getOrThrow()
+            }
+        }
+    }
+
+    fun extractEntriesFromStream(
+        inputStream: InputStream,
+        selectedPaths: Set<String>,
+        destinationDir: File,
+        conflictAction: ConflictAction = ConflictAction.KEEP_BOTH,
+        onProgress: (ZipProgressState) -> Unit = {},
+        checkActive: () -> Unit = {},
+        limits: ZipLimits = ZipUtils.computeAdaptiveLimits(destinationDir)
+    ): Result<Int> = runCatching {
         if (SafePathGuard.isRestrictedAndroidPath(destinationDir.path)) {
             throw FileOperationException(FileOpError.RestrictedPath)
         }
@@ -159,118 +191,114 @@ object TarUtils {
         var totalBytesWritten = 0L
         var extractedCount = 0
 
-        ActiveFileTracker.withActive(archiveFile) {
-            try {
-                openTarInput(archiveFile, isGzipCompressed).use { input ->
-                    iterateEntries(input, limits.maxEntries, checkActive) { hdr, stream ->
-                        when (hdr.typeFlag) {
-                            TYPE_HARD_LINK, TYPE_SYMLINK, TYPE_CHAR_DEV, TYPE_BLOCK_DEV, TYPE_FIFO ->
-                                throw FileOperationException(FileOpError.ArchiveUnsafe)
-                            TYPE_FILE, TYPE_FILE_OLD, TYPE_DIR -> Unit
-                            else -> throw FileOperationException(FileOpError.ArchiveUnsafe)
-                        }
+        try {
+            iterateEntries(inputStream, limits.maxEntries, checkActive) { hdr, stream ->
+                when (hdr.typeFlag) {
+                    TYPE_HARD_LINK, TYPE_SYMLINK, TYPE_CHAR_DEV, TYPE_BLOCK_DEV, TYPE_FIFO ->
+                        throw FileOperationException(FileOpError.ArchiveUnsafe)
+                    TYPE_FILE, TYPE_FILE_OLD, TYPE_DIR -> Unit
+                    else -> throw FileOperationException(FileOpError.ArchiveUnsafe)
+                }
 
-                        val depth = hdr.name.replace('\\', '/').split('/').count { it.isNotEmpty() }
-                        if (depth > limits.maxEntryDepth) {
-                            throw FileOperationException(FileOpError.ArchiveUnsafe)
-                        }
-                        val intendedOut = SafePathGuard.resolveZipEntry(destinationDir, hdr.name).getOrThrow()
+                val depth = hdr.name.replace('\\', '/').split('/').count { it.isNotEmpty() }
+                if (depth > limits.maxEntryDepth) {
+                    throw FileOperationException(FileOpError.ArchiveUnsafe)
+                }
+                val intendedOut = SafePathGuard.resolveZipEntry(destinationDir, hdr.name).getOrThrow()
 
-                        if (!matches(hdr.name)) {
-                            if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
-                            return@iterateEntries
-                        }
+                if (!matches(hdr.name)) {
+                    if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
+                    return@iterateEntries
+                }
 
-                        if (intendedOut.exists() && SafePathGuard.isSymlink(intendedOut)) {
-                            throw FileOperationException(FileOpError.ArchiveUnsafe)
-                        }
+                if (intendedOut.exists() && SafePathGuard.isSymlink(intendedOut)) {
+                    throw FileOperationException(FileOpError.ArchiveUnsafe)
+                }
 
-                        if (hdr.typeFlag == TYPE_DIR) {
-                            if (!intendedOut.exists()) {
-                                createdDirs.add(intendedOut)
-                                if (!intendedOut.mkdirs() && !intendedOut.isDirectory) {
-                                    throw FileOperationException(FileOpError.DirectoryNotAccessible)
-                                }
-                            }
-                            if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
-                            return@iterateEntries
-                        }
-
-                        val outFile = if (intendedOut.exists()) {
-                            when (conflictAction) {
-                                ConflictAction.SKIP -> {
-                                    skipFully(stream, paddedSize(hdr.size))
-                                    return@iterateEntries
-                                }
-                                ConflictAction.KEEP_BOTH -> FileConflictResolver.uniqueSibling(intendedOut)
-                                ConflictAction.OVERWRITE -> intendedOut
-                            }
-                        } else intendedOut
-
-                        outFile.parentFile?.let { parent ->
-                            if (parent.exists() && SafePathGuard.isSymlink(parent)) {
-                                throw FileOperationException(FileOpError.ArchiveUnsafe)
-                            }
-                            if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
-                                throw FileOperationException(FileOpError.DirectoryNotAccessible)
-                            }
-                        }
-
-                        if (hdr.size > limits.maxEntryBytes || limits.maxTotalBytes - totalBytesWritten < hdr.size) {
-                            throw FileOperationException(FileOpError.ArchiveLimitExceeded)
-                        }
-                        if (hdr.size > 0L) {
-                            AtomicFileOps.checkFreeSpace(outFile.parentFile ?: destinationDir, hdr.size, SAFETY_RESERVE_BYTES)
-                        }
-
-                        val existed = outFile.exists()
-                        val temp = AtomicFileOps.tempFileFor(outFile)
-                        try {
-                            BufferedOutputStream(FileOutputStream(temp), IO_BUFFER_SIZE).use { out ->
-                                var remaining = hdr.size
-                                while (remaining > 0L) {
-                                    checkActive()
-                                    val toRead = minOf(remaining, buffer.size.toLong()).toInt()
-                                    val r = stream.read(buffer, 0, toRead)
-                                    if (r <= 0) throw FileOperationException(FileOpError.ArchiveCorrupted)
-                                    out.write(buffer, 0, r)
-                                    remaining -= r
-                                    totalBytesWritten += r
-                                }
-                                out.flush()
-                            }
-                            val pad = paddingBytes(hdr.size)
-                            if (pad > 0L) skipFully(stream, pad)
-                            if (hdr.mtimeMs > 0L) runCatching { temp.setLastModified(hdr.mtimeMs) }
-                            val bak = AtomicFileOps.replaceAtomically(temp, outFile, keepBackup = existed)
-                            if (bak != null) backups.add(outFile to bak)
-                            else if (!existed) createdFiles.add(outFile)
-                            extractedCount++
-                            onProgress(
-                                ZipProgressState(
-                                    completedItems = extractedCount,
-                                    totalItems = 0,
-                                    bytesProcessed = totalBytesWritten,
-                                    totalBytes = 0L,
-                                    currentName = hdr.name
-                                )
-                            )
-                        } catch (t: Throwable) {
-                            AtomicFileOps.deleteQuietly(temp)
-                            throw t
+                if (hdr.typeFlag == TYPE_DIR) {
+                    if (!intendedOut.exists()) {
+                        createdDirs.add(intendedOut)
+                        if (!intendedOut.mkdirs() && !intendedOut.isDirectory) {
+                            throw FileOperationException(FileOpError.DirectoryNotAccessible)
                         }
                     }
+                    if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
+                    return@iterateEntries
                 }
-                backups.forEach { (_, bak) -> AtomicFileOps.deleteQuietly(bak) }
-                extractedCount
-            } catch (t: Throwable) {
-                createdFiles.asReversed().forEach { AtomicFileOps.deleteQuietly(it) }
-                backups.asReversed().forEach { (orig, bak) -> AtomicFileOps.restoreFromBackup(bak, orig) }
-                createdDirs.asReversed().forEach { dir ->
-                    if (dir.isDirectory && dir.list().isNullOrEmpty()) AtomicFileOps.deleteQuietly(dir)
+
+                val outFile = if (intendedOut.exists()) {
+                    when (conflictAction) {
+                        ConflictAction.SKIP -> {
+                            skipFully(stream, paddedSize(hdr.size))
+                            return@iterateEntries
+                        }
+                        ConflictAction.KEEP_BOTH -> FileConflictResolver.uniqueSibling(intendedOut)
+                        ConflictAction.OVERWRITE -> intendedOut
+                    }
+                } else intendedOut
+
+                outFile.parentFile?.let { parent ->
+                    if (parent.exists() && SafePathGuard.isSymlink(parent)) {
+                        throw FileOperationException(FileOpError.ArchiveUnsafe)
+                    }
+                    if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                        throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                    }
                 }
-                throw t
+
+                if (hdr.size > limits.maxEntryBytes || limits.maxTotalBytes - totalBytesWritten < hdr.size) {
+                    throw FileOperationException(FileOpError.ArchiveLimitExceeded)
+                }
+                if (hdr.size > 0L) {
+                    AtomicFileOps.checkFreeSpace(outFile.parentFile ?: destinationDir, hdr.size, SAFETY_RESERVE_BYTES)
+                }
+
+                val existed = outFile.exists()
+                val temp = AtomicFileOps.tempFileFor(outFile)
+                try {
+                    BufferedOutputStream(FileOutputStream(temp), IO_BUFFER_SIZE).use { out ->
+                        var remaining = hdr.size
+                        while (remaining > 0L) {
+                            checkActive()
+                            val toRead = minOf(remaining, buffer.size.toLong()).toInt()
+                            val r = stream.read(buffer, 0, toRead)
+                            if (r <= 0) throw FileOperationException(FileOpError.ArchiveCorrupted)
+                            out.write(buffer, 0, r)
+                            remaining -= r
+                            totalBytesWritten += r
+                        }
+                        out.flush()
+                    }
+                    val pad = paddingBytes(hdr.size)
+                    if (pad > 0L) skipFully(stream, pad)
+                    if (hdr.mtimeMs > 0L) runCatching { temp.setLastModified(hdr.mtimeMs) }
+                    val bak = AtomicFileOps.replaceAtomically(temp, outFile, keepBackup = existed)
+                    if (bak != null) backups.add(outFile to bak)
+                    else if (!existed) createdFiles.add(outFile)
+                    extractedCount++
+                    onProgress(
+                        ZipProgressState(
+                            completedItems = extractedCount,
+                            totalItems = 0,
+                            bytesProcessed = totalBytesWritten,
+                            totalBytes = 0L,
+                            currentName = hdr.name
+                        )
+                    )
+                } catch (t: Throwable) {
+                    AtomicFileOps.deleteQuietly(temp)
+                    throw t
+                }
             }
+            backups.forEach { (_, bak) -> AtomicFileOps.deleteQuietly(bak) }
+            extractedCount
+        } catch (t: Throwable) {
+            createdFiles.asReversed().forEach { AtomicFileOps.deleteQuietly(it) }
+            backups.asReversed().forEach { (orig, bak) -> AtomicFileOps.restoreFromBackup(bak, orig) }
+            createdDirs.asReversed().forEach { dir ->
+                if (dir.isDirectory && dir.list().isNullOrEmpty()) AtomicFileOps.deleteQuietly(dir)
+            }
+            throw t
         }
     }
 
@@ -283,51 +311,123 @@ object TarUtils {
         limits: ZipLimits = ZipUtils.computeAdaptiveLimits(targetTempFile.parentFile ?: targetTempFile)
     ): Result<File> = runCatching {
         if (!archiveFile.exists()) throw FileOperationException(FileOpError.NotFound)
+        ActiveFileTracker.withActive(archiveFile) {
+            openTarInput(archiveFile, isGzipCompressed).use { input ->
+                extractSingleFromStream(input, entryName, targetTempFile, checkActive, limits).getOrThrow()
+            }
+        }
+    }
+
+    fun extractSingleFromStream(
+        inputStream: InputStream,
+        entryName: String,
+        targetTempFile: File,
+        checkActive: () -> Unit = {},
+        limits: ZipLimits = ZipUtils.computeAdaptiveLimits(targetTempFile.parentFile ?: targetTempFile)
+    ): Result<File> = runCatching {
         val normTarget = entryName.replace('\\', '/').trim('/')
         val buffer = ByteArray(IO_BUFFER_SIZE)
         val partial = AtomicFileOps.tempFileFor(targetTempFile)
         var found = false
 
-        ActiveFileTracker.withActive(archiveFile) {
-            try {
-                openTarInput(archiveFile, isGzipCompressed).use { input ->
-                    iterateEntries(input, limits.maxEntries, checkActive) { hdr, stream ->
-                        if (found) {
-                            if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
-                            return@iterateEntries
-                        }
-                        val normCur = hdr.name.replace('\\', '/').trim('/')
-                        if (normCur == normTarget && (hdr.typeFlag == TYPE_FILE || hdr.typeFlag == TYPE_FILE_OLD)) {
-                            if (hdr.size > limits.maxEntryBytes) {
-                                throw FileOperationException(FileOpError.ArchiveLimitExceeded)
-                            }
-                            BufferedOutputStream(FileOutputStream(partial), IO_BUFFER_SIZE).use { out ->
-                                var remaining = hdr.size
-                                while (remaining > 0L) {
-                                    checkActive()
-                                    val toRead = minOf(remaining, buffer.size.toLong()).toInt()
-                                    val r = stream.read(buffer, 0, toRead)
-                                    if (r <= 0) throw FileOperationException(FileOpError.ArchiveCorrupted)
-                                    out.write(buffer, 0, r)
-                                    remaining -= r
-                                }
-                                out.flush()
-                            }
-                            found = true
-                        } else {
-                            if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
-                        }
-                    }
+        try {
+            iterateEntries(inputStream, limits.maxEntries, checkActive) { hdr, stream ->
+                if (found) {
+                    if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
+                    return@iterateEntries
                 }
-                if (!found) throw FileOperationException(FileOpError.NotFound)
-                AtomicFileOps.replaceAtomically(partial, targetTempFile)
-                targetTempFile
-            } catch (t: Throwable) {
-                AtomicFileOps.deleteQuietly(partial)
-                AtomicFileOps.deleteQuietly(targetTempFile)
-                throw t
+                val normCur = hdr.name.replace('\\', '/').trim('/')
+                if (normCur == normTarget && (hdr.typeFlag == TYPE_FILE || hdr.typeFlag == TYPE_FILE_OLD)) {
+                    if (hdr.size > limits.maxEntryBytes) {
+                        throw FileOperationException(FileOpError.ArchiveLimitExceeded)
+                    }
+                    BufferedOutputStream(FileOutputStream(partial), IO_BUFFER_SIZE).use { out ->
+                        var remaining = hdr.size
+                        while (remaining > 0L) {
+                            checkActive()
+                            val toRead = minOf(remaining, buffer.size.toLong()).toInt()
+                            val r = stream.read(buffer, 0, toRead)
+                            if (r <= 0) throw FileOperationException(FileOpError.ArchiveCorrupted)
+                            out.write(buffer, 0, r)
+                            remaining -= r
+                        }
+                        out.flush()
+                    }
+                    found = true
+                } else {
+                    if (hdr.size > 0L) skipFully(stream, paddedSize(hdr.size))
+                }
+            }
+            if (!found) throw FileOperationException(FileOpError.NotFound)
+            AtomicFileOps.replaceAtomically(partial, targetTempFile)
+            targetTempFile
+        } catch (t: Throwable) {
+            AtomicFileOps.deleteQuietly(partial)
+            AtomicFileOps.deleteQuietly(targetTempFile)
+            throw t
+        }
+    }
+
+    /**
+     * Streams a POSIX USTAR/GNU TAR archive directly onto [tarOut] without touching temporary files.
+     */
+    fun compressToStream(
+        sources: List<File>,
+        tarOut: OutputStream,
+        excludedCanonicalPaths: Set<String> = emptySet(),
+        estimatedTotalBytes: Long = 0L,
+        onByteProgress: (ZipProgressState) -> Unit = {},
+        checkActive: () -> Unit = {}
+    ) {
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+        val visitedDirs = HashSet<String>()
+        var count = 0
+        var bytesProcessed = 0L
+
+        fun addEntry(file: File, basePrefix: String) {
+            checkActive()
+            if (SafePathGuard.isRestrictedAndroidPath(file.path)) return
+            val canon = runCatching { file.canonicalPath }.getOrNull() ?: return
+            if (canon in excludedCanonicalPaths) return
+
+            val relPath = if (basePrefix.isEmpty()) file.name else "$basePrefix/${file.name}"
+            if (file.isDirectory) {
+                if (SafePathGuard.isSymlink(file)) return
+                if (!visitedDirs.add(canon)) return
+                writeTarHeader(tarOut, "$relPath/", 0L, file.lastModified(), TYPE_DIR)
+                file.listFiles().orEmpty().forEach { child -> addEntry(child, relPath) }
+            } else if (file.isFile) {
+                val size = file.length().coerceAtLeast(0L)
+                writeTarHeader(tarOut, relPath, size, file.lastModified(), TYPE_FILE)
+                BufferedInputStream(FileInputStream(file), IO_BUFFER_SIZE).use { input ->
+                    var written = 0L
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        checkActive()
+                        tarOut.write(buffer, 0, read)
+                        written += read
+                        bytesProcessed += read
+                    }
+                    if (written != size) throw FileOperationException(FileOpError.IoFailure)
+                }
+                val pad = paddingBytes(size).toInt()
+                if (pad > 0) tarOut.write(ByteArray(pad))
+                count++
+                onByteProgress(
+                    ZipProgressState(
+                        completedItems = count,
+                        totalItems = 0,
+                        bytesProcessed = bytesProcessed,
+                        totalBytes = estimatedTotalBytes,
+                        currentName = relPath
+                    )
+                )
             }
         }
+
+        sources.forEach { src -> addEntry(src, "") }
+        tarOut.write(ByteArray(BLOCK_SIZE * 2))
+        tarOut.flush()
     }
 
     /**

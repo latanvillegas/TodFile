@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Emerald-teal shield with central keyhole cutout for Private Vault -->
+    <path
+        android:fillColor="#00BFA5"
+        android:fillType="evenOdd"
+        android:pathData="M32,8 L52,16 V30 C52,43.5 43.4,53.2 32,57 C20.6,53.2 12,43.5 12,30 V16 L32,8 Z M32,23 C28.7,23 26,25.7 26,29 C26,31.2 27.2,33.1 29,34.1 V42 H35 V34.1 C36.8,33.1 38,31.2 38,29 C38,25.7 35.3,23 32,23 Z" />
+</vector>

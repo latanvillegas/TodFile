@@ -1059,4 +1059,74 @@
     <string name="apps_cache_system_cancelled">Cleanup canceled.</string>
     <string name="apps_cache_system_failed">System did not confirm cleanup.</string>
     <string name="apps_cache_action_unavailable">System action unavailable on this device.</string>
+
+    <!-- Per-App Language, Private Vault, Incremental ZIP, EXIF Cleaner, PDF API 35 & Folder Sync -->
+    <string name="settings_language_title">App language</string>
+    <string name="settings_lang_system">System default</string>
+    <string name="settings_lang_es">Español</string>
+    <string name="settings_lang_en">English</string>
+
+    <string name="vault_title">Private Vault</string>
+    <string name="vault_title_short">Vault</string>
+    <string name="vault_home_subtitle">AES-256 encrypted</string>
+    <string name="vault_section_title">Private Vault (AES-256-GCM)</string>
+    <string name="vault_open_from_settings">Open Private Vault</string>
+    <string name="vault_settings_subtitle">Offline encrypted storage isolated from external apps</string>
+    <string name="vault_auto_lock_title">Auto-lock Vault in background</string>
+    <string name="vault_auto_lock_sub">Zeroizes Vault key when TodFiles leaves foreground</string>
+    <string name="vault_crypto_badge">Offline AES-256-GCM · PBKDF2-SHA256</string>
+    <string name="vault_setup_title">Create Private Vault</string>
+    <string name="vault_setup_desc">Set a local PIN or passphrase (at least 4 characters). Files and filenames are encrypted offline with AES-256-GCM. If you forget your PIN, Vault contents cannot be recovered.</string>
+    <string name="vault_unlock_title">Unlock Private Vault</string>
+    <string name="vault_enter_pin_hint">PIN or passphrase</string>
+    <string name="vault_current_pin_hint">Current PIN or passphrase</string>
+    <string name="vault_new_pin_hint">New PIN or passphrase</string>
+    <string name="vault_confirm_pin_hint">Confirm PIN or passphrase</string>
+    <string name="vault_create_btn">Create Vault</string>
+    <string name="vault_unlock_btn">Unlock</string>
+    <string name="vault_wrong_pin">Incorrect PIN or passphrase</string>
+    <string name="vault_pin_min_error">Enter at least 4 characters</string>
+    <string name="vault_pin_mismatch_error">Confirmation does not match</string>
+    <string name="vault_created_toast">Private Vault created</string>
+    <string name="vault_locked_toast">Private Vault locked</string>
+    <string name="vault_lock_now">Lock Vault now</string>
+    <string name="vault_change_pin">Change Vault PIN</string>
+    <string name="vault_pin_changed_toast">Vault PIN updated and re-encrypted</string>
+    <string name="vault_empty">Private Vault is empty. Tap + to encrypt and store files offline.</string>
+    <string name="vault_import_files">Import to Vault</string>
+    <string name="vault_import_mode_move">Move (delete original)</string>
+    <string name="vault_import_mode_copy">Keep original copy</string>
+    <string name="vault_move_here">Vault</string>
+    <string name="vault_unlock_to_import_toast">Unlock Private Vault to finish moving selected files</string>
+    <string name="vault_imported_count">Encrypted %1$d file(s) into Vault</string>
+    <string name="vault_restored_count">Restored %1$d file(s) from Vault</string>
+    <string name="vault_export_to_folder">Export copy…</string>
+    <string name="vault_exported_count">Exported %1$d decrypted copy(ies)</string>
+
+    <string name="archive_add_files">Add files to ZIP</string>
+    <string name="archive_remove_entries_title">Remove from ZIP?</string>
+    <string name="archive_remove_entries_body">Remove %1$d selected item(s) from this ZIP archive?</string>
+    <string name="archive_updated_toast">ZIP archive updated (%1$d)</string>
+
+    <string name="exif_detected_summary">Removable metadata (%1$s): %2$s</string>
+    <string name="exif_clean_save_copy">Save clean copy</string>
+    <string name="exif_clean_in_place">Strip metadata</string>
+    <string name="exif_already_clean">No EXIF, GPS, or XMP tracking metadata detected</string>
+    <string name="exif_cleaned_done">Metadata stripped: %1$s (-%2$s)</string>
+
+    <string name="pdf_extract_page_text">Extract page %1$d text</string>
+    <string name="pdf_page_text_empty">No selectable text on this page</string>
+    <string name="editor_regex_invalid">Invalid regular expression</string>
+
+    <string name="compare_sync_a_to_b">Sync A → B (%1$d)</string>
+    <string name="compare_sync_b_to_a">Sync B → A (%1$d)</string>
+    <string name="compare_sync_confirm_title">Sync folders (%1$s)?</string>
+    <string name="compare_sync_confirm_body">Copy and update %1$d missing or modified file(s) (%2$s)? Extra files in the destination will NOT be deleted.</string>
+    <string name="compare_sync_done">Synchronized %1$d file(s)</string>
+
+    <string name="saf_move_to_local_trash">Move to local Recycle bin</string>
+    <plurals name="moved_to_trash_count">
+        <item quantity="one">Moved %1$d item to Recycle bin</item>
+        <item quantity="other">Moved %1$d items to Recycle bin</item>
+    </plurals>
 </resources>

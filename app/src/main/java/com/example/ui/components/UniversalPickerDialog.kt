@@ -355,141 +355,59 @@ fun UniversalPickerDialog(
                     }
 
                     // Breadcrumbs + Up + Create Folder
-                    val crumbSegments = remember(currentDir) {
-                        val trimmed = currentDir.trimEnd('/')
-                        if (trimmed.isEmpty()) listOf("/" to "/")
-                        else {
-                            val parts = trimmed.split('/').filter { it.isNotEmpty() }
-                            var acc = ""
-                            parts.map { seg ->
-                                acc += "/$seg"
-                                seg to acc
+                    val crumbSegments = remember(currentDir) { buildFilePathBreadcrumbs(currentDir) }
+                    ExplorerBreadcrumbStrip(
+                        crumbs = crumbSegments,
+                        onSelectCrumb = { _, item -> currentDir = item.key },
+                        canNavigateUp = File(currentDir).parentFile != null,
+                        onNavigateUp = {
+                            val parent = File(currentDir).parentFile
+                            if (parent != null && parent.absolutePath != currentDir) {
+                                currentDir = parent.absolutePath
                             }
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                val parent = File(currentDir).parentFile
-                                if (parent != null && parent.absolutePath != currentDir) {
-                                    currentDir = parent.absolutePath
-                                }
-                            },
-                            enabled = File(currentDir).parentFile != null
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ArrowUpward,
-                                contentDescription = stringResource(R.string.cd_parent_folder)
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            crumbSegments.forEachIndexed { idx, (label, path) ->
-                                if (idx > 0) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = ext.mutedText,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (idx == crumbSegments.lastIndex) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = if (idx == crumbSegments.lastIndex) MaterialTheme.colorScheme.onSurface else ext.mutedText,
-                                    modifier = Modifier
-                                        .clickable { currentDir = path }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                        if (mode == PickerMode.FOLDER && !dirRestricted && dirWritable) {
-                            IconButton(
-                                onClick = {
-                                    newFolderName = ""
-                                    newFolderError = null
-                                    showNewFolderPrompt = !showNewFolderPrompt
-                                },
-                                modifier = Modifier.testTag("picker_new_folder_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CreateNewFolder,
-                                    contentDescription = stringResource(R.string.action_new_folder),
-                                    tint = TodFilesColors.SettingsTeal
-                                )
-                            }
-                        }
-                    }
+                        },
+                        showNewFolderButton = mode == PickerMode.FOLDER && !dirRestricted && dirWritable,
+                        onToggleNewFolder = {
+                            newFolderName = ""
+                            newFolderError = null
+                            showNewFolderPrompt = !showNewFolderPrompt
+                        },
+                        newFolderButtonTag = "picker_new_folder_btn"
+                    )
 
                     // Inline Create Folder row
                     if (showNewFolderPrompt) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = newFolderName,
-                                    onValueChange = {
-                                        newFolderName = it
-                                        newFolderError = null
-                                    },
-                                    label = { Text(stringResource(R.string.action_new_folder)) },
-                                    singleLine = true,
-                                    isError = newFolderError != null,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = {
-                                        val clean = newFolderName.trim()
-                                        if (clean.isEmpty() || !SafePathGuard.isValidEntryName(clean)) {
-                                            newFolderError = errInvalidFolder
-                                            return@Button
-                                        }
-                                        val target = SafePathGuard.resolveSafeChild(File(currentDir), clean).getOrNull()
-                                        if (target == null) {
-                                            newFolderError = errInvalidFolder
-                                            return@Button
-                                        }
-                                        if (target.exists()) {
-                                            newFolderError = errFolderExists
-                                            return@Button
-                                        }
-                                        if (target.mkdirs()) {
-                                            showNewFolderPrompt = false
-                                            currentDir = target.absolutePath
-                                            reloadTick++
-                                        } else {
-                                            newFolderError = errFolderFailed
-                                        }
-                                    }
-                                ) {
-                                    Text(stringResource(R.string.action_create))
+                        InlineNewFolderBar(
+                            folderName = newFolderName,
+                            onFolderNameChange = {
+                                newFolderName = it
+                                newFolderError = null
+                            },
+                            errorText = newFolderError,
+                            onCreateClick = {
+                                val clean = newFolderName.trim()
+                                if (clean.isEmpty() || !SafePathGuard.isValidEntryName(clean)) {
+                                    newFolderError = errInvalidFolder
+                                    return@InlineNewFolderBar
+                                }
+                                val target = SafePathGuard.resolveSafeChild(File(currentDir), clean).getOrNull()
+                                if (target == null) {
+                                    newFolderError = errInvalidFolder
+                                    return@InlineNewFolderBar
+                                }
+                                if (target.exists()) {
+                                    newFolderError = errFolderExists
+                                    return@InlineNewFolderBar
+                                }
+                                if (target.mkdirs()) {
+                                    showNewFolderPrompt = false
+                                    currentDir = target.absolutePath
+                                    reloadTick++
+                                } else {
+                                    newFolderError = errFolderFailed
                                 }
                             }
-                            if (newFolderError != null) {
-                                Text(
-                                    text = newFolderError!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
+                        )
                     }
 
                     // Search & Sort row

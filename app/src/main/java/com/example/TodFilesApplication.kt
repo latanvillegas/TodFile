@@ -26,6 +26,9 @@ class TodFilesApplication : Application() {
         // Reconcile before an externally launched picker/provider can handle a request.
         val mode = com.example.data.AppPreferences.readExternalAccessMode(appCtx)
         com.example.data.ExternalIntegrationManager.applyMode(appCtx, mode)
+        appScope.launch {
+            com.example.data.AppShortcutsHelper.publishDynamicShortcuts(appCtx)
+        }
     }
 
     @Suppress("DEPRECATION")

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +32,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LightMode
@@ -82,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.fs.ActiveFileTracker
+import com.example.ui.components.copyToClipboard
 import com.example.ui.theme.LocalTodFilesColors
 import com.example.ui.theme.TodFilesColors
 import com.example.ui.theme.TodFilesRadius
@@ -728,7 +734,9 @@ fun PdfViewerScreen(
 
     if (showSearchDialog) {
         var query by remember { mutableStateOf("") }
-        val api35Supported = Build.VERSION.SDK_INT >= 35
+        var isSearchingPdf by remember { mutableStateOf(false) }
+        var extractedPageText by remember { mutableStateOf<String?>(null) }
+        val api35Supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
         AlertDialog(
             onDismissRequest = { showSearchDialog = false },
             shape = TodFilesRadius.OneUiCard,
@@ -746,8 +754,12 @@ fun PdfViewerScreen(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            label = { Text(stringResource(R.string.pdf_search_hint)) }
+                            label = { Text(stringResource(R.string.pdf_search_hint)) },
+                            modifier = Modifier.fillMaxWidth()
                         )
+                        if (isSearchingPdf) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
                         searchMessage?.let {
                             Text(it, style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
                         }
@@ -763,39 +775,81 @@ fun PdfViewerScreen(
                                 }
                             }
                         }
+                        HorizontalDivider(thickness = 1.dp, color = ext.border)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                enabled = !isSearchingPdf && rendererHolder != null,
+                                onClick = {
+                                    val holder = rendererHolder ?: return@TextButton
+                                    isSearchingPdf = true
+                                    scope.launch {
+                                        val txt = withContext(Dispatchers.IO) {
+                                            renderMutex.withLock {
+                                                PdfApi35TextHelper.extractPageText(holder.second, currentPage)
+                                            }
+                                        }
+                                        extractedPageText = txt.ifBlank { resources.getString(R.string.pdf_page_text_empty) }
+                                        isSearchingPdf = false
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.pdf_extract_page_text, currentPage + 1))
+                            }
+                            if (!extractedPageText.isNullOrBlank()) {
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    copyToClipboard(context, displayName, extractedPageText!!)
+                                }) {
+                                    Text(stringResource(R.string.action_copy))
+                                }
+                            }
+                        }
+                        extractedPageText?.let { pageTxt ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, ext.border, RoundedCornerShape(10.dp))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            ) {
+                                Text(pageTxt, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
                 if (api35Supported) {
                     TextButton(
-                        enabled = query.isNotBlank() && rendererHolder != null,
+                        enabled = query.isNotBlank() && rendererHolder != null && !isSearchingPdf,
                         onClick = {
                             val holder = rendererHolder ?: return@TextButton
                             val needle = query.trim()
-                            CoroutineScope(Dispatchers.IO).launch {
-                                val matches = renderMutex.withLock {
-                                    buildList {
-                                        for (i in 0 until pageCount) {
-                                            val hit = runCatching {
-                                                holder.second.openPage(i).use { p ->
-                                                    val method = p.javaClass.getMethod("searchText", String::class.java)
-                                                    val res = method.invoke(p, needle) as? List<*>
-                                                    res != null && res.isNotEmpty()
+                            isSearchingPdf = true
+                            scope.launch {
+                                val matches = withContext(Dispatchers.IO) {
+                                    renderMutex.withLock {
+                                        buildList {
+                                            for (i in 0 until pageCount) {
+                                                coroutineContext.ensureActive()
+                                                if (PdfApi35TextHelper.pageContainsText(holder.second, i, needle)) {
+                                                    add(i)
                                                 }
-                                            }.getOrDefault(false)
-                                            if (hit) add(i)
+                                            }
                                         }
                                     }
                                 }
-                                withContext(Dispatchers.Main) {
-                                    searchResults = matches
-                                    searchMessage = if (matches.isEmpty()) {
-                                        resources.getString(R.string.pdf_search_no_results)
-                                    } else {
-                                        resources.getQuantityString(R.plurals.pdf_search_matches, matches.size, matches.size)
-                                    }
+                                searchResults = matches
+                                searchMessage = if (matches.isEmpty()) {
+                                    resources.getString(R.string.pdf_search_no_results)
+                                } else {
+                                    resources.getQuantityString(R.plurals.pdf_search_matches, matches.size, matches.size)
                                 }
+                                isSearchingPdf = false
                             }
                         }
                     ) { Text(stringResource(R.string.action_search)) }
@@ -808,10 +862,27 @@ fun PdfViewerScreen(
             dismissButton = {
                 if (api35Supported) {
                     TextButton(onClick = { showSearchDialog = false }) {
-                        Text(stringResource(R.string.action_cancel))
+                        Text(stringResource(R.string.action_close))
                     }
                 }
             }
         )
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+private object PdfApi35TextHelper {
+    fun pageContainsText(renderer: PdfRenderer, pageIndex: Int, query: String): Boolean =
+        runCatching {
+            renderer.openPage(pageIndex).use { page ->
+                page.searchText(query).isNotEmpty()
+            }
+        }.getOrDefault(false)
+
+    fun extractPageText(renderer: PdfRenderer, pageIndex: Int): String =
+        runCatching {
+            renderer.openPage(pageIndex).use { page ->
+                page.textContents.joinToString("\n") { it.text }.trim()
+            }
+        }.getOrDefault("")
 }

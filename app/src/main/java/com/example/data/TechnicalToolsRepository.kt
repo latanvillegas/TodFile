@@ -793,6 +793,84 @@ class TechnicalToolsRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Safe 1-way additive/updating folder synchronization:
+     * Copies missing and modified files from source to destination atomically via temp file + fsync + replace,
+     * never deleting extra files in destination.
+     */
+    suspend fun syncFoldersOneWay(
+        leftDir: File,
+        rightDir: File,
+        diffEntries: List<FolderDiffEntry>,
+        syncLeftToRight: Boolean
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val srcRoot = if (syncLeftToRight) leftDir else rightDir
+            val dstRoot = if (syncLeftToRight) rightDir else leftDir
+            if (!srcRoot.isDirectory || !dstRoot.isDirectory) {
+                throw FileOperationException(FileOpError.DirectoryNotAccessible)
+            }
+            if (SafePathGuard.isRestrictedAndroidPath(srcRoot.path) ||
+                SafePathGuard.isRestrictedAndroidPath(dstRoot.path)
+            ) {
+                throw FileOperationException(FileOpError.RestrictedPath)
+            }
+            val missingStatus = if (syncLeftToRight) FolderDiffStatus.LEFT_ONLY else FolderDiffStatus.RIGHT_ONLY
+            var syncedFiles = 0
+            val copyBuf = ByteArray(IO_BUFFER_SIZE)
+
+            for (entry in diffEntries) {
+                coroutineContext.ensureActive()
+                if (entry.status != missingStatus && entry.status != FolderDiffStatus.MODIFIED) continue
+                val normRel = com.example.core.fs.BoundedZipIo.normalizeInternalPath(entry.relativePath)
+                if (normRel.isEmpty()) continue
+                val srcFile = File(srcRoot, normRel)
+                val dstFile = File(dstRoot, normRel)
+                if (!SafePathGuard.isWithinBase(srcRoot, srcFile) || !SafePathGuard.isWithinBase(dstRoot, dstFile)) {
+                    throw FileOperationException(FileOpError.RestrictedPath)
+                }
+                if (entry.isDirectory || srcFile.isDirectory) {
+                    if (!dstFile.exists()) dstFile.mkdirs()
+                    continue
+                }
+                if (!srcFile.isFile) continue
+                val parent = dstFile.parentFile ?: continue
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw FileOperationException(FileOpError.DirectoryNotAccessible)
+                }
+                val expectedBytes = srcFile.length()
+                AtomicFileOps.checkFreeSpace(parent, expectedBytes + 4096L)
+                val tmp = AtomicFileOps.tempFileFor(dstFile, uniqueNonce = true)
+                try {
+                    var written = 0L
+                    FileInputStream(srcFile).use { input ->
+                        java.io.FileOutputStream(tmp).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val r = input.read(copyBuf)
+                                if (r <= 0) break
+                                output.write(copyBuf, 0, r)
+                                written += r
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (written != expectedBytes) {
+                        throw FileOperationException(FileOpError.IoFailure)
+                    }
+                    AtomicFileOps.syncFile(tmp)
+                    AtomicFileOps.replaceAtomically(tmp, dstFile)
+                    runCatching { dstFile.setLastModified(srcFile.lastModified()) }
+                    syncedFiles++
+                } catch (t: Throwable) {
+                    AtomicFileOps.deleteQuietly(tmp)
+                    throw t
+                }
+            }
+            syncedFiles
+        }
+    }
+
     private data class TreeMeta(val isDir: Boolean, val size: Long, val lastModified: Long)
 
     private suspend fun collectRelativeTree(root: File): Map<String, TreeMeta> {

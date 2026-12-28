@@ -734,6 +734,14 @@ fun CompareScreen(
                 }
             }
         } else if (folderEntries.isNotEmpty()) {
+            var pendingSyncLeftToRight by remember { mutableStateOf<Boolean?>(null) }
+            var syncNotice by remember { mutableStateOf<String?>(null) }
+            val syncAtoBCount = remember(folderEntries) {
+                folderEntries.count { !it.isDirectory && (it.status == FolderDiffStatus.LEFT_ONLY || it.status == FolderDiffStatus.MODIFIED) }
+            }
+            val syncBtoACount = remember(folderEntries) {
+                folderEntries.count { !it.isDirectory && (it.status == FolderDiffStatus.RIGHT_ONLY || it.status == FolderDiffStatus.MODIFIED) }
+            }
             val filtered = remember(folderEntries, folderFilter) {
                 if (folderFilter == null) folderEntries else folderEntries.filter { it.status == folderFilter }
             }
@@ -754,6 +762,32 @@ fun CompareScreen(
                         FilterChip(selected = folderFilter == st, onClick = { folderFilter = st }, label = { Text("$sym ($count)") })
                     }
                 }
+            }
+            if (syncAtoBCount > 0 || syncBtoACount > 0) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !isRunning && syncAtoBCount > 0,
+                        onClick = { pendingSyncLeftToRight = true },
+                        shape = TodFilesRadius.Pill,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.compare_sync_a_to_b, syncAtoBCount), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        enabled = !isRunning && syncBtoACount > 0,
+                        onClick = { pendingSyncLeftToRight = false },
+                        shape = TodFilesRadius.Pill,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.compare_sync_b_to_a, syncBtoACount), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            syncNotice?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = TodFilesColors.SuccessGreen, modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
             }
             HorizontalDivider(thickness = 1.dp, color = ext.border)
             LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -796,6 +830,44 @@ fun CompareScreen(
                         }
                     }
                 }
+            }
+
+            pendingSyncLeftToRight?.let { leftToRight ->
+                val count = if (leftToRight) syncAtoBCount else syncBtoACount
+                val dirLabel = if (leftToRight) "A → B" else "B → A"
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingSyncLeftToRight = null },
+                    shape = TodFilesRadius.OneUiCard,
+                    title = { Text(stringResource(R.string.compare_sync_confirm_title, dirLabel)) },
+                    text = { Text(stringResource(R.string.compare_sync_confirm_body, count, dirLabel)) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            pendingSyncLeftToRight = null
+                            val rightFile = File(rightInput.trim())
+                            isRunning = true
+                            errorMsg = null
+                            syncNotice = null
+                            compareJob = scope.launch {
+                                techTools.syncFoldersOneWay(leftFile, rightFile, folderEntries, leftToRight)
+                                    .onSuccess { n ->
+                                        syncNotice = resources.getString(R.string.compare_sync_done, n)
+                                        techTools.compareFolders(leftFile, rightFile) { partial, _ ->
+                                            folderEntries = partial
+                                        }
+                                    }
+                                    .onFailure { errorMsg = FileOpErrorMapper.toMessage(context, it) }
+                                isRunning = false
+                            }
+                        }) {
+                            Text(stringResource(R.string.action_ok))
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { pendingSyncLeftToRight = null }) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    }
+                )
             }
         }
     }

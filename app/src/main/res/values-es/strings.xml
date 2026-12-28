@@ -1059,4 +1059,74 @@
     <string name="apps_cache_system_cancelled">Limpieza cancelada.</string>
     <string name="apps_cache_system_failed">El sistema no confirmó la limpieza.</string>
     <string name="apps_cache_action_unavailable">Acción del sistema no disponible en este dispositivo.</string>
+
+    <!-- Idioma integrado, Bóveda Privada, ZIP incremental, Limpiador EXIF, PDF API 35 y Sincronización -->
+    <string name="settings_language_title">Idioma de la aplicación</string>
+    <string name="settings_lang_system">Predeterminado del sistema</string>
+    <string name="settings_lang_es">Español</string>
+    <string name="settings_lang_en">English</string>
+
+    <string name="vault_title">Bóveda privada</string>
+    <string name="vault_title_short">Bóveda</string>
+    <string name="vault_home_subtitle">Cifrado AES-256</string>
+    <string name="vault_section_title">Bóveda privada (AES-256-GCM)</string>
+    <string name="vault_open_from_settings">Abrir Bóveda privada</string>
+    <string name="vault_settings_subtitle">Almacenamiento cifrado offline aislado de otras apps</string>
+    <string name="vault_auto_lock_title">Bloquear Bóveda al salir a segundo plano</string>
+    <string name="vault_auto_lock_sub">Borra la clave en memoria al minimizar TodFiles</string>
+    <string name="vault_crypto_badge">AES-256-GCM offline · PBKDF2-SHA256</string>
+    <string name="vault_setup_title">Crear Bóveda privada</string>
+    <string name="vault_setup_desc">Define un PIN o clave local (mínimo 4 caracteres). Tus archivos y sus nombres se cifran 100 % offline con AES-256-GCM. Si olvidas la clave, el contenido no podrá recuperarse.</string>
+    <string name="vault_unlock_title">Desbloquear Bóveda privada</string>
+    <string name="vault_enter_pin_hint">PIN o contraseña</string>
+    <string name="vault_current_pin_hint">PIN o contraseña actual</string>
+    <string name="vault_new_pin_hint">Nuevo PIN o contraseña</string>
+    <string name="vault_confirm_pin_hint">Confirmar PIN o contraseña</string>
+    <string name="vault_create_btn">Crear Bóveda</string>
+    <string name="vault_unlock_btn">Desbloquear</string>
+    <string name="vault_wrong_pin">PIN o contraseña incorrectos</string>
+    <string name="vault_pin_min_error">Introduce al menos 4 caracteres</string>
+    <string name="vault_pin_mismatch_error">La confirmación no coincide</string>
+    <string name="vault_created_toast">Bóveda privada creada</string>
+    <string name="vault_locked_toast">Bóveda privada bloqueada</string>
+    <string name="vault_lock_now">Bloquear Bóveda ahora</string>
+    <string name="vault_change_pin">Cambiar clave de Bóveda</string>
+    <string name="vault_pin_changed_toast">Clave actualizada y Bóveda recifrada</string>
+    <string name="vault_empty">La Bóveda privada está vacía. Pulsa + para cifrar y guardar archivos offline.</string>
+    <string name="vault_import_files">Importar a Bóveda</string>
+    <string name="vault_import_mode_move">Mover (borrar original)</string>
+    <string name="vault_import_mode_copy">Conservar copia original</string>
+    <string name="vault_move_here">Bóveda</string>
+    <string name="vault_unlock_to_import_toast">Desbloquea la Bóveda privada para completar el traslado</string>
+    <string name="vault_imported_count">%1$d archivo(s) cifrado(s) en la Bóveda</string>
+    <string name="vault_restored_count">%1$d archivo(s) restaurado(s) desde la Bóveda</string>
+    <string name="vault_export_to_folder">Exportar copia…</string>
+    <string name="vault_exported_count">%1$d copia(s) descifrada(s) exportada(s)</string>
+
+    <string name="archive_add_files">Añadir archivos al ZIP</string>
+    <string name="archive_remove_entries_title">¿Quitar del ZIP?</string>
+    <string name="archive_remove_entries_body">¿Eliminar %1$d elemento(s) seleccionado(s) de este archivo ZIP?</string>
+    <string name="archive_updated_toast">Archivo ZIP actualizado (%1$d)</string>
+
+    <string name="exif_detected_summary">Metadatos eliminables (%1$s): %2$s</string>
+    <string name="exif_clean_save_copy">Guardar copia limpia</string>
+    <string name="exif_clean_in_place">Limpiar metadatos</string>
+    <string name="exif_already_clean">Sin metadatos de rastreo EXIF, GPS ni XMP detectados</string>
+    <string name="exif_cleaned_done">Metadatos eliminados: %1$s (-%2$s)</string>
+
+    <string name="pdf_extract_page_text">Extraer texto pág. %1$d</string>
+    <string name="pdf_page_text_empty">No hay texto seleccionable en esta página</string>
+    <string name="editor_regex_invalid">Expresión regular no válida</string>
+
+    <string name="compare_sync_a_to_b">Sincronizar A → B (%1$d)</string>
+    <string name="compare_sync_b_to_a">Sincronizar B → A (%1$d)</string>
+    <string name="compare_sync_confirm_title">¿Sincronizar carpetas (%1$s)?</string>
+    <string name="compare_sync_confirm_body">¿Copiar y actualizar %1$d archivo(s) faltante(s) o modificado(s) (%2$s)? No se borrarán archivos adicionales en el destino.</string>
+    <string name="compare_sync_done">%1$d archivo(s) sincronizado(s)</string>
+
+    <string name="saf_move_to_local_trash">Mover a Papelera local</string>
+    <plurals name="moved_to_trash_count">
+        <item quantity="one">%1$d elemento movido a la Papelera</item>
+        <item quantity="other">%1$d elementos movidos a la Papelera</item>
+    </plurals>
 </resources>

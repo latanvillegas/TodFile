@@ -122,6 +122,7 @@ object PreferencesBackupManager {
             put("warnStorageFull", prefs.warnStorageFull)
             put("showBookmarkMenu", prefs.showBookmarkMenu)
             put("showQuickCommandsBar", prefs.showQuickCommandsBar)
+            put("autoLockVaultOnBackground", prefs.autoLockVaultOnBackground)
         }
         root.put("browsing", browsing)
 
@@ -321,7 +322,8 @@ object PreferencesBackupManager {
                 confirmTrashDelete = if (b.has("confirmTrashDelete")) b.optBoolean("confirmTrashDelete", next.confirmTrashDelete) else next.confirmTrashDelete,
                 warnStorageFull = if (b.has("warnStorageFull")) b.optBoolean("warnStorageFull", next.warnStorageFull) else next.warnStorageFull,
                 showBookmarkMenu = if (b.has("showBookmarkMenu")) b.optBoolean("showBookmarkMenu", next.showBookmarkMenu) else next.showBookmarkMenu,
-                showQuickCommandsBar = if (b.has("showQuickCommandsBar")) b.optBoolean("showQuickCommandsBar", next.showQuickCommandsBar) else next.showQuickCommandsBar
+                showQuickCommandsBar = if (b.has("showQuickCommandsBar")) b.optBoolean("showQuickCommandsBar", next.showQuickCommandsBar) else next.showQuickCommandsBar,
+                autoLockVaultOnBackground = if (b.has("autoLockVaultOnBackground")) b.optBoolean("autoLockVaultOnBackground", next.autoLockVaultOnBackground) else next.autoLockVaultOnBackground
             )
         }
 

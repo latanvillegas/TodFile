@@ -128,6 +128,75 @@ class TrashRepository(context: Context) {
         }
     }
 
+    /**
+     * Copies SAF documents into TodFiles' private local Recycle Bin (`filesDir/todfiles_trash/items`),
+     * verifies byte counts, commits the Trash index write-ahead, and only then deletes the source
+     * SAF document. Restoring a SAF-trashed file restores it to [fallbackRestoreDir] (e.g. Downloads).
+     */
+    suspend fun moveSafDocumentsToTrash(
+        safRepo: SafOperationsRepository,
+        docs: List<SafDocumentEntry>,
+        fallbackRestoreDir: File
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        indexMutex.withLock {
+            runCatching {
+                ensureDirs()
+                val stageDir = File(trashRoot, "saf_stage").apply { mkdirs() }
+                val entries = readIndex(strictForMutation = true).toMutableList()
+                var moved = 0
+                for (doc in docs) {
+                    coroutineContext.ensureActive()
+                    if (doc.isDirectory || !doc.canRead || !doc.canDelete) continue
+                    val copied = safRepo.copySafToFs(doc.uri, stageDir, doc.name).getOrThrow()
+                    try {
+                        val actualSize = copied.length()
+                        if (!copied.exists() || (doc.sizeBytes > 0L && actualSize != doc.sizeBytes)) {
+                            AtomicFileOps.deleteQuietly(copied)
+                            throw FileOperationException(FileOpError.IoFailure)
+                        }
+                        val id = UUID.randomUUID().toString()
+                        val safeBase = doc.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        val storedName = "${id}_$safeBase"
+                        val dest = SafePathGuard.resolveSafeChild(itemsDir, storedName).getOrThrow()
+                        AtomicFileOps.replaceAtomically(copied, dest)
+
+                        val restoreTarget = File(fallbackRestoreDir, ExternalUriResolver.sanitizeDisplayName(doc.name, doc.mimeType))
+                        val newEntry = TrashEntry(
+                            id = id,
+                            originalPath = restoreTarget.absolutePath,
+                            name = doc.name,
+                            isDirectory = false,
+                            size = actualSize,
+                            deletedAt = System.currentTimeMillis(),
+                            storedName = dest.name,
+                            kind = FileTypeClassifier.classify(doc.name, false)
+                        )
+                        entries.add(newEntry)
+                        writeIndex(entries)
+
+                        val deleted = safRepo.deleteDocument(doc.uri).getOrDefault(false)
+                        if (!deleted) {
+                            // Source could not be removed; roll back Trash copy so we don't duplicate silently
+                            entries.removeAll { it.id == id }
+                            writeIndex(entries)
+                            AtomicFileOps.deleteQuietly(dest)
+                            throw FileOperationException(FileOpError.DeleteFailed)
+                        }
+                        moved++
+                    } finally {
+                        AtomicFileOps.deleteQuietly(copied)
+                    }
+                }
+                if (docs.isNotEmpty() && moved == 0) {
+                    throw FileOperationException(FileOpError.DeleteFailed)
+                }
+                moved
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+        }
+    }
+
     suspend fun restore(entry: TrashEntry): Result<File> = withContext(Dispatchers.IO) {
         indexMutex.withLock {
             runCatching {

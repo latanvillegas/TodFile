@@ -180,6 +180,7 @@ sealed interface AppScreen {
     data object Apps : AppScreen
     data object Analysis : AppScreen
     data object Trash : AppScreen
+    data object Vault : AppScreen
     data object Settings : AppScreen
     data class ArchiveViewer(val path: String) : AppScreen
     data class ImageViewer(val paths: List<String>, val initialIndex: Int) : AppScreen
