@@ -72,7 +72,7 @@ object AudioPitchMath {
  * Prevents assigning random images inside Downloads, WhatsApp, DCIM, or mixed folders as album art.
  */
 object AudioArtworkRules {
-    val SIDECAR_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp", "avif", "heic", "heif", "bmp")
+    val SIDECAR_EXTENSIONS = listOf("jpg", "jpeg", "png", "webp", "avif", "heic", "heif", "bmp", "gif", "jfif", "jpe")
     val VIDEO_SIBLING_EXTENSIONS = listOf("mp4", "mkv", "webm", "mov", "m4v")
     val ALBUM_COVER_BASENAMES = listOf("cover", "folder", "album", "front", "artwork")
 

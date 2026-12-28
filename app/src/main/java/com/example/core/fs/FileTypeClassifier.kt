@@ -27,11 +27,123 @@ object FileTypeClassifier {
         "png", "gif", "webp", "bmp", "heic", "heif", "avif",
         "svg", "ico", "tif", "tiff", "raw", "dng"
     )
-    private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "3gp", "flv", "wmv", "m4v", "ts")
-    private val AUDIO_EXTS = setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "wma", "amr", "mid")
+    private val VIDEO_MIMES = mapOf(
+        "mp4" to "video/mp4",
+        "m4v" to "video/mp4",
+        "f4v" to "video/mp4",
+        "mp4v" to "video/mp4",
+        "mkv" to "video/x-matroska",
+        "mk3d" to "video/x-matroska",
+        "webm" to "video/webm",
+        "avi" to "video/x-msvideo",
+        "divx" to "video/x-msvideo",
+        "xvid" to "video/x-msvideo",
+        "mov" to "video/quicktime",
+        "qt" to "video/quicktime",
+        "3gp" to "video/3gpp",
+        "3gpp" to "video/3gpp",
+        "3g2" to "video/3gpp2",
+        "3gpp2" to "video/3gpp2",
+        "flv" to "video/x-flv",
+        "wmv" to "video/x-ms-wmv",
+        "asf" to "video/x-ms-asf",
+        "ts" to "video/mp2t",
+        "m2ts" to "video/mp2t",
+        "mts" to "video/mp2t",
+        "m2t" to "video/mp2t",
+        "mpeg" to "video/mpeg",
+        "mpg" to "video/mpeg",
+        "mpe" to "video/mpeg",
+        "m1v" to "video/mpeg",
+        "m2v" to "video/mpeg",
+        "mpv" to "video/mpeg",
+        "vob" to "video/mpeg",
+        "vro" to "video/mpeg",
+        "ogv" to "video/ogg",
+        "ogm" to "video/ogg",
+        "dv" to "video/x-dv",
+        "dif" to "video/x-dv",
+        "rv" to "video/x-realvideo",
+        "rmvb" to "video/vnd.rn-realvideo",
+        "f4p" to "video/x-f4v",
+        "h264" to "video/h264",
+        "264" to "video/h264",
+        "avc" to "video/h264",
+        "h265" to "video/h265",
+        "265" to "video/h265",
+        "hevc" to "video/h265",
+        "av1" to "video/av1",
+        "amv" to "video/x-amv",
+        "nsv" to "video/x-nsv",
+        "mjpeg" to "video/x-mjpeg",
+        "mjpg" to "video/x-mjpeg",
+        "dvr-ms" to "video/x-ms-dvr",
+        "wtv" to "video/x-ms-wtv",
+        "y4m" to "video/x-yuv4mpeg",
+        "mxf" to "application/mxf",
+        "rm" to "application/vnd.rn-realmedia",
+    )
+    // Artwork recognition is independent of the playback codecs installed on the device.
+    private val AUDIO_MIMES = mapOf(
+        "mp3" to "audio/mpeg", "mp2" to "audio/mpeg", "mp1" to "audio/mpeg",
+        "mpa" to "audio/mpeg", "mpga" to "audio/mpeg", "flac" to "audio/flac",
+        "wav" to "audio/wav", "wave" to "audio/wav",
+        "bwf" to "audio/wav", "rf64" to "audio/wav", "ogg" to "audio/ogg",
+        "oga" to "audio/ogg", "opus" to "audio/opus", "m4a" to "audio/mp4",
+        "m4b" to "audio/mp4", "m4p" to "audio/mp4", "m4r" to "audio/mp4",
+        "alac" to "audio/mp4", "aac" to "audio/mp4", "adts" to "audio/aac",
+        "wma" to "audio/x-ms-wma", "amr" to "audio/amr", "awb" to "audio/amr-wb",
+        "mid" to "audio/midi", "midi" to "audio/midi", "kar" to "audio/midi",
+        "rmi" to "audio/midi", "aiff" to "audio/x-aiff", "aif" to "audio/x-aiff",
+        "aifc" to "audio/x-aiff", "ape" to "audio/x-ape", "wv" to "audio/x-wavpack",
+        "mpc" to "audio/x-musepack", "mp+" to "audio/x-musepack",
+        "tta" to "audio/x-tta", "mka" to "audio/x-matroska", "weba" to "audio/webm",
+        "dsf" to "audio/x-dsf", "dff" to "audio/x-dff", "caf" to "audio/x-caf",
+        "spx" to "audio/speex", "ac3" to "audio/ac3", "eac3" to "audio/eac3",
+        "ec3" to "audio/eac3", "dts" to "audio/vnd.dts", "dtshd" to "audio/vnd.dts.hd",
+        "au" to "audio/basic", "snd" to "audio/basic", "voc" to "audio/x-voc",
+        "tak" to "audio/x-tak", "mod" to "audio/x-mod", "xm" to "audio/x-xm",
+        "s3m" to "audio/x-s3m", "it" to "audio/x-it", "latm" to "audio/x-aac",
+        "3ga" to "audio/3gpp",
+    )
+    private val EXTRA_DOCUMENT_MIMES = mapOf(
+        "docm" to "application/vnd.ms-word.document.macroEnabled.12",
+        "dotm" to "application/vnd.ms-word.template.macroEnabled.12",
+        "xlsm" to "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "xltm" to "application/vnd.ms-excel.template.macroEnabled.12",
+        "pptm" to "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "ppsm" to "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
+        "potm" to "application/vnd.ms-powerpoint.template.macroEnabled.12",
+        "dotx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "xltx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        "ppsx" to "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+        "potx" to "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "ott" to "application/vnd.oasis.opendocument.text-template",
+        "ots" to "application/vnd.oasis.opendocument.spreadsheet-template",
+        "otp" to "application/vnd.oasis.opendocument.presentation-template",
+        "odg" to "application/vnd.oasis.opendocument.graphics",
+        "otg" to "application/vnd.oasis.opendocument.graphics-template",
+        "odm" to "application/vnd.oasis.opendocument.text-master",
+        "odf" to "application/vnd.oasis.opendocument.formula",
+        "dot" to "application/msword",
+        "xlt" to "application/vnd.ms-excel",
+        "pps" to "application/vnd.ms-powerpoint",
+        "pot" to "application/vnd.ms-powerpoint",
+        "pages" to "application/vnd.apple.pages",
+        "numbers" to "application/vnd.apple.numbers",
+        "keynote" to "application/vnd.apple.keynote",
+        "xhtml" to "application/xhtml+xml",
+        "tsv" to "text/tab-separated-values",
+        "rst" to "text/x-rst",
+        "adoc" to "text/asciidoc",
+        "tex" to "application/x-tex",
+        "srt" to "application/x-subrip",
+        "vtt" to "text/vtt",
+    )
     private val PDF_EXTS = setOf("pdf")
     private val DOC_EXTS = setOf("doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub", "cbz")
     private val TEXT_EXTS = setOf(
+        "tsv", "rst", "adoc", "tex", "srt", "vtt", "markdown", "xhtml",
         "txt", "md", "json", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "log",
         "kt", "kts", "java", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css",
         "c", "cpp", "h", "hpp", "rs", "go", "sh", "bash", "sql", "csv", "properties", "gradle"
@@ -51,11 +163,12 @@ object FileTypeClassifier {
         val ext = extensionOf(name)
         return when {
             ext in IMAGE_EXTS -> FileKind.IMAGE
-            ext in VIDEO_EXTS -> FileKind.VIDEO
-            ext in AUDIO_EXTS -> FileKind.AUDIO
+            ext in VIDEO_MIMES -> FileKind.VIDEO
+            ext in AUDIO_MIMES -> FileKind.AUDIO
             ext in PDF_EXTS -> FileKind.PDF
             ext in DOC_EXTS -> FileKind.DOCUMENT
             ext in TEXT_EXTS -> FileKind.TEXT
+            ext in EXTRA_DOCUMENT_MIMES -> FileKind.DOCUMENT
             ext in ARCHIVE_EXTS -> FileKind.ARCHIVE
             ext in APK_EXTS -> FileKind.APK
             else -> FileKind.UNKNOWN
@@ -63,7 +176,11 @@ object FileTypeClassifier {
     }
 
     fun mimeTypeFor(name: String): String {
-        return when (extensionOf(name)) {
+        val ext = extensionOf(name)
+        EXTRA_DOCUMENT_MIMES[ext]?.let { return it }
+        VIDEO_MIMES[ext]?.let { return it }
+        AUDIO_MIMES[ext]?.let { return it }
+        return when (ext) {
             "jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp" -> "image/jpeg"
             "png" -> "image/png"
             "gif" -> "image/gif"
@@ -75,18 +192,6 @@ object FileTypeClassifier {
             "tif", "tiff" -> "image/tiff"
             "ico" -> "image/x-icon"
             "dng" -> "image/x-adobe-dng"
-            "mp4", "m4v" -> "video/mp4"
-            "mkv" -> "video/x-matroska"
-            "webm" -> "video/webm"
-            "avi" -> "video/x-msvideo"
-            "3gp" -> "video/3gpp"
-            "mov" -> "video/quicktime"
-            "mp3" -> "audio/mpeg"
-            "flac" -> "audio/flac"
-            "wav" -> "audio/wav"
-            "ogg" -> "audio/ogg"
-            "opus" -> "audio/opus"
-            "m4a", "aac" -> "audio/mp4"
             "pdf" -> "application/pdf"
             "epub" -> "application/epub+zip"
             "cbz" -> "application/vnd.comicbook+zip"
@@ -137,6 +242,7 @@ object FileTypeClassifier {
                 if (patPrefix == "*" || (fileTypePrefix.isNotEmpty() && patPrefix == fileTypePrefix)) {
                     return true
                 }
+                if (patPrefix == "video" && extensionOf(fileName) in VIDEO_MIMES) return true
                 if (patPrefix == "text" && isTextKind) return true
             }
             if (isPkg && pat == "application/vnd.android.package-archive") {

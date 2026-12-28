@@ -32,9 +32,31 @@ public final class DocumentCoverExtractorRegression {
             testXlsxAndCsvRows(dir);
             testRtfAndMarkdown(dir);
             testPathTraversalRejection();
+            testAdditionalDocuments(dir);
         } finally {
             deleteRecursively(dir);
         }
+    }
+
+    private static void testAdditionalDocuments(File dir) throws Exception {
+        for (String ext : new String[]{"docm","dotx","xltm","xlsm","ppsx","potm","ott","ots","otp","odg","pages","numbers"}) {
+            File sample = new File(dir,"preview."+ext);
+            String path = ext.startsWith("o") ? "Thumbnails/thumbnail.png" :
+                    (ext.equals("pages") || ext.equals("numbers")) ? "preview-web.jpg" : "docProps/thumbnail.png";
+            try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(sample))) {
+                putBytes(zip,path,FAKE_PNG);
+            }
+            check(DocumentCoverExtractor.supportsDocumentCover(sample.getName()),ext+" route");
+            DocumentCoverExtractor.ExtractedCoverData data = DocumentCoverExtractor.extractFromFile(sample,null);
+            check(data.formatBadge.equalsIgnoreCase(ext),ext+" badge");
+            check(Arrays.equals(FAKE_PNG,data.embeddedImageBytes),ext+" thumbnail");
+        }
+        File tsv = new File(dir,"table.TSV");
+        Files.writeString(tsv.toPath(),"A,B\tC\n1\t2");
+        check(DocumentCoverExtractor.extractFromFile(tsv,null).tableRows.get(0).size()==2,"TSV cells");
+        File md = new File(dir,"manual.markdown");
+        Files.writeString(md.toPath(),"# Portada\nTexto");
+        check("Portada".equals(DocumentCoverExtractor.extractFromFile(md,null).title),"Markdown title");
     }
 
     private static void testEpub2MetaCoverAndEpub3CoverImage(File dir) throws Exception {

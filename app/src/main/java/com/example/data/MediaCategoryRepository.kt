@@ -5,7 +5,9 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import com.example.core.fs.CategorySummary
+import com.example.core.fs.DocumentCoverExtractor
 import com.example.core.fs.FileItem
+import com.example.core.fs.FileKind
 import com.example.core.fs.FileTypeClassifier
 import com.example.core.fs.MediaCategory
 import kotlinx.coroutines.Dispatchers
@@ -287,6 +289,11 @@ class MediaCategoryRepository(private val context: Context) {
     }
 
     private suspend fun queryMediaStore(uri: Uri, showHidden: Boolean): List<FileItem> {
+        val collectionKind = when (uri) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI -> FileKind.AUDIO
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI -> FileKind.VIDEO
+            else -> null
+        }
         val list = mutableListOf<FileItem>()
         val seen = mutableSetOf<String>()
         val projection = arrayOf(
@@ -322,7 +329,7 @@ class MediaCategoryRepository(private val context: Context) {
                             isDirectory = false,
                             size = size,
                             lastModified = modified,
-                            kind = FileTypeClassifier.classify(f),
+                            kind = collectionKind ?: FileTypeClassifier.classify(f),
                             canRead = f.canRead(),
                             canWrite = f.canWrite()
                         )
@@ -385,12 +392,9 @@ class MediaCategoryRepository(private val context: Context) {
     }
 
     companion object {
-        private val DOC_EXTENSIONS = listOf(
-            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-            "txt", "md", "rtf", "odt", "ods", "odp", "csv", "epub"
-        )
+        private val DOC_EXTENSIONS = DocumentCoverExtractor.supportedExtensions().sorted()
         private val ARCHIVE_EXTENSIONS = listOf(
-            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar", "apk", "apks", "xapk", "apkm", "aab"
+            "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "jar", "apk", "apk+", "apks", "xapk", "apkm", "aab"
         )
     }
 }

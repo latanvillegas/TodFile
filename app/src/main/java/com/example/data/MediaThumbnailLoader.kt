@@ -531,33 +531,77 @@ object MediaThumbnailLoader {
         }
     }
 
+    private fun videoFrame(retriever: MediaMetadataRetriever, px: Int): Bitmap? {
+        // Keep the previous timestamp, then let Android choose a representative frame.
+        for (time in longArrayOf(1_000_000L, -1L)) {
+            val frame = runCatching {
+                retriever.getScaledFrameAtTime(time, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, px, px)
+            }.getOrNull()
+            if (frame != null) return frame
+        }
+        // Retain compatibility with devices whose scaled decoder rejects this codec.
+        return runCatching {
+            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?.let { scaleDown(it, px, recyclePrivateSource = true) }
+        }.getOrNull()
+    }
+
     suspend fun loadVideoThumbnail(path: String, context: Context? = null): Bitmap? =
         withContext(Dispatchers.IO) {
             val src = ImageFormatSniffer.classifySource(path)
-            if (!src.isAllowed) return@withContext null
-            val key = fingerprintKey("vid", path)
+            if (!src.isAllowed || (src.isContentUri && context == null)) return@withContext null
+            val key = fingerprintKey("vid", path, context = context)
             cache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
             singleFlight.awaitOrLaunch(key) {
                 cache.get(key)?.takeIf { !it.isRecycled }?.let { return@awaitOrLaunch it }
                 mediaRetrieverPermits.withPermit {
-                    coroutineContext.ensureActive()
-                    if (src.isContentUri && context == null) return@withPermit null
+                    val active = currentCoroutineContext()
+                    active.ensureActive()
+                    val uri = if (src.isContentUri) Uri.parse(src.normalizedSource) else null
+                    val local = src.localFilePath?.let { File(it) }
                     val retriever = MediaMetadataRetriever()
-                    runCatching {
-                        if (src.isContentUri) {
-                            retriever.setDataSource(context, Uri.parse(src.normalizedSource))
-                        } else {
-                            retriever.setDataSource(src.localFilePath ?: src.normalizedSource)
-                        }
-                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?.let { scaleDown(it, 256, recyclePrivateSource = true) }
-                            ?.also { cache.put(key, it) }
-                    }.also {
+                    val native = try {
+                        if (uri != null) retriever.setDataSource(requireNotNull(context), uri)
+                        else retriever.setDataSource(src.localFilePath ?: src.normalizedSource)
+                        runCatching { retriever.embeddedPicture }.getOrNull()?.let { decodeAudioPicture(it, 256) }
+                            ?: videoFrame(retriever, 256)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    } finally {
                         runCatching { retriever.release() }
-                    }.getOrNull()
+                    }
+                    active.ensureActive()
+                    val result = native ?: if (uri != null) {
+                        runCatching {
+                            context?.contentResolver?.loadThumbnail(uri, Size(256, 256), null)
+                                ?.let { scaleDown(it, 256, recyclePrivateSource = true) }
+                        }.getOrNull()
+                    } else local?.let { file ->
+                        LocalAudioArtworkReader.read(file, Runnable { active.ensureActive() })
+                            ?.let { decodeAudioPicture(it, 256) }
+                            ?: videoSidecar(file)
+                    }
+                    active.ensureActive()
+                    result?.also { cache.put(key, it) }
                 }
             }
         }
+
+    private fun videoSidecar(file: File): Bitmap? {
+        val parent = file.parentFile ?: return null
+        val images = getDirArtworkIndex(parent)?.imagesByLowerStem ?: return null
+        val stem = file.nameWithoutExtension.lowercase(Locale.ROOT)
+        for (key in listOf("$stem-poster", "$stem.poster", "$stem.cover", stem)) {
+            val name = images[key] ?: continue
+            val image = File(parent, name)
+            if (image.isFile && image.length() in 64L..MAX_THUMB_BUFFER_BYTES.toLong()) {
+                decodeSampledFile(image, 256)?.let { return it }
+            }
+        }
+        return null
+    }
 
     suspend fun loadAudioArtwork(
         path: String,
@@ -775,7 +819,8 @@ object MediaThumbnailLoader {
         if (exactOnly) {
             val candidateStems = AudioArtworkRules.candidateTrackStems(baseName)
             if (candidateStems.isEmpty()) return null
-            for (stem in candidateStems) {
+            val dirIndex by lazy(LazyThreadSafetyMode.NONE) { getDirArtworkIndex(parent) }
+            for ((index, stem) in candidateStems.withIndex()) {
                 for (ext in AudioArtworkRules.SIDECAR_EXTENSIONS) {
                     for (variant in listOf(ext, ext.uppercase(Locale.ROOT))) {
                         val direct = File(parent, "$stem.$variant")
@@ -784,13 +829,16 @@ object MediaThumbnailLoader {
                         }
                     }
                 }
-            }
-            val dirIndex = getDirArtworkIndex(parent) ?: return null
-            for (stem in candidateStems) {
-                val matchedName = dirIndex.imagesByLowerStem[stem.lowercase(Locale.ROOT)] ?: continue
-                val matchedFile = File(parent, matchedName)
-                if (matchedFile.isFile && matchedFile.length() in 64L..(12L * 1024L * 1024L)) {
-                    decodeSampledFile(matchedFile, bucketPx)?.let { return it }
+                // Try exact track sidecars before dropping version/take qualifiers.
+                val images = dirIndex?.imagesByLowerStem ?: continue
+                val keys = if (index == 0) listOf(stem, audioFile.name, "$stem.cover", "$stem.front")
+                    else listOf(stem)
+                for (key in keys) {
+                    val name = images[key.lowercase(Locale.ROOT)] ?: continue
+                    val image = File(parent, name)
+                    if (image.isFile && image.length() in 64L..(12L * 1024L * 1024L)) {
+                        decodeSampledFile(image, bucketPx)?.let { return it }
+                    }
                 }
             }
             return null
@@ -898,8 +946,7 @@ object MediaThumbnailLoader {
             checkActive.run()
             retriever.setDataSource(targetVideo.absolutePath)
             retriever.embeddedPicture?.let { decodeAudioPicture(it, bucketPx) }
-                ?: retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?.let { scaleDown(it, bucketPx, recyclePrivateSource = true) }
+                ?: videoFrame(retriever, bucketPx)
         }.also {
             runCatching { retriever.release() }
         }.getOrNull()

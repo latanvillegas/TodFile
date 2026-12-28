@@ -77,6 +77,16 @@ public final class LocalAudioArtworkReaderRegression {
     }
 
     public static void id3Variants(Path dir) throws IOException {
+        byte[] shortDesc = cat(new byte[]{1}, ascii("image/png"), new byte[]{0,3,0}, PNG);
+        readEquals(dir,"short-desc.mp3",id3(3,0,cat(ascii("APIC"),be(shortDesc.length),new byte[2],shortDesc)),PNG);
+        byte[] noDesc = cat(new byte[]{0},ascii("image/png"),new byte[]{0,3},PNG);
+        readEquals(dir,"missing-desc.mp3",id3(3,0,cat(ascii("APIC"),be(noDesc.length),new byte[2],noDesc)),PNG);
+        byte[] payload = apic(PNG,3);
+        byte[] appended = id3(4,16,cat(ascii("APIC"),sync(payload.length),new byte[2],payload));
+        byte[] footer = cat(ascii("3DI"),Arrays.copyOfRange(appended,3,10));
+        readEquals(dir,"footer.mp3",cat(new byte[512],appended,footer,ascii("TAG"),new byte[125]),PNG);
+        footer[4] = 1;
+        readEquals(dir,"wrong-footer.mp3",cat(new byte[512],appended,footer),null);
         readEquals(dir,"front-priority.mp3",id3(3,0,cat(frame23(JPEG,4),frame23(PNG,3))),PNG);
         byte[] pic=cat(new byte[]{0},ascii("PNG"),new byte[]{3,0},PNG);
         readEquals(dir,"v22.mp3",id3(2,0,cat(ascii("PIC"),be24(pic.length),pic)),PNG);
@@ -103,7 +113,30 @@ public final class LocalAudioArtworkReaderRegression {
         readEquals(dir,"apev2-tail.mp3",cat(new byte[256],apeItem,apeFooter,id3v1),PNG);
     }
 
+    private static byte[] ebml(byte[] id, byte[] data) {
+        return cat(id, new byte[]{(byte)(0x40 | (data.length>>8)),(byte)data.length},data);
+    }
+    private static byte[] mka(String name) {
+        byte[] attachment=cat(ebml(new byte[]{0x46,0x6e},ascii(name)),ebml(new byte[]{0x46,0x5c},PNG));
+        return cat(ebml(be(0x1a45dfa3),new byte[0]),ebml(be(0x18538067),
+            ebml(be(0x1941a469),ebml(new byte[]{0x61,(byte)0xa7},attachment))));
+    }
     public static void waveAndFlac(Path dir) throws IOException {
+        byte[] cover=tag(PNG);
+        byte[] size=ByteBuffer.allocate(8).putLong(cover.length).array();
+        readEquals(dir,"cover.dsf",cat(ascii("DSD "),le64(28),le64(60+cover.length),
+            le64(60),new byte[32],cover),PNG);
+        readEquals(dir,"invalid.dsf",cat(ascii("DSD "),le64(28),le64(28),le64(Long.MAX_VALUE)),null);
+        readEquals(dir,"cover.caf",cat(ascii("caff"),new byte[4],ascii("id3 "),size,cover),PNG);
+        readEquals(dir,"cover.dff",cat(ascii("FRM8"),ByteBuffer.allocate(8).putLong(16+cover.length).array(),
+            ascii("DSD ID3 "),size,cover),PNG);
+        readEquals(dir,"cover.mka",mka("Cover.PNG"),PNG);
+        readEquals(dir,"unrelated.mka",mka("screenshot.png"),null);
+        readEquals(dir,"truncated.mka",Arrays.copyOf(mka("cover.png"),21),null);
+        readEquals(dir,"invalid-size.mka",cat(be(0x1a45dfa3),new byte[10]),null);
+        byte[] speex=comment(new byte[0],ascii("COVERART="+Base64.getEncoder().encodeToString(JPEG)));
+        readEquals(dir,"cover.spx",cat(oggPage(0,2,new byte[]{8},ascii("Speex   ")),
+            oggPage(1,0,new byte[]{(byte)speex.length},speex)),JPEG);
         byte[] wave=cat(ascii("WAVE"),chunk("data",new byte[1024*1024],false),chunk("id3 ",tag(PNG),false));
         readEquals(dir,"tail-id3.wav",cat(ascii("RIFF"),le(wave.length),wave),PNG);
         byte[] aiff=cat(ascii("AIFF"),chunk("SSND",new byte[16],true),chunk("ID3 ",tag(PNG),true));
@@ -207,7 +240,7 @@ public final class LocalAudioArtworkReaderRegression {
         Path dir=Files.createTempDirectory("tod-artwork-regression");
         try {
             id3Variants(dir);System.out.println("PASS ID3v2.2, v2.3/v2.4, non-syncsafe, stacked ID3, APEv2, front selection and unsync");
-            waveAndFlac(dir);System.out.println("PASS WAV tail ID3, AIFF, FLAC front selection");
+            waveAndFlac(dir);System.out.println("PASS DSF, DFF, CAF, MKA, Speex, WAV tail ID3, AIFF, FLAC and invalid metadata");
             mp4AndOgg(dir);System.out.println("PASS M4A (ISO + QuickTime meta), Vorbis and Opus across Ogg pages");
             wma(dir);System.out.println("PASS WMA binary WM/Picture");
             boundariesAndVariants(dir);System.out.println("PASS no artwork, truncated metadata, descriptor bounds, alternate versions, cancellation");

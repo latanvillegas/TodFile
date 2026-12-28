@@ -120,6 +120,11 @@ fun kindVisual(kind: FileKind): Pair<ImageVector, Color> = when (kind) {
     FileKind.UNKNOWN -> Icons.Filled.InsertDriveFile to TodFilesColors.UnknownGray
 }
 
+// Preview package backups without changing their open/install action.
+private fun FileItem.hasPackagePreview(): Boolean =
+    !isDirectory && (kind == FileKind.APK ||
+        com.example.core.fs.PackageIconExtractor.isSupportedPackageFileName(name))
+
 @Composable
 fun FileIconOrThumbnail(
     item: FileItem,
@@ -147,7 +152,7 @@ fun FileIconOrThumbnail(
             item.kind == FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, safeReqPx, context)
             item.kind == FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
             item.kind == FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, safeReqPx)
-            item.kind == FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, safeReqPx)
+            item.hasPackagePreview() -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, safeReqPx)
             isDocCover -> MediaThumbnailLoader.loadDocumentCover(targetPath, safeReqPx, context)
             else -> null
         }
@@ -245,7 +250,7 @@ private fun FilePreviewSurface(
             item.kind == FileKind.IMAGE -> MediaThumbnailLoader.loadImageThumbnail(targetPath, reqThumbnailPx, context)
             item.kind == FileKind.VIDEO -> MediaThumbnailLoader.loadVideoThumbnail(targetPath, context)
             item.kind == FileKind.AUDIO -> MediaThumbnailLoader.loadAudioArtwork(targetPath, context, reqThumbnailPx)
-            item.kind == FileKind.APK -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, reqThumbnailPx)
+            item.hasPackagePreview() -> MediaThumbnailLoader.loadPackageFileIcon(targetPath, context, reqThumbnailPx)
             isDocCover -> MediaThumbnailLoader.loadDocumentCover(targetPath, reqThumbnailPx, context)
             else -> null
         }
@@ -259,7 +264,7 @@ private fun FilePreviewSurface(
     val backdrop = when {
         activeBitmap != null && isDocCover && fitDocumentPage ->
             if (ext.isAmoledDark) Color(0xFF141416) else ext.pressed.copy(alpha = 0.65f)
-        activeBitmap != null && item.kind == FileKind.APK ->
+        activeBitmap != null && item.hasPackagePreview() ->
             if (ext.isAmoledDark) Color(0xFF121316) else ext.cardSurface
         activeBitmap != null -> Color.Black
         else -> tint.copy(alpha = if (ext.isAmoledDark) 0.14f else 0.10f)

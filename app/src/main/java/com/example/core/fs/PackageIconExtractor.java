@@ -131,7 +131,10 @@ public final class PackageIconExtractor {
     public static boolean isSupportedPackageFileName(String name) {
         if (name == null || name.isEmpty()) return false;
         String lower = name.toLowerCase(Locale.ROOT);
+        // ZIP backups use the same bounded container reader, never an installer.
+        if (lower.endsWith(".zip")) lower = lower.substring(0, lower.length() - 4);
         return lower.endsWith(".apk")
+                || lower.endsWith(".apk+")
                 || lower.endsWith(".apks")
                 || lower.endsWith(".xapk")
                 || lower.endsWith(".apkm")

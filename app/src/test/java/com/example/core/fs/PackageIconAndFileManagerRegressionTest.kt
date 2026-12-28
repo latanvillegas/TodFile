@@ -34,6 +34,46 @@ class PackageIconAndFileManagerRegressionTest {
     )
 
     @Test
+    fun artworkRouting_includesVideoAndDocumentFormats() {
+        for (ext in listOf("MTS", "m2ts", "mpeg", "ogv", "3g2", "mxf", "webm", "mov", "hevc")) {
+            assertEquals(FileKind.VIDEO, FileTypeClassifier.classify("clip.$ext", false))
+            assertTrue(FileTypeClassifier.matchesMimeFilter("clip.$ext", listOf("video/*")))
+        }
+        for (ext in DocumentCoverExtractor.supportedExtensions()) {
+            assertTrue(FileTypeClassifier.classify("sample.$ext", false) != FileKind.UNKNOWN)
+            assertFalse(FileTypeClassifier.mimeTypeFor("sample.$ext") == "*/*")
+        }
+    }
+
+    @Test
+    fun artworkRouting_includesAudioAndPackageBackups() {
+        for (ext in listOf("MP3", "AIF", "AIFF", "m4b", "wav", "FLAC", "opus", "oga",
+                "mka", "wv", "ape", "dsf", "dff", "caf", "spx", "aac", "wma", "mid")) {
+            assertEquals(FileKind.AUDIO, FileTypeClassifier.classify("track.$ext", false))
+            assertTrue(FileTypeClassifier.matchesMimeFilter("track.$ext", listOf("audio/*")))
+        }
+        for (ext in listOf("APK", "apk+", "APKS", "xapk", "apkm", "aab")) {
+            assertTrue(PackageIconExtractor.isSupportedPackageFileName("app.$ext"))
+            assertTrue(PackageIconExtractor.isSupportedPackageFileName("app.$ext.zip"))
+        }
+        assertFalse(PackageIconExtractor.isSupportedPackageFileName("photos.zip"))
+        assertFalse(FileTypeClassifier.isPackageFile("backup.apk+.zip"))
+    }
+
+    @Test
+    fun apkPlusPreview_requiresRealContainerAndKeepsOriginalIcon() {
+        val backup = File(tempFolder.root, "Biblia 2.19.0+7084119.APK+")
+        assertTrue(PackageIconExtractor.isSupportedPackageFileName(backup.name))
+        assertFalse(PackageIconExtractor.isSupportedPackageFileName("app.apk+.txt"))
+        backup.writeBytes(fakePng)
+        assertNull(PackageIconExtractor.extract(backup))
+        val base = ByteArrayOutputStream()
+        ZipOutputStream(base).use { put(it, "res/mipmap-xxxhdpi/ic_launcher.png", fakePng) }
+        ZipOutputStream(FileOutputStream(backup)).use { put(it, "base.apk", base.toByteArray()) }
+        org.junit.Assert.assertArrayEquals(fakePng, PackageIconExtractor.extract(backup)?.imageBytes)
+    }
+
+    @Test
     fun xapkContainer_extractsRootIconAndPackageName() {
         val xapk = File(tempFolder.root, "sample.xapk")
         ZipOutputStream(FileOutputStream(xapk)).use { zos ->

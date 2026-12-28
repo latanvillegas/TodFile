@@ -46,7 +46,11 @@ object DocumentCoverRenderer {
         checkActive: Runnable
     ): Bitmap? {
         checkActive.run()
-        val displayName = resolveName(src)
+        val uri = if (src.isContentUri) Uri.parse(src.normalizedSource) else null
+        val displayName = if (uri != null && context != null) {
+            runCatching { ExternalUriResolver.queryMeta(context, uri, null).displayName }
+                .getOrNull()?.takeIf { it.isNotBlank() } ?: resolveName(src)
+        } else resolveName(src)
         val ext = FileTypeClassifier.extensionOf(displayName)
         if (ext == "pdf") {
             return renderPdfFirstPageOrFallback(src, displayName, bucketPx, context, checkActive)
@@ -55,6 +59,15 @@ object DocumentCoverRenderer {
         val localFile = src.localFilePath?.let { File(it) }
         if (localFile == null || !localFile.isFile) {
             if (src.isContentUri) {
+                if (uri != null && context != null) {
+                    checkActive.run()
+                    val size = bucketPx.coerceIn(128, 1024)
+                    val thumbnail = runCatching {
+                        context.contentResolver.loadThumbnail(uri, android.util.Size(size, size), null)
+                    }.getOrNull()
+                    checkActive.run()
+                    if (thumbnail != null) return thumbnail
+                }
                 val badge = ext.ifEmpty { "DOC" }.uppercase(Locale.ROOT)
                 val fallback = ExtractedCoverData(
                     badge,

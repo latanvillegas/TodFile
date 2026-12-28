@@ -217,7 +217,14 @@ public final class LocalAudioArtworkReader {
         }
         Picture found = null;
         if (pos <= s.length - 4) {
-            if (at(header,0,"fLaC")) found = flac(s,pos+4);
+            if (at(header,0,"DSD ") && s.length-pos>=28 && le64(header,4)==28) {
+                long offset = le64(s.bytes(pos+20,8),0);
+                if (offset>=28 && offset<=s.length-pos-10) found=id3(s,pos+offset,s.length);
+            } else if (at(header,0,"FRM8") || at(header,0,"caff")) {
+                found = chunkedId3(s,pos,at(header,0,"FRM8"));
+            } else if (be32(header,0)==0x1a45dfa3L) {
+                found = matroska(s,pos,s.length,0,new int[1]);
+            } else if (at(header,0,"fLaC")) found = flac(s,pos+4);
             else if (at(header,0,"OggS")) found = ogg(s,pos);
             else if (at(header,0,"RIFF") || at(header,0,"RIFX") || at(header,0,"RF64") || at(header,0,"FORM"))
                 found = riff(s,pos,header);
@@ -227,7 +234,86 @@ public final class LocalAudioArtworkReader {
                 found = asf(s,pos);
         }
         if (found != null) return found;
-        return apeAtEnd(s);
+        Picture ape = apeAtEnd(s);
+        if (ape != null || s.length < 20) return ape;
+        // Appended ID3v2.4 may precede an ID3v1 trailer. Only trust matching
+        // header/footer pairs within the existing source slice and read budget.
+        long end = s.length;
+        if (end >= 148 && at(s.bytes(end - 128, 3), 0, "TAG")) end -= 128;
+        byte[] footer = s.bytes(end - 10, 10);
+        if (!at(footer, 0, "3DI") || u(footer, 3) != 4 || (u(footer, 5) & 16) == 0) return null;
+        int size = syncsafe(footer, 6);
+        long start = end - 20 - size;
+        if (size <= 0 || size > MAX_TAG || start < pos) return null;
+        byte[] head = s.bytes(start, 10);
+        if (!at(head, 0, "ID3")) return null;
+        for (int i = 3; i < 10; i++) if (head[i] != footer[i]) return null;
+        return id3(s, start, end - 10);
+    }
+
+    // CAF and DSDIFF store 64-bit big-endian chunk sizes, excluding the header.
+    private static Picture chunkedId3(Source s,long pos,boolean dff) throws IOException {
+        long end = s.length;
+        if (dff) {
+            if (end-pos<16 || !at(s.bytes(pos+12,4),0,"DSD ")) return null;
+            long length=be64(s.bytes(pos+4,8),0);
+            if (length<4 || length>end-pos-12) return null;
+            end=pos+12+length;
+        }
+        pos+=dff?16:8;
+        for (int i=0;i<MAX_STRUCTURES && end-pos>=12;i++) {
+            byte[] h=s.bytes(pos,12);
+            long length=be64(h,4);
+            pos+=12;
+            if (length<0 || length>end-pos) return null;
+            if (at(h,0,"ID3 ") || at(h,0,"id3 ")) return id3(s,pos,pos+length);
+            pos+=length;
+            if (dff && (length&1)!=0 && pos<end) pos++;
+        }
+        return null;
+    }
+
+    // Only descend through Segment -> Attachments -> AttachedFile. Skip clusters,
+    // fonts and unrelated images without reading their contents.
+    private static Picture matroska(Source s,long pos,long end,int depth,int[] count) throws IOException {
+        long data=-1;
+        int length=0;
+        boolean cover=false;
+        while (pos<end && count[0]++<MAX_STRUCTURES) {
+            byte[] h=s.bytes(pos,(int)Math.min(12,end-pos));
+            int idBytes=Integer.numberOfLeadingZeros(u(h,0))-23;
+            if (idBytes>4 || idBytes>=h.length) return null;
+            long id=0;
+            for (int i=0;i<idBytes;i++) id=(id<<8)|u(h,i);
+            int n=Integer.numberOfLeadingZeros(u(h,idBytes))-23;
+            if (n>8 || idBytes+n>h.length) return null;
+            long size=u(h,idBytes)&(255>>n);
+            for (int i=1;i<n;i++) size=(size<<8)|u(h,idBytes+i);
+            pos+=idBytes+n;
+            if (size==(1L<<(7*n))-1) {
+                if (depth!=0 || id!=0x18538067L) return null;
+                size=end-pos;
+            }
+            if (size>end-pos) return null;
+            if ((depth==0 && id==0x18538067L) || (depth==1 && id==0x1941a469L)
+                    || (depth==2 && id==0x61a7)) {
+                Picture art=matroska(s,pos,pos+size,depth+1,count);
+                if (art!=null) return art;
+            } else if (depth==3 && id==0x466e && size>0 && size<=256) {
+                String name=new String(s.bytes(pos,(int)size),StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
+                int dot=name.lastIndexOf('.');
+                String stem=dot>0?name.substring(0,dot):name;
+                cover=stem.equals("cover") || stem.equals("small_cover") || stem.equals("front")
+                    || stem.equals("cover_land") || stem.equals("small_cover_land");
+            } else if (depth==3 && id==0x465c && size>0 && size<=MAX_IMAGE) {
+                data=pos;
+                length=(int)size;
+            }
+            pos+=size;
+        }
+        if (!cover || data<0 || pos!=end) return null;
+        byte[] bytes=s.bytes(data,length);
+        return image(bytes,0,length)?new Picture(3,bytes):null;
     }
 
     private static boolean isMp4TopBox(byte[] h, int off) {
@@ -340,11 +426,20 @@ public final class LocalAudioArtworkReader {
         if(p>=end) return null;
         int type=u(b,p++);
         int step=(enc==1||enc==2)?2:1;
-        while(p<=end-step) {
-            if(b[p]==0 && (step==1||b[p+1]==0)) return picture(type,b,p+step,end);
-            p+=step;
+        int description = p;
+        while (p <= end - step) {
+            if (b[p] == 0 && (step == 1 || b[p+1] == 0)) {
+                Picture standard = picture(type, b, p + step, end);
+                if (standard != null) return standard;
+                break;
+            }
+            p += step;
         }
-        return null;
+        // Some writers omit the empty description terminator or write a
+        // single NUL for UTF-16. Never scan arbitrary payloads for images.
+        if (step == 2 && description < end && b[description] == 0)
+            return picture(type, b, description + 1, end);
+        return picture(type, b, description, end);
     }
 
     // Native FLAC PICTURE blocks (and the Vorbis picture-comment alternative).
@@ -506,7 +601,7 @@ public final class LocalAudioArtworkReader {
     private static Picture ogg(Source s,long pos) throws IOException {
         long limit=pos+Math.min(s.length-pos,MAX_TAG+1024L*1024L);
         long serial=-1;
-        boolean audio=false;
+        boolean audio=false, speex=false;
         ByteArrayOutputStream packet=new ByteArrayOutputStream();
         int packets=0;
         for(int page=0;page<MAX_STRUCTURES && pos<=limit-27;page++) {
@@ -531,9 +626,11 @@ public final class LocalAudioArtworkReader {
                     if(size<255) {
                         byte[] b=packet.toByteArray();packet.reset();
                         if(packets++==0) {
-                            audio=at(b,0,"OpusHead")||(b.length>=7&&u(b,0)==1&&at(b,1,"vorbis"));
+                            speex=at(b,0,"Speex   ");
+                            audio=speex||at(b,0,"OpusHead")||(b.length>=7&&u(b,0)==1&&at(b,1,"vorbis"));
                             if(!audio) return null;
                         } else {
+                            if(speex) return comments(b,0);
                             if(at(b,0,"OpusTags")) return comments(b,8);
                             if(b.length>=7&&u(b,0)==3&&at(b,1,"vorbis")) return comments(b,7);
                             if(packets>=3) return null;

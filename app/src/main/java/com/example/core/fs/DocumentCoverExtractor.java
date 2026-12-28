@@ -68,19 +68,21 @@ public final class DocumentCoverExtractor {
     private static final int MAX_TEXT_SNIPPET_BYTES = 48 * 1024;
     private static final int MAX_ZIP_SCAN = 4096;
 
-    private static final Set<String> SUPPORTED_TEXT_DOC_EXTS = Set.of(
-            "txt", "md", "rtf", "csv", "html", "htm"
-    );
-
     private static final Set<String> SUPPORTED_DOC_EXTS = Set.of(
             "pdf", "epub", "cbz",
             "doc", "docx", "odt", "rtf",
             "xls", "xlsx", "ods", "csv",
             "ppt", "pptx", "odp",
-            "txt", "md", "html", "htm"
+            "txt", "md", "html", "htm", "markdown",
+            "dot", "dotx", "dotm", "docm", "xlt", "xltx", "xltm", "xlsm",
+            "pps", "pot", "pptm", "ppsm", "ppsx", "potx", "potm",
+            "ott", "ots", "otp", "odg", "otg", "odm", "odf",
+            "pages", "numbers", "keynote", "tsv", "xhtml", "rst", "adoc", "tex", "srt", "vtt"
     );
 
     private DocumentCoverExtractor() {}
+
+    public static Set<String> supportedExtensions() { return SUPPORTED_DOC_EXTS; }
 
     public static String extensionOf(String name) {
         if (name == null) return "";
@@ -119,32 +121,74 @@ public final class DocumentCoverExtractor {
 
         try {
             switch (ext) {
+                case "pages":
+                case "numbers":
+                case "keynote":
+                    try (ZipFile zip = new ZipFile(file)) {
+                        for (String path : new String[]{"preview.jpg", "preview-web.jpg", "preview-micro.jpg", "QuickLook/Thumbnail.jpg"}) {
+                            if (checkActive != null) checkActive.run();
+                            byte[] image = readEntryBytes(zip, path, MAX_IMAGE_BYTES);
+                            if (looksLikeRasterImage(image)) return new ExtractedCoverData(
+                                    badge, styleForExt(ext), fallbackTitle, "", image, null, null);
+                        }
+                        return new ExtractedCoverData(badge, styleForExt(ext), fallbackTitle, "", null, null, null);
+                    }
                 case "epub":
                     return extractEpub(file, fallbackTitle, checkActive);
                 case "cbz":
                     return extractCbz(file, fallbackTitle, checkActive);
                 case "docx":
+                case "docm":
+                case "dotx":
+                case "dotm":
                     return extractOoxmlWord(file, fallbackTitle, checkActive);
                 case "pptx":
+                case "pptm":
+                case "potx":
+                case "potm":
+                case "ppsm":
+                case "ppsx":
                     return extractOoxmlSlides(file, fallbackTitle, checkActive);
                 case "xlsx":
+                case "xlsm":
+                case "xltx":
+                case "xltm":
                     return extractOoxmlSheet(file, fallbackTitle, checkActive);
                 case "odt":
+                case "ott":
+                case "odm":
+                case "odg":
+                case "otg":
+                case "odf":
                 case "ods":
+                case "ots":
                 case "odp":
+                case "otp":
                     return extractOpenDocument(file, ext, badge, fallbackTitle, checkActive);
                 case "rtf":
                     return extractRtf(file, fallbackTitle, checkActive);
                 case "csv":
+                case "tsv":
                     return extractCsv(file, fallbackTitle, checkActive);
                 case "txt":
+                case "rst":
+                case "adoc":
+                case "tex":
+                case "srt":
+                case "vtt":
+                case "markdown":
+                case "xhtml":
                 case "md":
                 case "html":
                 case "htm":
                     return extractPlainOrMarkup(file, ext, badge, fallbackTitle, checkActive);
                 case "doc":
+                case "dot":
                 case "ppt":
+                case "pps":
+                case "pot":
                 case "xls":
+                case "xlt":
                     return extractLegacyBinaryOffice(file, ext, badge, fallbackTitle, checkActive);
                 default:
                     return new ExtractedCoverData(
@@ -168,14 +212,30 @@ public final class DocumentCoverExtractor {
             case "epub":
             case "cbz":
                 return CoverStyle.BOOK;
+            case "numbers":
             case "xls":
+            case "xlt":
             case "xlsx":
+            case "xlsm":
+            case "xltx":
+            case "xltm":
             case "ods":
+            case "ots":
             case "csv":
+            case "tsv":
                 return CoverStyle.SPREADSHEET;
+            case "keynote":
             case "ppt":
+            case "pps":
+            case "pot":
             case "pptx":
+            case "pptm":
+            case "potx":
+            case "potm":
+            case "ppsm":
+            case "ppsx":
             case "odp":
+            case "otp":
                 return CoverStyle.PRESENTATION;
             default:
                 return CoverStyle.DOCUMENT;
@@ -383,7 +443,7 @@ public final class DocumentCoverExtractor {
                 }
             }
             String title = !meta[0].isBlank() ? meta[0] : pickHeadingOrFallback(lines, fallbackTitle);
-            return new ExtractedCoverData("DOCX", CoverStyle.DOCUMENT, title, meta[1], thumb, lines, Collections.emptyList());
+            return new ExtractedCoverData(extensionOf(file.getName()).toUpperCase(Locale.ROOT), CoverStyle.DOCUMENT, title, meta[1], thumb, lines, Collections.emptyList());
         }
     }
 
@@ -402,7 +462,7 @@ public final class DocumentCoverExtractor {
                 }
             }
             String title = !meta[0].isBlank() ? meta[0] : pickHeadingOrFallback(lines, fallbackTitle);
-            return new ExtractedCoverData("PPTX", CoverStyle.PRESENTATION, title, meta[1], thumb, lines, Collections.emptyList());
+            return new ExtractedCoverData(extensionOf(file.getName()).toUpperCase(Locale.ROOT), CoverStyle.PRESENTATION, title, meta[1], thumb, lines, Collections.emptyList());
         }
     }
 
@@ -433,7 +493,7 @@ public final class DocumentCoverExtractor {
                 }
             }
             String title = !meta[0].isBlank() ? meta[0] : fallbackTitle;
-            return new ExtractedCoverData("XLSX", CoverStyle.SPREADSHEET, title, meta[1], thumb, Collections.emptyList(), rows);
+            return new ExtractedCoverData(extensionOf(file.getName()).toUpperCase(Locale.ROOT), CoverStyle.SPREADSHEET, title, meta[1], thumb, Collections.emptyList(), rows);
         }
     }
 
@@ -481,7 +541,7 @@ public final class DocumentCoverExtractor {
         String text = new String(readFilePrefix(file, 24 * 1024), StandardCharsets.UTF_8);
         List<List<String>> rows = new ArrayList<>();
         String[] rawLines = text.split("\\r?\\n");
-        char sep = text.indexOf(';') >= 0 && text.indexOf(',') < 0 ? ';' : (text.indexOf('\t') >= 0 && text.indexOf(',') < 0 ? '\t' : ',');
+        char sep = "tsv".equals(extensionOf(file.getName())) ? '\t' : text.indexOf(';') >= 0 && text.indexOf(',') < 0 ? ';' : (text.indexOf('\t') >= 0 && text.indexOf(',') < 0 ? '\t' : ',');
         for (String line : rawLines) {
             if (rows.size() >= 8) break;
             String trimmed = line.trim();
@@ -489,7 +549,7 @@ public final class DocumentCoverExtractor {
             List<String> cells = parseCsvLine(trimmed, sep, 4);
             if (!cells.isEmpty()) rows.add(cells);
         }
-        return new ExtractedCoverData("CSV", CoverStyle.SPREADSHEET, fallbackTitle, "", null, Collections.emptyList(), rows);
+        return new ExtractedCoverData(extensionOf(file.getName()).toUpperCase(Locale.ROOT), CoverStyle.SPREADSHEET, fallbackTitle, "", null, Collections.emptyList(), rows);
     }
 
     private static ExtractedCoverData extractPlainOrMarkup(
@@ -499,10 +559,10 @@ public final class DocumentCoverExtractor {
         String raw = new String(readFilePrefix(file, 24 * 1024), StandardCharsets.UTF_8);
         List<String> lines;
         String detectedTitle = "";
-        if ("html".equals(ext) || "htm".equals(ext)) {
+        if ("html".equals(ext) || "htm".equals(ext) || "xhtml".equals(ext)) {
             detectedTitle = decodeEntities(firstTagText(raw, "title")).trim();
             lines = extractCleanLinesFromHtml(raw, 14);
-        } else if ("md".equals(ext)) {
+        } else if ("md".equals(ext) || "markdown".equals(ext)) {
             List<String> mdLines = new ArrayList<>();
             for (String l : raw.split("\\r?\\n")) {
                 String t = l.trim();
